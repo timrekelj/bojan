@@ -12,7 +12,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import { BotDatabase, clampLimitThreshold, type ActivityInput, type WebSessionRow } from './db.js';
 import { buildActivityMessage, buildLeaderboardMessage } from './cards.js';
-import { awardMessageXp, awardReactionXp, awardVoiceXp, buildLevelUpMessage, levelFromXp, levelProgress, levelTag, STEAM_LEVEL_OUTLINES, STEAM_LEVEL_SHAPES, steamLevelColors, steamLevelOutline, steamLevelShape, levelUpText, reactXpAmount, REACT_XP_CHANCE, rollXp, totalXpForLevel, voiceXpBlocks, VOICE_XP_BLOCK_MS, XP_BACKFILL_PER_MESSAGE, XP_COOLDOWN_MS } from './levels.js';
+import { awardMessageXp, awardReactionXp, awardVoiceXp, buildLevelUpMessage, levelFromXp, levelProgress, levelTag, STEAM_LEVEL_OUTLINES, STEAM_LEVEL_SHAPES, steamLevelColors, steamLevelOutline, steamLevelShape, levelUpText, reactXpAmount, REACT_XP_CHANCE, rollXp, totalXpForLevel, voiceXpBlocks, voiceXpEligible, VOICE_XP_BLOCK_MS, XP_BACKFILL_PER_MESSAGE, XP_COOLDOWN_MS } from './levels.js';
 import { consumeBotDeleted, markBotDeleted, unmarkBotDeleted } from './botdeletes.js';
 import { fmtHoursMinutes, currentMonthBounds, isMonthlyDue, lastMonthBounds, monthDaySeries, monthLabel, countWords, crowdPleasers, silentSpectators, daySeries, currentWeekBounds, lastWeekBounds, leaderboardLines, startOfDay, weekKey, weekRangeLabel, zonedToUtcMs } from './stats.js';
 import { filterGames, isBetaTitle } from './freegames/filters.js';
@@ -270,6 +270,21 @@ db.recordVoiceState(G, 'voiceLucky', 'vc1', now);
 const voiceLucky = db.openVoiceSessions(G).find((r) => r.userId === 'voiceLucky');
 const vUp = voiceLucky ? awardVoiceXp(db, G, 'voiceLucky', voiceLucky, now + 600_000) : null;
 check('voice xp level-up detected at the crossing', vUp !== null && vUp.leveledUp && vUp.newLevel === 1 && vUp.xp === 105, JSON.stringify(vUp));
+check('voice xp needs 2+ members', !voiceXpEligible(0) && !voiceXpEligible(1) && voiceXpEligible(2) && voiceXpEligible(3));
+// solo time is not banked: the elapsed block is skipped without XP
+db.recordVoiceState(G, 'voiceSolo', 'vcSolo', now);
+const soloOpen = db.openVoiceSessions(G).find((r) => r.userId === 'voiceSolo');
+check('solo voice block awards no xp', soloOpen !== undefined && awardVoiceXp(db, G, 'voiceSolo', soloOpen, now + 600_000, false) === null);
+const soloOpen2 = db.openVoiceSessions(G).find((r) => r.userId === 'voiceSolo');
+check(
+  'solo voice block advances the cursor without xp',
+  soloOpen2 !== undefined && soloOpen2.awardedBlocks === 1 && (db.getUserXp(G, 'voiceSolo')?.xp ?? 0) === 0,
+  JSON.stringify(soloOpen2),
+);
+const vSolo = soloOpen2 ? awardVoiceXp(db, G, 'voiceSolo', soloOpen2, now + 1_200_000) : null;
+check('only blocks after joining pay xp', vSolo !== null && vSolo.xpGained === 10 && vSolo.xp === 10, JSON.stringify(vSolo));
+const soloOpen3 = db.openVoiceSessions(G).find((r) => r.userId === 'voiceSolo');
+check('an eligible block is recorded once', soloOpen3 !== undefined && soloOpen3.awardedBlocks === 2 && awardVoiceXp(db, G, 'voiceSolo', soloOpen3, now + 1_200_000) === null);
 db.recordVoiceState(G, 'voiceGuy', null, now + 2_000_000);
 check('closed voice session drops out of the ticker', !db.openVoiceSessions(G).some((r) => r.userId === 'voiceGuy'));
 

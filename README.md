@@ -33,7 +33,8 @@ database (`node:sqlite` — no native dependencies, requires Node >= 22.5).
   level-up the bot posts a Components V2 card (no ping) to the configured
   channel. On by default; the channel is picked in the **dashboard**
   (settings section) — until one is set, XP is tracked silently. Members in
-  voice also earn 10 XP for every 10 minutes there (AFK channel excluded).
+  voice also earn 10 XP for every 10 minutes there (AFK channel excluded, and
+  only while at least 2 non-bot members are in the channel).
   XP is not retroactive by itself, but admins can run the one-time
   `/backfill xp` to grant 10 XP for every already-recorded message.
 - **Name-colour roles** — the roles are made by hand; in the dashboard you

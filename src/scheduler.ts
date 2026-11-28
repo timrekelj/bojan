@@ -4,7 +4,7 @@ import { crowdPleasers, currentMonthBounds, currentWeekBounds, isMonthlyDue, las
 import { buildWeeklyStatsMessage } from './weekly.js';
 import { buildMonthlyAwardsMessage, buildMonthlyRecapMessage, type MonthlyRecapData } from './monthly.js';
 import { activityHeatmap, CONVO_GAP_MS, conversationStarters, earlyBirds, longestStreaks, nightOwls, novelists, oneWorders, typoKings, voiceBuddies, voiceTotalMs, voiceTotals } from './recap.js';
-import { announceLevelUp, awardVoiceXp } from './levels.js';
+import { announceLevelUp, awardVoiceXp, voiceXpEligible } from './levels.js';
 import { beginChallenge, finalizeChallenge, refreshChallengeCard } from './challenges/actions.js';
 
 const TICK_MS = 30_000;
@@ -334,8 +334,10 @@ const VOICE_XP_TICK_MS = 60_000;
  * Award voice XP once a minute: every still-open voice session gets 10 XP per
  * newly completed 10-minute block. Sessions in the AFK channel, of bots, or
  * that no longer match the live voice state are skipped, and nothing accrues
- * while leveling is disabled. Late blocks are paid on the next tick, so a
- * restart or a slow tick never loses XP.
+ * while leveling is disabled. XP only accrues while at least 2 non-bot members
+ * (VOICE_XP_MIN_MEMBERS) are in the channel; solo blocks are skipped without XP.
+ * Late blocks are paid on the next tick, so a restart or a slow tick never
+ * loses XP.
  */
 export function startVoiceXpTicker(client: Client, db: BotDatabase): NodeJS.Timeout {
   let running = false; // in-flight guard: skip a tick while the previous one is still running
@@ -351,13 +353,19 @@ export function startVoiceXpTicker(client: Client, db: BotDatabase): NodeJS.Time
           db.setState(`voice:heartbeat:${guild.id}`, String(now));
           const settings = db.getSettings(guild.id);
           if (!settings.levelingEnabled) continue;
+          const counts = new Map<string, number>();
+          for (const vs of guild.voiceStates.cache.values()) {
+            if (!vs.channelId) continue;
+            if (vs.member?.user.bot ?? guild.members.cache.get(vs.id)?.user.bot ?? false) continue;
+            counts.set(vs.channelId, (counts.get(vs.channelId) ?? 0) + 1);
+          }
           for (const row of db.openVoiceSessions(guild.id)) {
             const live = guild.voiceStates.cache.get(row.userId);
             if (!live || live.channelId !== row.channelId) continue;
             if (guild.afkChannelId && row.channelId === guild.afkChannelId) continue;
             const member = guild.members.cache.get(row.userId);
             if (member?.user.bot) continue;
-            const award = awardVoiceXp(db, guild.id, row.userId, row, now);
+            const award = awardVoiceXp(db, guild.id, row.userId, row, now, voiceXpEligible(counts.get(row.channelId) ?? 0));
             if (!award) continue;
             console.log(`[scheduler] guild ${guild.id}: voice xp +${award.xpGained} for ${row.userId} in ${row.channelId} (total ${award.xp})`);
             if (award.leveledUp && settings.levelupChannelId) {
