@@ -1646,6 +1646,11 @@ export class BotDatabase {
     }
   }
 
+  /** Mark voice blocks as elapsed without awarding XP (channel had too few members). */
+  skipVoiceXpBlocks(sessionId: number, blocks: number): void {
+    this.db.prepare('UPDATE voice_sessions SET awarded_blocks = ? WHERE id = ?').run(blocks, sessionId);
+  }
+
   // ---- leveling (XP) ---------------------------------------------------
 
   /** A member's permanent XP total; null when they have never earned XP. */
