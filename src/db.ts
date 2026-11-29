@@ -2293,6 +2293,12 @@ export class BotDatabase {
     return Number(res.changes) > 0;
   }
 
+  /** Set or clear the role granted to the top 3 when the challenge ends; false for an unknown id. */
+  setChallengeRewardRole(id: number, roleId: string | null): boolean {
+    const res = this.db.prepare('UPDATE challenges SET reward_role_id = ? WHERE id = ?').run(roleId, id);
+    return Number(res.changes) > 0;
+  }
+
   addChallengeEntry(e: { challengeId: number; goalId: number; userId: string; displayName: string; value: number; flagged?: boolean; createdAt?: number }): ChallengeEntry {
     const res = this.db
       .prepare('INSERT INTO challenge_entries (challenge_id, goal_id, user_id, display_name, value, flagged, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')

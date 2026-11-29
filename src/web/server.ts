@@ -692,6 +692,7 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
       entries: { rows: entryRows, page: entryPage, pages: entryPages, pageSize, total: entryTotal, flaggedOnly },
       events: { rows: db.challengeEvents(challenge.id, pageSize, (eventPage - 1) * pageSize), page: eventPage, pages: eventPages, pageSize, total: eventTotal },
       timezone: db.getSettings(config.guildId).timezone,
+      roles: listRoles(),
       channelName: guild?.channels.cache.get(challenge.channelId)?.name ?? challenge.channelId,
       canManageRoles: guild?.members.me?.permissions.has(PermissionFlagsBits.ManageRoles) ?? false,
       flash: challengeFlash(q),
@@ -906,6 +907,35 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
     await refreshChallengeCard(client, db, challenge, now);
     console.log(`[web] challenge #${challenge.id} goal #${goal.id} aggregation set to ${aggregationRaw} by ${session.username}`);
     return c.redirect(`/dashboard/challenges/${challenge.id}?challengeUpdated=${encodeURIComponent('Goal scoring updated.')}`);
+  });
+
+  // Set or clear the role granted to the top 3 when an open challenge ends.
+  app.post('/challenge-reward', requireAdmin, async (c) => {
+    const form = await c.req.parseBody();
+    const challengeId = Number(typeof form.challengeId === 'string' ? form.challengeId : '');
+    const challenge = Number.isSafeInteger(challengeId) ? db.getChallenge(challengeId) : null;
+    if (!challenge || challenge.guildId !== config.guildId) return c.redirect(`/dashboard/challenges?challengeError=${encodeURIComponent('Challenge not found.')}`);
+    const now = Date.now();
+    if (challengeStatus(challenge, now) === 'ended') {
+      return c.redirect(`/dashboard/challenges/${challenge.id}?challengeError=${encodeURIComponent('This challenge has ended; the reward role was already granted.')}`);
+    }
+    const raw = typeof form.rewardRoleId === 'string' ? form.rewardRoleId.trim() : '';
+    if (raw && !listRoles().some((r) => r.id === raw)) {
+      return c.redirect(`/dashboard/challenges/${challenge.id}?challengeError=${encodeURIComponent('That role no longer exists in the server.')}`);
+    }
+    const session = c.get('session');
+    const oldText = challenge.rewardRoleId ? `<@${challenge.rewardRoleId}>` : 'no reward';
+    db.setChallengeRewardRole(challenge.id, raw || null);
+    db.addChallengeEvent({
+      challengeId: challenge.id,
+      ts: now,
+      kind: 'challenge_updated',
+      actorId: session.userId,
+      actorName: session.username,
+      detail: `reward role: ${oldText} -> ${raw ? `<@${raw}>` : 'no reward'}`,
+    });
+    console.log(`[web] challenge #${challenge.id} reward role ${raw || 'cleared'} by ${session.username}`);
+    return c.redirect(`/dashboard/challenges/${challenge.id}?challengeUpdated=${encodeURIComponent('Reward role updated.')}`);
   });
 
   app.post('/challenge-entry', requireAdmin, async (c) => {

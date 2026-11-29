@@ -110,6 +110,7 @@ export const CHALLENGE_EVENT_LABELS: Record<string, string> = {
   reward: 'Reward',
   goal_added: 'Goal added',
   goal_updated: 'Goal updated',
+  challenge_updated: 'Challenge updated',
   entry: 'Entry',
   entry_flagged: 'Flagged',
   entry_edited: 'Entry edited',
@@ -137,6 +138,8 @@ export function challengeEventText(kind: string, actorName: string | null, detai
       return `Goal added by ${actor}${rest}`;
     case 'goal_updated':
       return `Goal updated by ${actor}${rest}`;
+    case 'challenge_updated':
+      return `Challenge updated by ${actor}${rest}`;
     case 'entry':
       return `${actor} logged ${detail?.trim() || 'a set'}`;
     case 'entry_flagged':
