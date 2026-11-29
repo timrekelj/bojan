@@ -7,7 +7,7 @@ import { ALL_STORES, STORE_LABELS, type FreeSettings } from '../freegames/types.
 import type { DeployStatus } from '../dokploy.js';
 import type { TranscriptEntry, TranscriptPart } from '../builder/transcript.js';
 import { CHALLENGE_EVENT_LABELS, challengeEventText, formatChallengeTarget, formatChallengeValue, MAX_CHALLENGE_GOALS, type ChallengeStatus, type ChallengeWizardStep, type ChallengeDraft, type ProgressRow } from '../challenges/form.js';
-import { CHALLENGE_METRICS, goalName, isTimeMetric, metricLabel, metricTargetUnit, type ChallengeMetric } from '../challenges/types.js';
+import { CHALLENGE_AGGREGATIONS, aggregationLabel, CHALLENGE_METRICS, goalName, isManualMetric, isTimeMetric, metricLabel, metricTargetUnit, type ChallengeAggregation, type ChallengeMetric } from '../challenges/types.js';
 import { canCancel, retryAction } from '../builder/queue.js';
 
 export function escapeHtml(s: string): string {
@@ -1379,6 +1379,7 @@ export function challengeWizard(d: Pick<ChallengesPageData, 'wizard' | 'channels
     ['metric', draft.metric],
     ['activityName', draft.activityName],
     ['label', draft.label],
+    ['aggregation', draft.aggregation],
   ];
   const schedulePairs = (draft: ChallengeDraft): [string, string][] => [
     ['target', String(draft.target)],
@@ -1391,6 +1392,8 @@ export function challengeWizard(d: Pick<ChallengesPageData, 'wizard' | 'channels
   const textareaEl = (id: string, name: string, value: string, max: number): string =>
     `<textarea id="${escapeHtml(id)}" name="${escapeHtml(name)}" rows="3" maxlength="${max}" aria-describedby="${escapeHtml(id)}-help">${escapeHtml(value)}</textarea>`;
   const metricOptions = CHALLENGE_METRICS.map((m) => `<option value="${m}"${w.draft.metric === m ? ' selected' : ''}>${escapeHtml(metricLabel(m))}${m === 'activity' ? ' (name below)' : ''}</option>`).join('');
+  const aggregationOptions = (selected: ChallengeAggregation): string =>
+    CHALLENGE_AGGREGATIONS.map((a) => `<option value="${a}"${selected === a ? ' selected' : ''}>${escapeHtml(aggregationLabel(a))}</option>`).join('');
   const roleOptions = d.roles.map((r) => `<option value="${escapeHtml(r.id)}"${w.draft.rewardRoleId === r.id ? ' selected' : ''}>@${escapeHtml(r.name)}</option>`).join('');
   const activityList = d.activityNames.length > 0 ? `<datalist id="challengeActivities">${d.activityNames.map((n) => `<option value="${escapeHtml(n)}"></option>`).join('')}</datalist>` : '';
   const targetEl = (id: string, value: number): string =>
@@ -1419,7 +1422,7 @@ export function challengeWizard(d: Pick<ChallengesPageData, 'wizard' | 'channels
         <div class="row block"><div class="row-l"><span class="lbl">Summary</span><span class="help">Creating posts the card and opens the challenge for joins.</span></div><div class="row-c">
           <p class="muted"><b>${escapeHtml(w.draft.name)}</b></p>
           ${w.draft.description ? `<p class="muted">${escapeHtml(w.draft.description)}</p>` : ''}
-          <p class="muted">${escapeHtml(goalName({ metric: w.draft.metric, label: w.draft.label, activityName: w.draft.activityName }))} · ${targetText}</p>
+          <p class="muted">${escapeHtml(goalName({ metric: w.draft.metric, label: w.draft.label, activityName: w.draft.activityName }))} · ${targetText}${w.draft.aggregation === 'max' ? ' · <b>personal best</b>' : ''}</p>
           <p class="muted">From ${escapeHtml(start)} until ${escapeHtml(w.draft.endDate)} (UTC) · ${channelName ? `#${escapeHtml(channelName)}` : 'not set'}${w.draft.rewardRoleId ? ` · reward @${escapeHtml(roleName)}` : ''}</p>
         </div></div>
       </div>
@@ -1433,6 +1436,7 @@ export function challengeWizard(d: Pick<ChallengesPageData, 'wizard' | 'channels
         ${row({ id: 'challengeMetric', label: 'Goal type', help: 'Measured from the stats the bot already records, or logged by hand (push-ups, custom).', control: selectEl('challengeMetric', 'metric', metricOptions) })}
         ${row({ id: 'challengeLabel', label: 'Goal name', help: 'For the custom goal type only: what is counted, e.g. Squats or Steps. The name is also the unit.', control: textEl('challengeLabel', 'label', w.draft.label, false) })}
         ${row({ id: 'challengeActivity', label: 'Activity name', help: 'Required for the activity goal type, e.g. League of Legends or Counter-Strike 2.', control: `<input type="text" id="challengeActivity" name="activityName" value="${escapeHtml(w.draft.activityName)}" list="challengeActivities" aria-describedby="challengeActivity-help" autocomplete="off">${activityList}` })}
+        ${row({ id: 'challengeAggregation', label: 'Scoring', help: 'Manual goals (push-ups, custom) only: Total adds up every logged set, Personal best keeps the biggest single set. Auto goals always add up.', control: selectEl('challengeAggregation', 'aggregation', aggregationOptions(w.draft.aggregation)) })}
       </div>
       <div class="savebar"><span class="muted">Step 1 of 3</span><button type="submit">Next: schedule</button></div>
     </form>`;
@@ -1556,12 +1560,24 @@ export function challengeMetaGrid(items: [string, string][]): string {
 }
 
 function goalHeading(goal: ChallengeGoal): string {
-  return `${goalName(goal)}${goal.target > 0 ? ` · target ${formatChallengeTarget(goal.metric, goal.target)}` : ' · no target'}`;
+  return `${goalName(goal)}${goal.target > 0 ? ` · target ${formatChallengeTarget(goal.metric, goal.target)}` : ' · no target'}${goal.aggregation === 'max' ? ' · personal best' : ''}`;
+}
+
+/** Scoring-mode form of one manual goal on the overview tab (only while the challenge is open). */
+function goalScoringForm(c: Challenge, goal: ChallengeGoal): string {
+  const options = CHALLENGE_AGGREGATIONS.map((a) => `<option value="${a}"${goal.aggregation === a ? ' selected' : ''}>${escapeHtml(aggregationLabel(a))}</option>`).join('');
+  return `<form method="post" action="/challenge-goal-update">
+    <input type="hidden" name="challengeId" value="${c.id}">
+    <input type="hidden" name="goalId" value="${goal.id}">
+    <select name="aggregation" id="challengeGoalScoring-${goal.id}" aria-label="Scoring for ${escapeHtml(goalName(goal))}">${options}</select>
+    <button type="submit" class="btn ghost">Save</button>
+  </form>`;
 }
 
 /** Add-goal form on the overview tab (1–MAX_CHALLENGE_GOALS goals). */
 function addGoalForm(c: Challenge, goalCount: number): string {
   const metricOptions = CHALLENGE_METRICS.map((m) => `<option value="${m}">${escapeHtml(metricLabel(m))}${m === 'activity' ? ' (name below)' : ''}</option>`).join('');
+  const aggregationOptions = CHALLENGE_AGGREGATIONS.map((a) => `<option value="${a}">${escapeHtml(aggregationLabel(a))}</option>`).join('');
   return `<details class="card" id="challenge-add-goal"><summary><span>Add goal</span><span class="sub">${goalCount} of ${MAX_CHALLENGE_GOALS}</span></summary>
     <form method="post" action="/challenge-goal-add"><input type="hidden" name="challengeId" value="${c.id}">
       <div class="rows">
@@ -1569,6 +1585,7 @@ function addGoalForm(c: Challenge, goalCount: number): string {
         ${row({ id: 'challengeGoalLabel', label: 'Goal name', help: 'For the custom goal type: what is counted, e.g. Squats or Steps. The name is also the unit.', control: `<input type="text" id="challengeGoalLabel" name="label" maxlength="50" aria-describedby="challengeGoalLabel-help" autocomplete="off">` })}
         ${row({ id: 'challengeGoalActivity', label: 'Activity name', help: 'Only for the activity goal type.', control: `<input type="text" id="challengeGoalActivity" name="activityName" maxlength="100" aria-describedby="challengeGoalActivity-help" autocomplete="off">` })}
         ${row({ id: 'challengeGoalTarget', label: 'Target (optional)', help: 'Leave empty for no target; counts, minutes for voice/activity.', control: `<input type="number" id="challengeGoalTarget" name="target" min="0" max="1000000" step="1" inputmode="numeric" placeholder="no target" aria-describedby="challengeGoalTarget-help">` })}
+        ${row({ id: 'challengeGoalAggregation', label: 'Scoring', help: 'Manual goals only: Total adds up every logged set, Personal best keeps the biggest set.', control: selectEl('challengeGoalAggregation', 'aggregation', aggregationOptions) })}
       </div>
       <div class="savebar"><button type="submit">Add goal</button></div>
     </form>
@@ -1631,7 +1648,12 @@ export function challengeDetailPage(d: ChallengeDetailData, now: number = Date.n
     `<form method="post" action="/challenge-delete"><input type="hidden" name="id" value="${c.id}"><button type="submit" class="btn ghost" onclick="return confirm('Delete this challenge and its card?')">Delete</button></form>`;
 
   const goalCards = d.goals
-    .map(({ goal, rows }) => `<h3 class="group-h" id="h-goal-${goal.id}">${escapeHtml(goalHeading(goal))}</h3>${progressTable(rows.slice(0, 3), goal.metric, goal.target, 'No participants yet.')}`)
+    .map(
+      ({ goal, rows }) =>
+        `<h3 class="group-h" id="h-goal-${goal.id}">${escapeHtml(goalHeading(goal))}</h3>${progressTable(rows.slice(0, 3), goal.metric, goal.target, 'No participants yet.')}${
+          d.status !== 'ended' && isManualMetric(goal.metric) ? goalScoringForm(c, goal) : ''
+        }`,
+    )
     .join('');
   const overview = `${challengeMetaGrid([
     ['Status', d.status === 'ended' ? 'Completed' : d.status === 'upcoming' ? 'Upcoming' : 'Active'],

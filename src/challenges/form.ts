@@ -1,5 +1,5 @@
 import { fmt, fmtDuration } from '../stats.js';
-import { isChallengeMetric, isManualMetric, isTimeMetric, type ChallengeMetric } from './types.js';
+import { isChallengeAggregation, isChallengeMetric, isManualMetric, isTimeMetric, type ChallengeAggregation, type ChallengeMetric } from './types.js';
 
 export const MAX_CHALLENGE_NAME = 100;
 export const MAX_CHALLENGE_DESCRIPTION = 500;
@@ -27,6 +27,8 @@ export interface ChallengeDraft {
   label: string;
   /** Count for messages/reactions, minutes for voice/activity; 0 = no target. */
   target: number;
+  /** Manual goals only: sum every logged set or keep the best one. */
+  aggregation: ChallengeAggregation;
   /** YYYY-MM-DD, empty = starts now. */
   startDate: string;
   /** YYYY-MM-DD, the whole day counts (ends at the following UTC midnight). */
@@ -51,7 +53,7 @@ export function defaultEndDate(now = Date.now()): string {
 }
 
 export function emptyDraft(now = Date.now()): ChallengeDraft {
-  return { name: '', description: '', metric: 'messages', activityName: '', label: '', target: 0, startDate: '', endDate: defaultEndDate(now), rewardRoleId: '' };
+  return { name: '', description: '', metric: 'messages', activityName: '', label: '', target: 0, aggregation: 'sum', startDate: '', endDate: defaultEndDate(now), rewardRoleId: '' };
 }
 
 const DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
@@ -107,6 +109,7 @@ export const CHALLENGE_EVENT_LABELS: Record<string, string> = {
   ended: 'Ended',
   reward: 'Reward',
   goal_added: 'Goal added',
+  goal_updated: 'Goal updated',
   entry: 'Entry',
   entry_flagged: 'Flagged',
   entry_edited: 'Entry edited',
@@ -132,6 +135,8 @@ export function challengeEventText(kind: string, actorName: string | null, detai
       return `Reward given to ${actor}${detail?.trim() ? ` (${detail.trim()})` : ''}`;
     case 'goal_added':
       return `Goal added by ${actor}${rest}`;
+    case 'goal_updated':
+      return `Goal updated by ${actor}${rest}`;
     case 'entry':
       return `${actor} logged ${detail?.trim() || 'a set'}`;
     case 'entry_flagged':
@@ -275,6 +280,7 @@ export interface ParsedGoal {
   label: string;
   /** 0 = no target. */
   target: number;
+  aggregation: ChallengeAggregation;
 }
 
 /** Validate the dashboard add-goal form. Pure. */
@@ -292,7 +298,11 @@ export function parseGoal(raw: Record<string, string | undefined>): { ok: true; 
   if ((targetRaw !== '' && !/^\d+$/.test(targetRaw)) || !Number.isInteger(target) || target < 0 || target > MAX_CHALLENGE_TARGET) {
     return { ok: false, reason: `The target is optional; when set it must be a whole number from 0 to ${MAX_CHALLENGE_TARGET} (0 = no target).` };
   }
-  return { ok: true, goal: { metric: metricRaw, activityName: metricRaw === 'activity' ? activityName : '', label: label || '', target } };
+  const aggRaw = (raw.aggregation ?? '').trim();
+  if (aggRaw !== '' && !isChallengeAggregation(aggRaw)) return { ok: false, reason: 'Choose a scoring mode: total or personal best.' };
+  // Auto metrics always add up; a personal best only makes sense for logged sets.
+  const aggregation: ChallengeAggregation = isManualMetric(metricRaw) && isChallengeAggregation(aggRaw) ? aggRaw : 'sum';
+  return { ok: true, goal: { metric: metricRaw, activityName: metricRaw === 'activity' ? activityName : '', label: label || '', target, aggregation } };
 }
 
 export interface ChallengeWizardContext {
@@ -315,6 +325,7 @@ export function parseWizardStep(raw: Record<string, string | undefined>, step: C
   const text = (key: string): string => (raw[key] ?? '').trim().slice(0, 2000);
   const metricRaw = text('metric');
   const metric: ChallengeMetric = isChallengeMetric(metricRaw) ? metricRaw : 'messages';
+  const aggregationRaw = text('aggregation');
   const targetRaw = text('target');
   const targetNum = Number(targetRaw);
   const endDate = text('endDate');
@@ -325,6 +336,7 @@ export function parseWizardStep(raw: Record<string, string | undefined>, step: C
     activityName: text('activityName'),
     label: text('label'),
     target: targetRaw !== '' && Number.isFinite(targetNum) ? Math.trunc(targetNum) : 0,
+    aggregation: isManualMetric(metric) && isChallengeAggregation(aggregationRaw) ? aggregationRaw : 'sum',
     startDate: text('startDate'),
     endDate: endDate || (step === 1 ? defaultEndDate(now) : ''),
     rewardRoleId: text('rewardRoleId'),
@@ -340,6 +352,7 @@ export function parseWizardStep(raw: Record<string, string | undefined>, step: C
   if (draft.activityName.length > 100) errors.push('The activity name may be at most 100 characters.');
   if (draft.label.length > MAX_CUSTOM_LABEL) errors.push(`The goal name may be at most ${MAX_CUSTOM_LABEL} characters.`);
   if (draft.metric === 'custom' && !draft.label) errors.push('Enter a name for the custom goal (e.g. Squats).');
+  if (aggregationRaw !== '' && !isChallengeAggregation(aggregationRaw)) errors.push('Choose a valid scoring mode.');
 
   if (step >= 2) {
     if (targetRaw !== '' && (!Number.isInteger(targetNum) || targetNum < 0 || targetNum > MAX_CHALLENGE_TARGET)) {
