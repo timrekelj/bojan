@@ -336,6 +336,16 @@ export function startWeeklyScheduler(client: Client, db: BotDatabase): NodeJS.Ti
 
 const VOICE_XP_TICK_MS = 60_000;
 
+/** Non-bot members per voice channel; states without a channel and bots are skipped. Pure. */
+export function humansPerChannel(states: Iterable<{ channelId: string | null; bot: boolean }>): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const s of states) {
+    if (!s.channelId || s.bot) continue;
+    counts.set(s.channelId, (counts.get(s.channelId) ?? 0) + 1);
+  }
+  return counts;
+}
+
 /**
  * Award voice XP once a minute: every still-open voice session gets 10 XP per
  * newly completed 10-minute block. Sessions in the AFK channel, of bots, or
@@ -359,12 +369,12 @@ export function startVoiceXpTicker(client: Client, db: BotDatabase): NodeJS.Time
           db.setState(`voice:heartbeat:${guild.id}`, String(now));
           const settings = db.getSettings(guild.id);
           if (!settings.levelingEnabled) continue;
-          const counts = new Map<string, number>();
-          for (const vs of guild.voiceStates.cache.values()) {
-            if (!vs.channelId) continue;
-            if (vs.member?.user.bot ?? guild.members.cache.get(vs.id)?.user.bot ?? false) continue;
-            counts.set(vs.channelId, (counts.get(vs.channelId) ?? 0) + 1);
-          }
+          const counts = humansPerChannel(
+            [...guild.voiceStates.cache.values()].map((vs) => ({
+              channelId: vs.channelId,
+              bot: vs.member?.user.bot ?? guild.members.cache.get(vs.id)?.user.bot ?? false,
+            })),
+          );
           for (const row of db.openVoiceSessions(guild.id)) {
             const live = guild.voiceStates.cache.get(row.userId);
             if (!live || live.channelId !== row.channelId) continue;

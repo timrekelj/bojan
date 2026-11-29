@@ -37,7 +37,8 @@ export interface ChallengeCardData {
 
 const MEDALS = ['🥇', '🥈', '🥉'];
 
-function medal(rank: number): string {
+function medal(rank: number, value = 1): string {
+  if (value <= 0) return `${rank}.`;
   return MEDALS[rank - 1] ?? `${rank}.`;
 }
 
@@ -83,7 +84,7 @@ export function buildChallengeCard(data: ChallengeCardData) {
       const limit = limits[i] ?? 0;
       const top = rows.slice(0, limit);
       const lines = [goalHeading(goal)];
-      if (top.length > 0) lines.push(top.map((r) => `${medal(r.rank)} <@${r.userId}> — **${formatChallengeValue(goal.metric, r.value)}**`).join('\n'));
+      if (top.length > 0) lines.push(top.map((r) => `${medal(r.rank, r.value)} <@${r.userId}> — **${formatChallengeValue(goal.metric, r.value)}**`).join('\n'));
       else if (rows.length === 0) lines.push(participants.length === 0 ? 'No one has joined yet — be the first!' : 'No progress yet.');
       if (rows.length > limit) lines.push(`-# +${rows.length - limit} more`);
       return lines.join('\n');

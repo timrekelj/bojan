@@ -6,7 +6,7 @@ import type { AgentStatus } from '../builder/opencode.js';
 import { ALL_STORES, STORE_LABELS, type FreeSettings } from '../freegames/types.js';
 import type { DeployStatus } from '../dokploy.js';
 import type { TranscriptEntry, TranscriptPart } from '../builder/transcript.js';
-import { CHALLENGE_EVENT_LABELS, challengeEventText, formatChallengeTarget, formatChallengeValue, MAX_CHALLENGE_GOALS, type ChallengeStatus, type ChallengeWizardStep, type ChallengeDraft, type ProgressRow } from '../challenges/form.js';
+import { CHALLENGE_EVENT_LABELS, challengeEventText, formatChallengeTarget, formatChallengeValue, MAX_CHALLENGE_GOALS, PUSHUP_FLAG_THRESHOLD, type ChallengeStatus, type ChallengeWizardStep, type ChallengeDraft, type ProgressRow } from '../challenges/form.js';
 import { DEFAULT_NUDGE_TEXT } from '../challenges/nudge.js';
 import { CHALLENGE_AGGREGATIONS, aggregationLabel, CHALLENGE_METRICS, goalName, isManualMetric, isTimeMetric, metricLabel, metricTargetUnit, type ChallengeAggregation, type ChallengeMetric } from '../challenges/types.js';
 import { canCancel, retryAction } from '../builder/queue.js';
@@ -809,6 +809,8 @@ export interface ChallengeDetailData {
   timezone: string;
   roles: { id: string; name: string }[];
   channelName: string;
+  /** Display name of the creator (member cache), or the id. */
+  createdByName: string;
   canManageRoles: boolean;
   flash: { kind: 'saved' | 'error'; message: string } | null;
   user: { username: string; avatar: string | null };
@@ -1682,7 +1684,7 @@ export function challengeDetailPage(d: ChallengeDetailData, now: number = Date.n
     ['Ends', `${fmtDate(c.endsAt, d.timezone)}${d.status === 'ended' ? ` · ended ${fmtDate(c.endedAt ?? c.endsAt, d.timezone)}` : ''}`],
     ['Channel', `#${d.channelName}`],
     ['Reward role', c.rewardRoleId ? (rewardRole ? `@${rewardRole.name}` : 'Deleted role') : 'No reward role'],
-    ['Created by', `${c.createdBy} · ${fmtDate(c.createdAt, d.timezone)}`],
+    ['Created by', `${d.createdByName} · ${fmtDate(c.createdAt, d.timezone)}`],
   ])}
     ${d.status !== 'ended' ? rewardRoleForm(d) : ''}
     ${c.description ? `<p class="muted">${escapeHtml(c.description)}</p>` : ''}
@@ -1718,7 +1720,7 @@ export function challengeDetailPage(d: ChallengeDetailData, now: number = Date.n
     })
     .join('');
   const entries = `<h2 id="h-entries">Entries</h2>
-    <p class="card-sub">Sets logged by members. Sets above 99 in any manual goal are flagged for review; admins can correct or delete any entry, and every change is recorded in the Activity log with the admin and reason.</p>
+    <p class="card-sub">Sets logged by members. Sets above ${PUSHUP_FLAG_THRESHOLD} in any manual goal are flagged for review. Flagged sets still count towards the leaderboard until an admin corrects or deletes them (editing re-checks the flag). Every change is recorded in the Activity log with the admin and reason.</p>
     <div class="filters"><nav class="seg" aria-label="Entry review">${entryFilters}</nav></div>
     ${entriesTable}${entriesPager}`;
 

@@ -19,7 +19,7 @@ import type { BuilderRunner } from '../builder/runner.js';
 import { OpenCodeAgent, probeAgent, type AgentStatus } from '../builder/opencode.js';
 import { fetchTranscript } from '../builder/transcript.js';
 import { buildColorMessage, COLOR_MARKER, sortColorRoles } from '../colors.js';
-import { challengeStatus, challengeWindow, emptyDraft, formatChallengeTarget, MAX_CHALLENGE_GOALS, MAX_SET_VALUE, parseEntryValue, parseGoal, parseWizardStep, rankProgress, shouldFlagEntry, type ChallengeDraft, type ChallengeWizardStep } from '../challenges/form.js';
+import { challengeStatus, challengeWindow, emptyDraft, entryChangeError, formatChallengeTarget, goalScoringError, MAX_CHALLENGE_GOALS, MAX_SET_VALUE, parseEntryValue, rewardRoleError, parseGoal, parseWizardStep, rankProgress, shouldFlagEntry, type ChallengeDraft, type ChallengeWizardStep } from '../challenges/form.js';
 import { createAndPostChallenge, finalizeChallenge, isForumChannelType, refreshChallengeCard } from '../challenges/actions.js';
 import { parseNudgeText } from '../challenges/nudge.js';
 import { aggregationLabel, goalName, isChallengeAggregation, isManualMetric } from '../challenges/types.js';
@@ -29,6 +29,18 @@ interface Session {
   username: string;
   avatar: string;
   accessToken: string;
+  sid: string;
+  expiresAt: number; // epoch ms; past this the session is dropped
+  checkedAt: number; // epoch ms of the last successful admin check (0 = never since restart)
+}
+
+const ADMIN_RECHECK_MS = 15 * 60_000; // how often a session's admin rights are re-verified with Discord
+
+/** Pure: is a session usable as is, past its lifetime, or due for an admin recheck? */
+export function sessionState(entry: { expiresAt: number; checkedAt: number }, now: number, recheckMs: number): 'valid' | 'expired' | 'recheck' {
+  if (now >= entry.expiresAt) return 'expired';
+  if (now - entry.checkedAt > recheckMs) return 'recheck';
+  return 'valid';
 }
 
 declare module 'hono' {
@@ -86,6 +98,14 @@ function sessionCookieValue(sid: string): string {
   return `${sid}.${sign(sid)}`;
 }
 
+// Set by createWebApp so module-level helpers can delete DB rows.
+let sessionDb: BotDatabase | null = null;
+
+function dropSession(sid: string): void {
+  sessions.delete(sid);
+  sessionDb?.deleteWebSession(sid);
+}
+
 function verifySessionCookie(raw: string | undefined): Session | null {
   if (!raw) return null;
   const dot = raw.lastIndexOf('.');
@@ -94,7 +114,14 @@ function verifySessionCookie(raw: string | undefined): Session | null {
   const sig = Buffer.from(raw.slice(dot + 1));
   const expected = Buffer.from(sign(sid));
   if (sig.length !== expected.length || !timingSafeEqual(sig, expected)) return null;
-  return sessions.get(sid) ?? null;
+  const entry = sessions.get(sid);
+  if (!entry) return null;
+  if (sessionState(entry, Date.now(), ADMIN_RECHECK_MS) === 'expired') {
+    dropSession(sid);
+    console.log(`[web] session for user ${entry.userId} expired`);
+    return null;
+  }
+  return entry;
 }
 
 function discordAuthUrl(state: string): string {
@@ -142,10 +169,24 @@ interface DiscordMember {
 
 const ADMINISTRATOR = 0x8n;
 
-async function checkGuildAdmin(accessToken: string): Promise<{ ok: boolean; user?: DiscordUser; reason?: string }> {
+type AdminCheck = { ok: boolean; user?: DiscordUser; reason?: string; unavailable?: boolean };
+
+// Discord being down or rate limiting is not an answer about the user's rights.
+const isTransientStatus = (status: number): boolean => status >= 500 || status === 429;
+
+/** Like checkGuildAdmin, but network errors and Discord 5xx/429 come back as `unavailable` instead of a verdict. */
+async function checkGuildAdmin(accessToken: string): Promise<AdminCheck> {
+  try {
+    return await checkGuildAdminRaw(accessToken);
+  } catch (err) {
+    return { ok: false, unavailable: true, reason: `request failed: ${err instanceof Error ? err.message : String(err)}` };
+  }
+}
+
+async function checkGuildAdminRaw(accessToken: string): Promise<AdminCheck> {
   const headers = { authorization: `Bearer ${accessToken}` };
   const meRes = await fetch('https://discord.com/api/users/@me', { headers });
-  if (!meRes.ok) return { ok: false, reason: `users/@me -> ${meRes.status}` };
+  if (!meRes.ok) return { ok: false, reason: `users/@me -> ${meRes.status}`, unavailable: isTransientStatus(meRes.status) };
   const user = (await meRes.json()) as DiscordUser;
 
   // Preferred: member object of the configured guild (carries roles + permissions).
@@ -169,7 +210,12 @@ async function checkGuildAdmin(accessToken: string): Promise<{ ok: boolean; user
     if (g.owner || (perms & ADMINISTRATOR) === ADMINISTRATOR) return { ok: true, user };
     return { ok: false, user, reason: `guild perms=${g.permissions ?? 'none'}, owner=${g.owner} (member endpoint -> ${memberRes.status})` };
   }
-  return { ok: false, user, reason: `member endpoint -> ${memberRes.status}, guilds endpoint -> ${guildsRes.status}` };
+  return {
+    ok: false,
+    user,
+    reason: `member endpoint -> ${memberRes.status}, guilds endpoint -> ${guildsRes.status}`,
+    unavailable: isTransientStatus(memberRes.status) || isTransientStatus(guildsRes.status),
+  };
 }
 
 export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffPublicKey?: string | null; builder?: Pick<BuilderRunner, 'cancelJob' | 'retryJob'> } = {}): Hono {
@@ -181,8 +227,10 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
   // Sessions live in the DB, so a redeploy/restart doesn't log anyone out.
   // The signed cookie is still the gate; this map is just the runtime cache.
   // Expired rows are pruned by loadWebSessions.
+  sessionDb = db;
   const restored = db.loadWebSessions();
-  for (const s of restored) sessions.set(s.sid, { userId: s.userId, username: s.username, avatar: s.avatar, accessToken: s.accessToken });
+  // checkedAt 0: restored sessions get their admin rights rechecked on first use.
+  for (const s of restored) sessions.set(s.sid, { sid: s.sid, userId: s.userId, username: s.username, avatar: s.avatar, accessToken: s.accessToken, expiresAt: s.expiresAt, checkedAt: 0 });
   if (restored.length > 0) console.log(`[web] restored ${restored.length} dashboard session(s), no re-login needed`);
 
   app.get('/favicon.svg', (c) => c.body(FAVICON, 200, { 'content-type': 'image/svg+xml; charset=utf-8', 'cache-control': 'public, max-age=2592000' }));
@@ -234,6 +282,10 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
     try {
       const token = await exchangeCode(code);
       const check = await checkGuildAdmin(token.access_token);
+      if (check.unavailable) {
+        console.error(`[web] login check unavailable: ${check.reason ?? 'unknown reason'}`);
+        return c.html(errorPage('Discord login failed. Please try again.'), 500);
+      }
       if (!check.ok || !check.user) {
         console.error(`[web] access denied for user ${check.user?.id ?? 'unknown'}: ${check.reason ?? 'unknown reason'}`);
         return c.html(errorPage('You are not an administrator of this server.'), 403);
@@ -243,14 +295,18 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
       const avatar = check.user.avatar
         ? `https://cdn.discordapp.com/avatars/${check.user.id}/${check.user.avatar}.png?size=64`
         : `https://cdn.discordapp.com/embed/avatars/${Number(BigInt(check.user.id) % 6n)}.png`;
+      const now = Date.now();
       const session: Session = {
+        sid,
         userId: check.user.id,
         username: check.user.global_name ?? check.user.username,
         avatar,
         accessToken: token.access_token,
+        expiresAt: now + SESSION_TTL_MS,
+        checkedAt: now,
       };
       sessions.set(sid, session);
-      db.saveWebSession({ sid, ...session, createdAt: Date.now(), expiresAt: Date.now() + SESSION_TTL_MS });
+      db.saveWebSession({ sid, userId: session.userId, username: session.username, avatar, accessToken: session.accessToken, createdAt: now, expiresAt: session.expiresAt });
       setCookie(c, SID_COOKIE, sessionCookieValue(sid), { httpOnly: true, sameSite: 'Lax', path: '/', maxAge: SESSION_TTL_MS / 1000 });
       return c.redirect('/dashboard');
     } catch (err) {
@@ -269,15 +325,48 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
     return c.redirect('/login');
   });
 
-  const requireAdmin = async (c: Context, next: Next) => {
+  // One in-flight admin recheck per session, shared by concurrent requests.
+  const rechecks = new Map<string, Promise<boolean>>();
+  const recheckAdmin = (session: Session): Promise<boolean> => {
+    const pending = rechecks.get(session.sid);
+    if (pending) return pending;
+    const p = (async () => {
+      const check = await checkGuildAdmin(session.accessToken);
+      if (check.unavailable) {
+        console.warn(`[web] admin recheck for user ${session.userId} unavailable, keeping session: ${check.reason ?? 'unknown reason'}`);
+        return true; // checkedAt stays old, so the next request retries
+      }
+      if (!check.ok) {
+        console.warn(`[web] dropping session for user ${session.userId}: admin recheck failed: ${check.reason ?? 'unknown reason'}`);
+        dropSession(session.sid);
+        return false;
+      }
+      session.checkedAt = Date.now();
+      return true;
+    })().finally(() => rechecks.delete(session.sid));
+    rechecks.set(session.sid, p);
+    return p;
+  };
+  // The session behind the request cookie, with its admin rights rechecked when due; null = not allowed.
+  const authorize = async (c: Context): Promise<Session | null> => {
     const session = verifySessionCookie(getCookie(c)[SID_COOKIE]);
-    if (!session) return c.redirect('/login');
+    if (!session) return null;
+    if (sessionState(session, Date.now(), ADMIN_RECHECK_MS) === 'recheck' && !(await recheckAdmin(session))) return null;
+    return session;
+  };
+
+  const requireAdmin = async (c: Context, next: Next) => {
+    const session = await authorize(c);
+    if (!session) {
+      deleteCookie(c, SID_COOKIE, { path: '/' });
+      return c.redirect('/login');
+    }
     c.set('session', session);
     await next();
   };
   // Same gate for JSON endpoints polled by the dashboard: 401 instead of a redirect to /login.
   const requireAdminJson = async (c: Context, next: Next) => {
-    const session = verifySessionCookie(getCookie(c)[SID_COOKIE]);
+    const session = await authorize(c);
     if (!session) return c.json({ error: 'unauthorized' }, 401);
     c.set('session', session);
     await next();
@@ -304,15 +393,17 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
       : [];
   };
   // Pingable roles: not @everyone, not bot-managed; highest position first.
-  const listRoles = (): { id: string; name: string }[] => {
+  const listRoles = (): { id: string; name: string; position: number }[] => {
     const guild = client.guilds.cache.get(config.guildId);
     return guild
       ? guild.roles.cache
           .filter((r) => r.id !== guild.id && !r.managed)
           .sort((a, b) => b.position - a.position)
-          .map((r) => ({ id: r.id, name: r.name }))
+          .map((r) => ({ id: r.id, name: r.name, position: r.position }))
       : [];
   };
+  // Position of the bot's highest role (null when unknown); it can only grant roles below it.
+  const botHighestRolePosition = (): number | null => client.guilds.cache.get(config.guildId)?.members.me?.roles.highest.position ?? null;
 
   // Channel a picker message can be posted in, or null when it is missing or not sendable.
   const sendableChannel = async (channelId: string) => {
@@ -695,6 +786,7 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
       timezone: db.getSettings(config.guildId).timezone,
       roles: listRoles(),
       channelName: guild?.channels.cache.get(challenge.channelId)?.name ?? challenge.channelId,
+      createdByName: guild?.members.cache.get(challenge.createdBy)?.displayName ?? challenge.createdBy,
       canManageRoles: guild?.members.me?.permissions.has(PermissionFlagsBits.ManageRoles) ?? false,
       flash: challengeFlash(q),
       user: { username: session.username, avatar: session.avatar },
@@ -799,7 +891,8 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
     const raw = challengeForm(await c.req.parseBody());
     const stepNum = Number(raw.step);
     const step: ChallengeWizardStep = stepNum === 2 ? 2 : stepNum === 3 ? 3 : 1;
-    const ctx = { roles: new Set(listRoles().map((r) => r.id)) };
+    const roleList = listRoles();
+    const ctx = { roles: new Set(roleList.map((r) => r.id)), rolePositions: new Map(roleList.map((r) => [r.id, r.position])), botHighestPosition: botHighestRolePosition() };
     if (raw.nav === 'back') {
       const prev = (step > 1 ? step - 1 : 1) as ChallengeWizardStep;
       return challengeWizardPage(c, prev, parseWizardStep(raw, prev, ctx).draft, []);
@@ -889,12 +982,10 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
     const goal = Number.isSafeInteger(goalId) ? db.getChallengeGoal(goalId) : null;
     if (!goal || goal.challengeId !== challenge.id) return c.redirect(`/dashboard/challenges/${challenge.id}?challengeError=${encodeURIComponent('Goal not found.')}`);
     const now = Date.now();
-    if (challengeStatus(challenge, now) === 'ended') return c.redirect(`/dashboard/challenges/${challenge.id}?challengeError=${encodeURIComponent('This challenge has ended; scoring cannot be changed.')}`);
     const aggregationRaw = typeof form.aggregation === 'string' ? form.aggregation.trim() : '';
-    if (!isChallengeAggregation(aggregationRaw)) return c.redirect(`/dashboard/challenges/${challenge.id}?challengeError=${encodeURIComponent('Choose a scoring mode: total or personal best.')}`);
-    if (aggregationRaw === 'max' && !isManualMetric(goal.metric)) {
-      return c.redirect(`/dashboard/challenges/${challenge.id}?challengeError=${encodeURIComponent('Personal best is only available for manual goals.')}`);
-    }
+    const scoringError = goalScoringError(challengeStatus(challenge, now), aggregationRaw, goal.metric);
+    if (scoringError) return c.redirect(`/dashboard/challenges/${challenge.id}?challengeError=${encodeURIComponent(scoringError)}`);
+    if (!isChallengeAggregation(aggregationRaw)) return c.redirect('/dashboard/challenges');
     const session = c.get('session');
     db.setChallengeGoalAggregation(goal.id, aggregationRaw);
     db.addChallengeEvent({
@@ -917,15 +1008,12 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
     const challenge = Number.isSafeInteger(challengeId) ? db.getChallenge(challengeId) : null;
     if (!challenge || challenge.guildId !== config.guildId) return c.redirect(`/dashboard/challenges?challengeError=${encodeURIComponent('Challenge not found.')}`);
     const now = Date.now();
-    if (challengeStatus(challenge, now) === 'ended') {
-      return c.redirect(`/dashboard/challenges/${challenge.id}?challengeError=${encodeURIComponent('This challenge has ended; the reward role was already granted.')}`);
-    }
     const raw = typeof form.rewardRoleId === 'string' ? form.rewardRoleId.trim() : '';
-    if (raw && !listRoles().some((r) => r.id === raw)) {
-      return c.redirect(`/dashboard/challenges/${challenge.id}?challengeError=${encodeURIComponent('That role no longer exists in the server.')}`);
-    }
+    const roleError = rewardRoleError(challengeStatus(challenge, now), raw, listRoles(), botHighestRolePosition());
+    if (roleError) return c.redirect(`/dashboard/challenges/${challenge.id}?challengeError=${encodeURIComponent(roleError)}`);
     const session = c.get('session');
-    const oldText = challenge.rewardRoleId ? `<@${challenge.rewardRoleId}>` : 'no reward';
+    const roleLabel = (id: string | null): string => (id ? client.guilds.cache.get(config.guildId)?.roles.cache.get(id)?.name ?? id : 'no reward');
+    const oldText = roleLabel(challenge.rewardRoleId);
     db.setChallengeRewardRole(challenge.id, raw || null);
     db.addChallengeEvent({
       challengeId: challenge.id,
@@ -933,7 +1021,7 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
       kind: 'challenge_updated',
       actorId: session.userId,
       actorName: session.username,
-      detail: `reward role: ${oldText} -> ${raw ? `<@${raw}>` : 'no reward'}`,
+      detail: `reward role: ${oldText} -> ${roleLabel(raw || null)}`,
     });
     console.log(`[web] challenge #${challenge.id} reward role ${raw || 'cleared'} by ${session.username}`);
     return c.redirect(`/dashboard/challenges/${challenge.id}?challengeUpdated=${encodeURIComponent('Reward role updated.')}`);
@@ -954,6 +1042,8 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
     }
     const session = c.get('session');
     const now = Date.now();
+    const closedError = entryChangeError(challengeStatus(challenge, now));
+    if (closedError) return c.redirect(`/dashboard/challenges/${challenge.id}?tab=entries&challengeError=${encodeURIComponent(closedError)}`);
     const reason = (typeof form.reason === 'string' ? form.reason : '').trim().slice(0, 300);
     const reasonText = reason ? ` · reason: ${reason}` : '';
     const op = typeof form.op === 'string' ? form.op : '';
@@ -1003,10 +1093,13 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
     if (!challenge || challenge.guildId !== config.guildId) return c.redirect(`/dashboard/challenges?challengeError=${encodeURIComponent('Challenge not found.')}`);
     // The card lives in the forum thread when there is one; archived threads are
     // not "sendable" but client.channels.fetch still resolves them.
+    // For a forum post, delete the whole thread (the card is only its starter message).
     const cardChannel = await client.channels.fetch(challenge.threadId ?? challenge.channelId).catch(() => null);
-    if (cardChannel?.isTextBased() && challenge.messageId) {
+    if (challenge.threadId && cardChannel?.isThread()) {
+      await cardChannel.delete().catch((err: unknown) => console.warn(`[web] challenge #${challenge.id}: could not delete forum thread: ${err instanceof Error ? err.message : String(err)}`));
+    } else if (cardChannel?.isTextBased() && challenge.messageId) {
       const message = await cardChannel.messages.fetch(challenge.messageId).catch(() => null);
-      if (message) await message.delete().catch(() => undefined);
+      if (message) await message.delete().catch((err: unknown) => console.warn(`[web] challenge #${challenge.id}: could not delete card: ${err instanceof Error ? err.message : String(err)}`));
     }
     db.deleteChallenge(challenge.id);
     console.log(`[web] challenge #${challenge.id} deleted by ${c.get('session').username}`);

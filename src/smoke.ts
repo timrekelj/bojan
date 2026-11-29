@@ -5,7 +5,7 @@ import { activityHeatmap, conversationStarters, earlyBirds, heatmapPeaks, influe
 import { ChannelType, GatewayIntentBits, MessageFlags, Partials } from 'discord.js';
 import { renderDailyChart, renderDailyChartSvg, renderHeatmap, renderHeatmapSvg } from './chart.js';
 import { awardsText, buildWeeklyStatsMessage } from './weekly.js';
-import { gatherMonthlyData, isWeeklyDue, monthlyAction } from './scheduler.js';
+import { gatherMonthlyData, humansPerChannel, isWeeklyDue, monthlyAction } from './scheduler.js';
 import { buildMonthlyAwardsMessage, buildMonthlyRecapMessage, peakHoursText, type MonthlyRecapData } from './monthly.js';
 import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
@@ -19,7 +19,7 @@ import { filterGames, isBetaTitle } from './freegames/filters.js';
 import { buildFreeGameMessage, priceLine } from './freegames/cards.js';
 import { buildChallengeCard } from './challenges/cards.js';
 import { createAndPostChallenge, isForumChannelType } from './challenges/actions.js';
-import { CHALLENGE_EVENT_LABELS, challengeButtonId, challengeEventText, challengeLogId, challengeStatus, challengeWindow, dayEndMs, dayStartMs, defaultEndDate, emptyDraft, formatChallengeTarget, formatChallengeValue, goalRemaining, goalShare, goalTargetValue, MAX_SET_VALUE, overallRankProgress, parseChallengeButtonId, parseChallengeLogId, parseEntryValue, parseGoal, parseWizardStep, rankProgress, shouldFlagEntry } from './challenges/form.js';
+import { CHALLENGE_EVENT_LABELS, challengeButtonId, challengeEventText, challengeLogId, challengeStatus, challengeWindow, dayEndMs, entryChangeError, goalScoringError, personalBestLine, PUSHUP_FLAG_THRESHOLD, rewardRoleError, ROLE_TOO_HIGH, roleAssignable, dayStartMs, defaultEndDate, emptyDraft, formatChallengeTarget, formatChallengeValue, goalRemaining, goalShare, goalTargetValue, MAX_SET_VALUE, overallRankProgress, parseChallengeButtonId, parseChallengeLogId, parseEntryValue, parseGoal, parseWizardStep, rankProgress, shouldFlagEntry } from './challenges/form.js';
 import { CHALLENGE_AGGREGATIONS, aggregationLabel, CHALLENGE_METRICS, goalName, isChallengeAggregation, isManualMetric, isTimeMetric, metricLabel, metricTargetUnit } from './challenges/types.js';
 import { DEFAULT_NUDGE_TEXT, HOUR_MS, nextNudge, parseNudgeSettings, parseNudgeText, parseSnapshot, renderNudgeText, snapshotMoved } from './challenges/nudge.js';
 import { ALL_STORES, type FreeGame, type FreeSettings } from './freegames/types.js';
@@ -324,6 +324,19 @@ const voiceLucky = db.openVoiceSessions(G).find((r) => r.userId === 'voiceLucky'
 const vUp = voiceLucky ? awardVoiceXp(db, G, 'voiceLucky', voiceLucky, now + 600_000) : null;
 check('voice xp level-up detected at the crossing', vUp !== null && vUp.leveledUp && vUp.newLevel === 1 && vUp.xp === 105, JSON.stringify(vUp));
 check('voice xp needs 2+ members', !voiceXpEligible(0) && !voiceXpEligible(1) && voiceXpEligible(2) && voiceXpEligible(3));
+{
+  const hc = humansPerChannel([
+    { channelId: 'v1', bot: false },
+    { channelId: 'v1', bot: true },
+    { channelId: 'v1', bot: false },
+    { channelId: null, bot: false },
+    { channelId: 'v2', bot: false },
+    { channelId: 'v3', bot: true },
+  ]);
+  check('humansPerChannel: bots and null channels excluded', hc.get('v1') === 2 && !hc.has('v3') && hc.size === 2);
+  check('humansPerChannel: channels counted separately', hc.get('v2') === 1);
+  check('humansPerChannel: empty input -> empty map', humansPerChannel([]).size === 0);
+}
 // solo time is not banked: the elapsed block is skipped without XP
 db.recordVoiceState(G, 'voiceSolo', 'vcSolo', now);
 const soloOpen = db.openVoiceSessions(G).find((r) => r.userId === 'voiceSolo');
@@ -918,7 +931,15 @@ rmSync(dir, { recursive: true, force: true });
   // real HTTP route through the Hono app
   process.env.DISCORD_TOKEN ??= 't'; process.env.CLIENT_ID ??= 'c'; process.env.CLIENT_SECRET ??= 's'; process.env.GUILD_ID ??= 'gd';
   process.env.DASHBOARD_URL ??= 'http://localhost:3000'; process.env.SESSION_SECRET ??= 'x';
-  const { createWebApp, botAvatarTarget } = await import('./web/server.js');
+  const { createWebApp, botAvatarTarget, sessionState } = await import('./web/server.js');
+  {
+    const REC = 15 * 60_000;
+    const sess = { expiresAt: 10_000_000, checkedAt: 1_000_000 };
+    check('sessionState: fresh session is valid', sessionState(sess, 1_000_000 + REC, REC) === 'valid');
+    check('sessionState: needs a recheck after the interval', sessionState(sess, 1_000_000 + REC + 1, REC) === 'recheck');
+    check('sessionState: never-checked (restored) session is rechecked', sessionState({ expiresAt: 10_000_000, checkedAt: 0 }, 2_000_000, REC) === 'recheck');
+    check('sessionState: expired exactly at and after expiresAt', sessionState(sess, 10_000_000, REC) === 'expired' && sessionState(sess, 10_000_001, REC) === 'expired' && sessionState(sess, 9_999_999, REC) !== 'expired');
+  }
   const wdb = new BotDatabase(join(fsDir, 'web.db'));
   wdb.saveFreeSettings(fs0);
   const wsent: unknown[] = [];
@@ -958,6 +979,20 @@ rmSync(dir, { recursive: true, force: true });
   {
     const { config: cfg } = await import('./config.js');
     const dClient = { guilds: { cache: new Map() }, users: { cache: new Map() }, ws: { ping: 7 } } as never;
+    // Restored sessions are rechecked on first use: answer Discord's admin check from a stub
+    // (token 'gone' is rejected, 'down' simulates an outage); other URLs pass through.
+    const realFetch = globalThis.fetch;
+    let discordCalls = 0;
+    globalThis.fetch = (async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+      const url = String(input);
+      if (!url.startsWith('https://discord.com/api/users/@me')) return realFetch(input, init);
+      discordCalls++;
+      const auth = new Headers(init?.headers).get('authorization');
+      if (auth === 'Bearer down') return new Response('unavailable', { status: 503 });
+      if (auth === 'Bearer gone') return new Response('unauthorized', { status: 401 });
+      if (url.endsWith('/users/@me')) return Response.json({ id: 'uview', username: 'v' });
+      return Response.json({ roles: [], permissions: '8' });
+    }) as typeof fetch;
     wdb.saveWebSession({ sid: 'sv1', userId: 'uview', username: 'Viewer <i>', avatar: '', accessToken: 't', createdAt: now, expiresAt: now + D });
     const dash = createWebApp(dClient, wdb, { freestuffPublicKey: null });
     const cookie = `sid=sv1.${createHmac('sha256', cfg.sessionSecret).update('sv1').digest('hex')}`;
@@ -984,6 +1019,31 @@ rmSync(dir, { recursive: true, force: true });
     check('route: unauthenticated /dashboard/live -> 401 json, not a redirect', liveAnon.status === 401 && (liveAnon.headers.get('content-type') ?? '').includes('application/json') && liveAnon.headers.get('location') === null);
     const setAnon = await get('/dashboard/settings', false);
     check('route: unauthenticated /dashboard/settings -> login', setAnon.status === 302 && setAnon.headers.get('location') === '/login');
+
+    // session recheck: demoted/revoked sessions are dropped, outages keep them
+    {
+      const sign = (sid: string) => createHmac('sha256', cfg.sessionSecret).update(sid).digest('hex');
+      const mk = (sid: string, token: string) => wdb.saveWebSession({ sid, userId: `u-${sid}`, username: sid, avatar: '', accessToken: token, createdAt: now, expiresAt: now + D });
+      mk('sg1', 'gone');
+      mk('sd1', 'down');
+      mk('sx1', 'ok');
+      wdb.saveWebSession({ sid: 'sx2', userId: 'u-sx2', username: 'sx2', avatar: '', accessToken: 'ok', createdAt: now - 2 * D, expiresAt: now - 1 });
+      const recheckApp = createWebApp(dClient, wdb, { freestuffPublicKey: null });
+      const req = (sid: string, path = '/dashboard/settings') => recheckApp.request(path, { headers: { cookie: `sid=${sid}.${sign(sid)}` } });
+      const gone = await req('sg1');
+      check('session recheck: rejected token -> redirect to login and row deleted', gone.status === 302 && gone.headers.get('location') === '/login' && !wdb.loadWebSessions().some((s) => s.sid === 'sg1'));
+      const down = await req('sd1');
+      check('session recheck: Discord outage keeps the session', down.status === 200 && wdb.loadWebSessions().some((s) => s.sid === 'sd1'));
+      const before = discordCalls;
+      await Promise.all([req('sx1'), req('sx1'), req('sx1')]);
+      const burst = discordCalls - before;
+      await req('sx1');
+      check('session recheck: concurrent requests share one check, then no recheck until due', burst === 2 && discordCalls - before === 2, `calls=${discordCalls - before}`);
+      const liveGone = await recheckApp.request('/dashboard/live?view=overview', { headers: { cookie: `sid=sg1.${sign('sg1')}` } });
+      check('session recheck: dropped session stays rejected (json 401)', liveGone.status === 401);
+      check('session expiry: expired rows are not restored', (await req('sx2')).status === 302);
+      for (const sid of ['sg1', 'sd1', 'sx1', 'sx2']) wdb.deleteWebSession(sid); // keep the shared test DB clean for the web-session tests
+    }
 
     for (const [messageId, reactorId] of [['em1', 'bob'], ['em1', 'carol'], ['em2', 'bob']] as const) {
       wdb.recordReaction({ guildId: cfg.guildId, channelId: 'c1', messageId, authorId: 'alice', reactorId, emojiKey: '🎯', emojiLabel: '🎯', ts: now });
@@ -1570,6 +1630,7 @@ rmSync(dir, { recursive: true, force: true });
     timezone: 'UTC',
     roles: [{ id: 'r1', name: 'Champ' }],
     channelName: 'general',
+    createdByName: 'Admin <a>',
     canManageRoles: true,
     flash: { kind: 'saved', message: 'Challenge #7 ended.' },
     user: { username: 'Two', avatar: null },
@@ -1583,7 +1644,7 @@ rmSync(dir, { recursive: true, force: true });
       chDet.includes('Goal standings') && chDet.includes('Messages') && chDet.includes('Push-ups') && chDet.includes('Ana &lt;x&gt;') && chDet.includes('120 / 500') && chDet.includes('120 / 100') &&
       chDet.includes('class="ch-meta"') && (chDet.match(/<dt>/g) ?? []).length === 8 &&
       chDet.includes('@Champ') && chDet.includes('action="/challenge-reward"') && chDet.includes('id="challengeRewardRole"') &&
-      chDet.includes('action="/challenge-goal-add"') && chDet.includes('id="challengeGoalMetric"') && chDet.includes('id="challengeGoalLabel"') && chDet.includes('admin &lt;a&gt;') && chDet.includes('#general') &&
+      chDet.includes('action="/challenge-goal-add"') && chDet.includes('id="challengeGoalMetric"') && chDet.includes('id="challengeGoalLabel"') && chDet.includes('Admin &lt;a&gt;') && chDet.includes('#general') &&
       chDet.includes('Squats · no target') &&
       chDet.includes('action="/challenge-end"') && chDet.includes('action="/challenge-delete"') && chDet.includes('Challenge #7 ended.') &&
       chDet.includes("searchParams.delete('challengeUpdated')") && !chDet.includes('Ana <x>'),
@@ -1615,6 +1676,8 @@ rmSync(dir, { recursive: true, force: true });
       chProg.includes('120 / 500') && chProg.includes('Page 1 of 2') && chProg.includes('Next'),
   );
   const chEntries = challengeDetailPage({ ...chDetail, tab: 'entries' }, T);
+  check('challenge entries tab: flagged sets count and the threshold comes from the constant', chEntries.includes(`above ${PUSHUP_FLAG_THRESHOLD}`) && chEntries.includes('still count towards the leaderboard until an admin corrects or deletes them'));
+  check('challenge overview shows the creator display name, escaped', chDet.includes('Admin &lt;a&gt;'));
   check(
     'challengeDetailPage: entries tab shows flagged badge and escaped admin edit/delete form',
     chEntries.includes('<span class="tab" aria-current="page">Entries</span>') && chEntries.includes('id="h-entries"') && chEntries.includes('All entries') &&
@@ -3322,6 +3385,31 @@ rmSync(dir, { recursive: true, force: true });
     check('gatherMonthlyData: a month with no data renders without throwing', emptyGather.monthTotal === 0 && emptyGather.topMessage === null && buildMonthlyRecapMessage(emptyGather).components.length === 1 && buildMonthlyAwardsMessage(emptyGather).components.length === 1);
   }
 }
+
+// Challenge route rules (pure validation used by /challenge-reward, -goal-update, -entry and the wizard).
+{
+  const roles = [{ id: 'low', position: 3 }, { id: 'same', position: 10 }, { id: 'high', position: 12 }];
+  check('rewardRoleError: ended challenge refuses', rewardRoleError('ended', 'low', roles, 10) !== null);
+  check('rewardRoleError: clearing the role is always fine on an open challenge', rewardRoleError('active', '', roles, 10) === null);
+  check('rewardRoleError: role not in the list refuses', rewardRoleError('active', 'gone', roles, 10) === 'That role no longer exists in the server.');
+  check('rewardRoleError: role below the bot passes', rewardRoleError('upcoming', 'low', roles, 10) === null);
+  check('rewardRoleError: role at or above the bot refuses', rewardRoleError('active', 'same', roles, 10) === ROLE_TOO_HIGH && rewardRoleError('active', 'high', roles, 10) === ROLE_TOO_HIGH);
+  check('rewardRoleError: unknown bot position skips the position check', rewardRoleError('active', 'high', roles, null) === null);
+  check('roleAssignable: below passes, equal/above/managed refuse', roleAssignable(3, 10, false) && !roleAssignable(10, 10, false) && !roleAssignable(11, 10, false) && !roleAssignable(1, 10, true));
+  const wctx = { roles: new Set(['low', 'high']), rolePositions: new Map([['low', 3], ['high', 12]]), botHighestPosition: 10, now: Date.UTC(2026, 0, 1) };
+  const wraw = { name: 'N', metric: 'messages', startDate: '', endDate: '2026-02-01' };
+  check('wizard: reward role below the bot is accepted', parseWizardStep({ ...wraw, rewardRoleId: 'low' }, 2, wctx).errors.length === 0);
+  check('wizard: reward role above the bot is rejected', parseWizardStep({ ...wraw, rewardRoleId: 'high' }, 2, wctx).errors.includes(ROLE_TOO_HIGH));
+  check('goalScoringError: ended refuses', goalScoringError('ended', 'sum', 'messages') !== null);
+  check('goalScoringError: invalid mode refuses', goalScoringError('active', 'avg', 'pushups') === 'Choose a scoring mode: total or personal best.');
+  check('goalScoringError: max for an auto goal refuses', goalScoringError('active', 'max', 'messages') === 'Personal best is only available for manual goals.');
+  check('goalScoringError: max for a manual goal and sum for an auto goal pass', goalScoringError('active', 'max', 'pushups') === null && goalScoringError('active', 'sum', 'voice') === null);
+  check('entryChangeError: edits and deletes are refused after the end only', entryChangeError('ended') !== null && entryChangeError('active') === null && entryChangeError('upcoming') === null);
+  check('personalBestLine: first set is a new best without "was"', personalBestLine('pushups', 30, 0) === '🏅 New personal best: **30**.' || personalBestLine('pushups', 30, 0).startsWith('🏅 New personal best') && !personalBestLine('pushups', 30, 0).includes('was'), personalBestLine('pushups', 30, 0));
+  check('personalBestLine: beating the best mentions the old one', personalBestLine('pushups', 50, 30).includes('New personal best') && personalBestLine('pushups', 50, 30).includes('was'), personalBestLine('pushups', 50, 30));
+  check('personalBestLine: a lower or equal set keeps the best', personalBestLine('pushups', 20, 30).startsWith('Personal best stays') && personalBestLine('pushups', 30, 30).startsWith('Personal best stays'));
+}
+
 
 console.log(failures === 0 ? '\nAll smoke tests passed.' : `\n${failures} test(s) FAILED`);
 process.exit(failures === 0 ? 0 : 1);

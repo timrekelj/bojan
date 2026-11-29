@@ -2041,6 +2041,10 @@ export class BotDatabase {
       .all() as unknown as WebSessionRow[];
   }
 
+  deleteWebSession(sid: string): void {
+    this.db.prepare('DELETE FROM web_sessions WHERE sid = ?').run(sid);
+  }
+
   deleteWebSessionsForUser(userId: string): void {
     this.db.prepare('DELETE FROM web_sessions WHERE user_id = ?').run(userId);
   }
