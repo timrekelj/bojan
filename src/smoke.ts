@@ -1493,6 +1493,7 @@ rmSync(dir, { recursive: true, force: true });
       total: 12,
     },
     timezone: 'UTC',
+    roles: [{ id: 'r1', name: 'Champ' }],
     channelName: 'general',
     canManageRoles: true,
     flash: { kind: 'saved', message: 'Challenge #7 ended.' },
@@ -1506,6 +1507,7 @@ rmSync(dir, { recursive: true, force: true });
       chDet.includes('href="/dashboard/challenges/7?tab=progress"') && chDet.includes('href="/dashboard/challenges/7?tab=entries"') && chDet.includes('href="/dashboard/challenges/7?tab=activity"') &&
       chDet.includes('Goal standings') && chDet.includes('Messages') && chDet.includes('Push-ups') && chDet.includes('Ana &lt;x&gt;') && chDet.includes('120 / 500') && chDet.includes('120 / 100') &&
       chDet.includes('class="ch-meta"') && (chDet.match(/<dt>/g) ?? []).length === 8 &&
+      chDet.includes('@Champ') && chDet.includes('action="/challenge-reward"') && chDet.includes('id="challengeRewardRole"') &&
       chDet.includes('action="/challenge-goal-add"') && chDet.includes('id="challengeGoalMetric"') && chDet.includes('id="challengeGoalLabel"') && chDet.includes('admin &lt;a&gt;') && chDet.includes('#general') &&
       chDet.includes('Squats · no target') &&
       chDet.includes('action="/challenge-end"') && chDet.includes('action="/challenge-delete"') && chDet.includes('Challenge #7 ended.') &&
@@ -1517,7 +1519,9 @@ rmSync(dir, { recursive: true, force: true });
     chDet.includes('Push-ups · target 100 · personal best') && chDet.includes('action="/challenge-goal-update"') &&
       chDet.includes('name="goalId" value="12"') && chDet.includes('id="challengeGoalScoring-12"') && chDet.includes('<option value="max" selected>Personal best</option>') &&
       chDet.includes('id="challengeGoalAggregation"') && chDet.includes('<option value="sum">Total</option>') &&
-      !chDetEnded.includes('/challenge-goal-update') && !chDetEnded.includes('/challenge-goal-add'),
+      !chDetEnded.includes('/challenge-goal-update') && !chDetEnded.includes('/challenge-goal-add') &&
+      !chDetEnded.includes('/challenge-reward') &&
+      challengeDetailPage({ ...chDetail, challenge: { ...chDetail.challenge, rewardRoleId: 'gone' } }, T).includes('Deleted role'),
   );
   const chMeta = challengeMetaGrid([
     ['Reward <role>', '<none>'],
@@ -2218,6 +2222,8 @@ rmSync(dir, { recursive: true, force: true });
       challengeEventText('entry_edited', 'Admin', 'Ana: 120 → 100') === 'Entry edited by Admin · Ana: 120 → 100' &&
       challengeEventText('entry_deleted', 'Admin', 'Ana: 100') === 'Entry deleted by Admin · Ana: 100' &&
       challengeEventText('goal_added', 'Admin', 'Push-ups · target 100') === 'Goal added by Admin · Push-ups · target 100' &&
+      challengeEventText('challenge_updated', 'Ana', 'reward role: no reward -> @Champ') === 'Challenge updated by Ana · reward role: no reward -> @Champ' &&
+      CHALLENGE_EVENT_LABELS.challenge_updated === 'Challenge updated' &&
       CHALLENGE_EVENT_LABELS.joined === 'Joined' && CHALLENGE_EVENT_LABELS.entry_flagged === 'Flagged' && CHALLENGE_EVENT_LABELS.entry_edited === 'Entry edited',
   );
   check(
@@ -2427,6 +2433,14 @@ rmSync(dir, { recursive: true, force: true });
         !chDb.setChallengeGoalAggregation(999_999, 'max')
       );
     })(),
+  );
+  check(
+    'challenges DB: reward role can be set and cleared',
+    chDb.setChallengeRewardRole(chChallenge.id, 'r2') &&
+      chDb.getChallenge(chChallenge.id)?.rewardRoleId === 'r2' &&
+      chDb.setChallengeRewardRole(chChallenge.id, null) &&
+      chDb.getChallenge(chChallenge.id)?.rewardRoleId === null &&
+      !chDb.setChallengeRewardRole(999_999, 'r2'),
   );
   check(
     'challenges DB: sort by ending and name is whitelisted',

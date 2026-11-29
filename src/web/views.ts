@@ -807,6 +807,7 @@ export interface ChallengeDetailData {
   entries: { rows: ChallengeEntryView[]; page: number; pages: number; pageSize: number; total: number; flaggedOnly: boolean };
   events: { rows: ChallengeEvent[]; page: number; pages: number; pageSize: number; total: number };
   timezone: string;
+  roles: { id: string; name: string }[];
   channelName: string;
   canManageRoles: boolean;
   flash: { kind: 'saved' | 'error'; message: string } | null;
@@ -1574,6 +1575,19 @@ function goalScoringForm(c: Challenge, goal: ChallengeGoal): string {
   </form>`;
 }
 
+/** Reward-role form on the overview tab (only while the challenge is open). */
+function rewardRoleForm(d: ChallengeDetailData): string {
+  const current = d.challenge.rewardRoleId;
+  const options = d.roles.map((r) => `<option value="${escapeHtml(r.id)}"${r.id === current ? ' selected' : ''}>${escapeHtml(r.name)}</option>`).join('');
+  return `<form method="post" action="/challenge-reward">
+    <input type="hidden" name="challengeId" value="${d.challenge.id}">
+    <select name="rewardRoleId" id="challengeRewardRole" aria-label="Reward role">
+      <option value=""${current ? '' : ' selected'}>— no reward —</option>${options}
+    </select>
+    <button type="submit" class="btn ghost">Save</button>
+  </form>`;
+}
+
 /** Add-goal form on the overview tab (1–MAX_CHALLENGE_GOALS goals). */
 function addGoalForm(c: Challenge, goalCount: number): string {
   const metricOptions = CHALLENGE_METRICS.map((m) => `<option value="${m}">${escapeHtml(metricLabel(m))}${m === 'activity' ? ' (name below)' : ''}</option>`).join('');
@@ -1655,6 +1669,7 @@ export function challengeDetailPage(d: ChallengeDetailData, now: number = Date.n
         }`,
     )
     .join('');
+  const rewardRole = c.rewardRoleId ? d.roles.find((r) => r.id === c.rewardRoleId) : null;
   const overview = `${challengeMetaGrid([
     ['Status', d.status === 'ended' ? 'Completed' : d.status === 'upcoming' ? 'Upcoming' : 'Active'],
     ['Goals', fmt(goalCount)],
@@ -1662,9 +1677,10 @@ export function challengeDetailPage(d: ChallengeDetailData, now: number = Date.n
     ['Starts', fmtDate(c.startsAt, d.timezone)],
     ['Ends', `${fmtDate(c.endsAt, d.timezone)}${d.status === 'ended' ? ` · ended ${fmtDate(c.endedAt ?? c.endsAt, d.timezone)}` : ''}`],
     ['Channel', `#${d.channelName}`],
-    ['Reward role', c.rewardRoleId ?? 'No reward role'],
+    ['Reward role', c.rewardRoleId ? (rewardRole ? `@${rewardRole.name}` : 'Deleted role') : 'No reward role'],
     ['Created by', `${c.createdBy} · ${fmtDate(c.createdAt, d.timezone)}`],
   ])}
+    ${d.status !== 'ended' ? rewardRoleForm(d) : ''}
     ${c.description ? `<p class="muted">${escapeHtml(c.description)}</p>` : ''}
     <h3 class="group-h" id="h-top">Goal standings</h3>
     ${goalCards || emptyState('No goals yet.')}
