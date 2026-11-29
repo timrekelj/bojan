@@ -42,8 +42,9 @@ function medal(rank: number): string {
 }
 
 /** Heading of one goal on the card: custom name plus target or "no target". */
-function goalHeading(goal: Pick<ChallengeGoal, 'metric' | 'target' | 'label' | 'activityName'>): string {
-  return `### ${goalName(goal)} · ${goal.target > 0 ? `target **${formatChallengeTarget(goal.metric, goal.target)}**` : '**no target**'}`;
+function goalHeading(goal: Pick<ChallengeGoal, 'metric' | 'target' | 'label' | 'activityName' | 'aggregation'>): string {
+  const scoring = goal.aggregation === 'max' ? ' · personal best' : '';
+  return `### ${goalName(goal)} · ${goal.target > 0 ? `target **${formatChallengeTarget(goal.metric, goal.target)}**` : '**no target**'}${scoring}`;
 }
 
 /** Up to five "Log <goal>" buttons per row for every manual goal (push-ups and custom). */

@@ -21,7 +21,7 @@ import { fetchTranscript } from '../builder/transcript.js';
 import { buildColorMessage, COLOR_MARKER, sortColorRoles } from '../colors.js';
 import { challengeStatus, challengeWindow, emptyDraft, formatChallengeTarget, MAX_CHALLENGE_GOALS, MAX_SET_VALUE, parseEntryValue, parseGoal, parseWizardStep, rankProgress, shouldFlagEntry, type ChallengeDraft, type ChallengeWizardStep } from '../challenges/form.js';
 import { createAndPostChallenge, finalizeChallenge, isForumChannelType, refreshChallengeCard } from '../challenges/actions.js';
-import { goalName, isManualMetric } from '../challenges/types.js';
+import { aggregationLabel, goalName, isChallengeAggregation, isManualMetric } from '../challenges/types.js';
 
 interface Session {
   userId: string;
@@ -659,7 +659,7 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
     const goals = db.challengeGoals(challenge.id);
     const goalsWithRows = goals.map((goal) => {
       const totals = isManualMetric(goal.metric)
-        ? db.challengeEntryTotals(goal.id, challenge.startsAt, challenge.endsAt)
+        ? db.challengeEntryTotals(goal.id, challenge.startsAt, challenge.endsAt, goal.aggregation)
         : db.challengeTotals(challenge.guildId, goal.metric, goal.activityName, challenge.startsAt, challenge.endsAt, now);
       return { goal, rows: rankProgress(participants, totals).map((r) => ({ ...r, name: names.get(r.userId) ?? r.userId })) };
     });
@@ -774,7 +774,7 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
     return data ? c.html(challengeDetailPage(data)) : c.text('Challenge not found.', 404);
   });
 
-  const CHALLENGE_FIELDS = ['step', 'name', 'description', 'metric', 'activityName', 'label', 'target', 'startDate', 'endDate', 'rewardRoleId', 'nav'] as const;
+  const CHALLENGE_FIELDS = ['step', 'name', 'description', 'metric', 'activityName', 'label', 'target', 'aggregation', 'startDate', 'endDate', 'rewardRoleId', 'nav'] as const;
 
   const challengeForm = (form: Record<string, unknown>): Record<string, string | undefined> => {
     const out: Record<string, string | undefined> = {};
@@ -825,6 +825,7 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
         activityName: parsed.draft.metric === 'activity' ? parsed.draft.activityName : null,
         label: parsed.draft.label || null,
         target: parsed.draft.target,
+        aggregation: parsed.draft.aggregation,
         startsAt: window.window.startsAt,
         endsAt: window.window.endsAt,
         channelId: challengeChannelId,
@@ -850,7 +851,7 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
     if (db.challengeGoals(challenge.id).length >= MAX_CHALLENGE_GOALS) {
       return c.redirect(`/dashboard/challenges/${challenge.id}?challengeError=${encodeURIComponent(`A challenge can have at most ${MAX_CHALLENGE_GOALS} goals.`)}`);
     }
-    const parsed = parseGoal({ metric: typeof form.metric === 'string' ? form.metric : undefined, activityName: typeof form.activityName === 'string' ? form.activityName : undefined, label: typeof form.label === 'string' ? form.label : undefined, target: typeof form.target === 'string' ? form.target : undefined });
+    const parsed = parseGoal({ metric: typeof form.metric === 'string' ? form.metric : undefined, activityName: typeof form.activityName === 'string' ? form.activityName : undefined, label: typeof form.label === 'string' ? form.label : undefined, target: typeof form.target === 'string' ? form.target : undefined, aggregation: typeof form.aggregation === 'string' ? form.aggregation : undefined });
     if (!parsed.ok) return c.redirect(`/dashboard/challenges/${challenge.id}?challengeError=${encodeURIComponent(parsed.reason)}`);
     const goal = db.addChallengeGoal({
       challengeId: challenge.id,
@@ -858,6 +859,7 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
       activityName: parsed.goal.metric === 'activity' ? parsed.goal.activityName : null,
       label: parsed.goal.label || null,
       target: parsed.goal.target,
+      aggregation: parsed.goal.aggregation,
       createdAt: now,
     });
     const session = c.get('session');
@@ -872,6 +874,38 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
     await refreshChallengeCard(client, db, challenge, now);
     console.log(`[web] challenge #${challenge.id} goal #${goal.id} (${goal.metric}) added by ${session.username}`);
     return c.redirect(`/dashboard/challenges/${challenge.id}?challengeUpdated=${encodeURIComponent('Goal added.')}`);
+  });
+
+  // Switch one manual goal between summed totals and a personal best. Max only
+  // makes sense for logged sets, so auto metrics are rejected (and stay on sum).
+  app.post('/challenge-goal-update', requireAdmin, async (c) => {
+    const form = await c.req.parseBody();
+    const challengeId = Number(typeof form.challengeId === 'string' ? form.challengeId : '');
+    const goalId = Number(typeof form.goalId === 'string' ? form.goalId : '');
+    const challenge = Number.isSafeInteger(challengeId) ? db.getChallenge(challengeId) : null;
+    if (!challenge || challenge.guildId !== config.guildId) return c.redirect(`/dashboard/challenges?challengeError=${encodeURIComponent('Challenge not found.')}`);
+    const goal = Number.isSafeInteger(goalId) ? db.getChallengeGoal(goalId) : null;
+    if (!goal || goal.challengeId !== challenge.id) return c.redirect(`/dashboard/challenges/${challenge.id}?challengeError=${encodeURIComponent('Goal not found.')}`);
+    const now = Date.now();
+    if (challengeStatus(challenge, now) === 'ended') return c.redirect(`/dashboard/challenges/${challenge.id}?challengeError=${encodeURIComponent('This challenge has ended; scoring cannot be changed.')}`);
+    const aggregationRaw = typeof form.aggregation === 'string' ? form.aggregation.trim() : '';
+    if (!isChallengeAggregation(aggregationRaw)) return c.redirect(`/dashboard/challenges/${challenge.id}?challengeError=${encodeURIComponent('Choose a scoring mode: total or personal best.')}`);
+    if (aggregationRaw === 'max' && !isManualMetric(goal.metric)) {
+      return c.redirect(`/dashboard/challenges/${challenge.id}?challengeError=${encodeURIComponent('Personal best is only available for manual goals.')}`);
+    }
+    const session = c.get('session');
+    db.setChallengeGoalAggregation(goal.id, aggregationRaw);
+    db.addChallengeEvent({
+      challengeId: challenge.id,
+      ts: now,
+      kind: 'goal_updated',
+      actorId: session.userId,
+      actorName: session.username,
+      detail: `${goalName(goal)} · ${aggregationLabel(aggregationRaw)}`,
+    });
+    await refreshChallengeCard(client, db, challenge, now);
+    console.log(`[web] challenge #${challenge.id} goal #${goal.id} aggregation set to ${aggregationRaw} by ${session.username}`);
+    return c.redirect(`/dashboard/challenges/${challenge.id}?challengeUpdated=${encodeURIComponent('Goal scoring updated.')}`);
   });
 
   app.post('/challenge-entry', requireAdmin, async (c) => {

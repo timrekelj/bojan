@@ -24,7 +24,7 @@ import {
   parseEntryValue,
   shouldFlagEntry,
 } from './form.js';
-import { goalName, isManualMetric, type ChallengeMetric } from './types.js';
+import { goalName, isManualMetric, type ChallengeAggregation, type ChallengeMetric } from './types.js';
 
 export interface NewChallengeInput {
   guildId: string;
@@ -36,6 +36,8 @@ export interface NewChallengeInput {
   label: string | null;
   /** Count for messages/reactions, minutes for voice/activity; 0 = no target. */
   target: number;
+  /** Manual goal 1: sum every logged set or keep the best one. */
+  aggregation?: ChallengeAggregation;
   startsAt: number;
   endsAt: number;
   channelId: string;
@@ -54,7 +56,7 @@ export function challengeGoalTotals(db: BotDatabase, challenge: Challenge, now =
   const totalsByGoal: Record<number, Record<string, number>> = {};
   for (const goal of goals) {
     totalsByGoal[goal.id] = isManualMetric(goal.metric)
-      ? db.challengeEntryTotals(goal.id, challenge.startsAt, challenge.endsAt)
+      ? db.challengeEntryTotals(goal.id, challenge.startsAt, challenge.endsAt, goal.aggregation)
       : db.challengeTotals(challenge.guildId, goal.metric, goal.activityName, challenge.startsAt, challenge.endsAt, now);
   }
   return { goals, totalsByGoal };
@@ -319,6 +321,7 @@ export async function handleChallengeLogSubmit(interaction: ModalSubmitInteracti
 
   const displayName = displayNameOf(interaction);
   const flagged = shouldFlagEntry(goal.metric, value);
+  const priorBest = goal.aggregation === 'max' ? db.challengeEntryTotals(goal.id, challenge.startsAt, challenge.endsAt, 'max')[interaction.user.id] ?? 0 : 0;
   db.addChallengeEntry({ challengeId: challenge.id, goalId: goal.id, userId: interaction.user.id, displayName, value, flagged, createdAt: now });
   const label = `${value} ${goalName(goal).toLowerCase()}`;
   db.addChallengeEvent({
@@ -330,10 +333,17 @@ export async function handleChallengeLogSubmit(interaction: ModalSubmitInteracti
     detail: flagged ? `${label} · flagged for review` : label,
   });
 
-  const totals = db.challengeEntryTotals(goal.id, challenge.startsAt, challenge.endsAt);
+  const totals = db.challengeEntryTotals(goal.id, challenge.startsAt, challenge.endsAt, goal.aggregation);
   const total = totals[interaction.user.id] ?? 0;
   const remaining = goalRemaining(goal, total);
   const lines = [`Logged **${label}** for **${challenge.name}**.`, goalProgressText(goal, total, remaining)];
+  if (goal.aggregation === 'max') {
+    lines.push(
+      value > priorBest
+        ? `🏅 New personal best: **${formatChallengeValue(goal.metric, value)}**${priorBest > 0 ? ` (was ${formatChallengeValue(goal.metric, priorBest)})` : ''}.`
+        : `Personal best stays **${formatChallengeValue(goal.metric, priorBest)}**.`,
+    );
+  }
   if (goal.target > 0) lines.push(`Goal **${formatChallengeTarget(goal.metric, goal.target)}** · still ${formatChallengeValue(goal.metric, remaining)} to go.`);
   if (flagged) lines.push(`⚠️ This set is above 99 and was flagged for admin review.`);
   const rows = manualLogRow(challenge.id, db.challengeGoals(challenge.id));

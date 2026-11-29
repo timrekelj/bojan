@@ -20,7 +20,7 @@ import { buildFreeGameMessage, priceLine } from './freegames/cards.js';
 import { buildChallengeCard } from './challenges/cards.js';
 import { createAndPostChallenge, isForumChannelType } from './challenges/actions.js';
 import { CHALLENGE_EVENT_LABELS, challengeButtonId, challengeEventText, challengeLogId, challengeStatus, challengeWindow, dayEndMs, dayStartMs, defaultEndDate, emptyDraft, formatChallengeTarget, formatChallengeValue, goalRemaining, goalShare, goalTargetValue, MAX_SET_VALUE, overallRankProgress, parseChallengeButtonId, parseChallengeLogId, parseEntryValue, parseGoal, parseWizardStep, rankProgress, shouldFlagEntry } from './challenges/form.js';
-import { CHALLENGE_METRICS, goalName, isManualMetric, isTimeMetric, metricLabel, metricTargetUnit } from './challenges/types.js';
+import { CHALLENGE_AGGREGATIONS, aggregationLabel, CHALLENGE_METRICS, goalName, isChallengeAggregation, isManualMetric, isTimeMetric, metricLabel, metricTargetUnit } from './challenges/types.js';
 import { ALL_STORES, type FreeGame, type FreeSettings } from './freegames/types.js';
 import { parseFreeForm } from './freegames/form.js';
 import { builderSection, challengeDetailPage, challengeMetaGrid, challengesPage, challengeTabs, chromeParts, CLOUDS_URL, CLOUDS_VERSION, dashboardPage, deployPill, emojiGlyph, emojiHref, emojiList, emojiSection, errorPage, faviconSvg, fmtAgo, channelLeaderboard, healthPills, leaderboard, levelBadge, levelBar, LIVE_SCRIPT, loginPage, logsPage, logsParts, medalFor, overviewHref, overviewParts, parseExpand, pickEmoji, requestsParts, settingsPage, toggleExpand, weekTabs, youSection, type ChallengeDetailData, type ChallengesPageData, type EmojiSectionData, type OverviewData, type SettingsPageData } from './web/views.js';
@@ -1389,7 +1389,7 @@ rmSync(dir, { recursive: true, force: true });
   check('builderSection: standalone card with its own form; no meters without limits', bsec.startsWith('<section class="card" id="builder"') && bsec.includes('action="/builder-settings"') && bsec.includes('OPENCODE_PASSWORD not set') && bsec.includes('Agent server not checked') && !bsec.includes('class="meter"'));
 
   const chData: ChallengesPageData = {
-    wizard: { step: 1, draft: { name: 'Skelce <x>', description: 'Do konca leta.', metric: 'messages', activityName: '', label: '', target: 500, startDate: '', endDate: '2026-12-31', rewardRoleId: 'r1' }, errors: [] },
+    wizard: { step: 1, draft: { name: 'Skelce <x>', description: 'Do konca leta.', metric: 'messages', activityName: '', label: '', target: 500, aggregation: 'sum', startDate: '', endDate: '2026-12-31', rewardRoleId: 'r1' }, errors: [] },
     list: [
       { challenge: { id: 7, guildId: G, name: 'Skelce <x>', description: 'Do konca leta.', metric: 'messages', activityName: null, label: null, target: 500, startsAt: T - 1000, endsAt: T + 86_400_000, channelId: 'c1', messageId: 'm', threadId: null, rewardRoleId: null, status: 'active', createdBy: 'a', createdAt: T, endedAt: null }, status: 'active', joined: 2 },
       { challenge: { id: 8, guildId: G, name: 'Future', description: '', metric: 'voice', activityName: null, label: null, target: 60, startsAt: T + 86_400_000, endsAt: T + 2 * 86_400_000, channelId: 'c1', messageId: 'm2', threadId: null, rewardRoleId: null, status: 'upcoming', createdBy: 'a', createdAt: T, endedAt: null }, status: 'upcoming', joined: 0 },
@@ -1433,6 +1433,12 @@ rmSync(dir, { recursive: true, force: true });
       chStep2.includes('id="challengeTarget"') && chStep2.includes('id="challengeStart"') && chStep2.includes('id="challengeEnd"') && !chStep2.includes('name="challengeChannel"') && !chStep2.includes('name="channelId"') && chStep2.includes('Posted in the challenge channel from Settings.') && chStep2.includes('Step 2 of 3') &&
       chStep2.includes('Target (optional)') && chStep2.includes('name="nav" value="back"') && chStep2.includes('formnovalidate'),
   );
+  check(
+    'challengesPage: wizard scoring select, hidden field and step 3 marker',
+    chPage.includes('id="challengeAggregation"') && chPage.includes('<option value="sum" selected>Total</option>') && chPage.includes('<option value="max">Personal best</option>') &&
+      chStep2.includes('<input type="hidden" name="aggregation" value="sum">') &&
+      challengesPage({ ...chData, wizard: { step: 3, draft: { ...chData.wizard.draft, aggregation: 'max' }, errors: [] } }, T).includes('· <b>personal best</b>'),
+  );
   const chStep3 = challengesPage({ ...chData, wizard: { step: 3, draft: chData.wizard.draft, errors: ['Bad <thing>'] } }, T);
   check(
     'challengesPage: step 3 summary, escaped errors, Create submit',
@@ -1453,22 +1459,22 @@ rmSync(dir, { recursive: true, force: true });
     joined: 2,
     goals: [
       {
-        goal: { id: 11, challengeId: 7, metric: 'messages', activityName: null, label: null, target: 500, position: 0, createdAt: T },
+        goal: { id: 11, challengeId: 7, metric: 'messages', activityName: null, label: null, target: 500, aggregation: 'sum', position: 0, createdAt: T },
         rows: [{ userId: 'u1', name: 'Ana <x>', value: 120, rank: 1 }, { userId: 'u2', name: 'Bojan', value: 0, rank: 2 }],
       },
       {
-        goal: { id: 12, challengeId: 7, metric: 'pushups', activityName: null, label: null, target: 100, position: 1, createdAt: T },
+        goal: { id: 12, challengeId: 7, metric: 'pushups', activityName: null, label: null, target: 100, aggregation: 'max', position: 1, createdAt: T },
         rows: [{ userId: 'u1', name: 'Ana <x>', value: 120, rank: 1 }],
       },
       {
-        goal: { id: 13, challengeId: 7, metric: 'custom', activityName: null, label: 'Squats', target: 0, position: 2, createdAt: T },
+        goal: { id: 13, challengeId: 7, metric: 'custom', activityName: null, label: 'Squats', target: 0, aggregation: 'sum', position: 2, createdAt: T },
         rows: [{ userId: 'u1', name: 'Ana <x>', value: 40, rank: 1 }],
       },
     ],
     progress: { page: 1, pages: 2, pageSize: 10, total: 12 },
     entries: {
       rows: [
-        { entry: { id: 9, challengeId: 7, goalId: 12, userId: 'u1', displayName: 'Ana <x>', value: 120, flagged: true, createdAt: T }, goal: { id: 12, challengeId: 7, metric: 'pushups', activityName: null, label: null, target: 100, position: 1, createdAt: T } },
+        { entry: { id: 9, challengeId: 7, goalId: 12, userId: 'u1', displayName: 'Ana <x>', value: 120, flagged: true, createdAt: T }, goal: { id: 12, challengeId: 7, metric: 'pushups', activityName: null, label: null, target: 100, aggregation: 'max', position: 1, createdAt: T } },
       ],
       page: 1,
       pages: 1,
@@ -1504,6 +1510,14 @@ rmSync(dir, { recursive: true, force: true });
       chDet.includes('Squats · no target') &&
       chDet.includes('action="/challenge-end"') && chDet.includes('action="/challenge-delete"') && chDet.includes('Challenge #7 ended.') &&
       chDet.includes("searchParams.delete('challengeUpdated')") && !chDet.includes('Ana <x>'),
+  );
+  const chDetEnded = challengeDetailPage({ ...chDetail, status: 'ended', challenge: { ...chDetail.challenge, status: 'ended', endedAt: T } }, T);
+  check(
+    'challengeDetailPage: personal-best marker and scoring form, hidden once ended',
+    chDet.includes('Push-ups · target 100 · personal best') && chDet.includes('action="/challenge-goal-update"') &&
+      chDet.includes('name="goalId" value="12"') && chDet.includes('id="challengeGoalScoring-12"') && chDet.includes('<option value="max" selected>Personal best</option>') &&
+      chDet.includes('id="challengeGoalAggregation"') && chDet.includes('<option value="sum">Total</option>') &&
+      !chDetEnded.includes('/challenge-goal-update') && !chDetEnded.includes('/challenge-goal-add'),
   );
   const chMeta = challengeMetaGrid([
     ['Reward <role>', '<none>'],
@@ -2206,6 +2220,13 @@ rmSync(dir, { recursive: true, force: true });
       challengeEventText('goal_added', 'Admin', 'Push-ups · target 100') === 'Goal added by Admin · Push-ups · target 100' &&
       CHALLENGE_EVENT_LABELS.joined === 'Joined' && CHALLENGE_EVENT_LABELS.entry_flagged === 'Flagged' && CHALLENGE_EVENT_LABELS.entry_edited === 'Entry edited',
   );
+  check(
+    'challenge aggregation: labels, whitelist and goal_updated event',
+    aggregationLabel('sum') === 'Total' && aggregationLabel('max') === 'Personal best' && isChallengeAggregation('max') && !isChallengeAggregation('best') &&
+      CHALLENGE_AGGREGATIONS.join() === 'sum,max' &&
+      challengeEventText('goal_updated', 'Admin', 'Push-ups · Personal best') === 'Goal updated by Admin · Push-ups · Personal best' &&
+      CHALLENGE_EVENT_LABELS.goal_updated === 'Goal updated',
+  );
   const step1 = parseWizardStep({ step: '1', name: 'Skelce', description: 'Do konca leta.', metric: 'messages', activityName: '', target: '', startDate: '', endDate: '2026-12-31', channelId: '', rewardRoleId: '' }, 1, wctx);
   check('parseWizardStep: step 1 accepts details without the schedule', step1.errors.length === 0 && step1.draft.name === 'Skelce' && step1.draft.metric === 'messages');
   const step1Default = parseWizardStep({ name: 'Skelce', metric: 'messages' }, 1, wctx);
@@ -2297,6 +2318,23 @@ rmSync(dir, { recursive: true, force: true });
       !parseGoal({ metric: 'nope', target: '10' }).ok && !parseGoal({ metric: 'activity', activityName: '', target: '10' }).ok &&
       !parseGoal({ metric: 'custom', label: '', target: '10' }).ok && !parseGoal({ metric: 'custom', label: 'x'.repeat(51) }).ok && !parseGoal({ metric: 'pushups', target: '1.5' }).ok,
   );
+  const maxGoal = parseGoal({ metric: 'pushups', target: '100', aggregation: 'max' });
+  const defaultGoal = parseGoal({ metric: 'custom', label: 'Squats' });
+  const autoMaxGoal = parseGoal({ metric: 'messages', target: '10', aggregation: 'max' });
+  check(
+    'parseGoal: aggregation defaults to sum, accepts max for manual goals, rejects garbage, forces sum for auto',
+    maxGoal.ok && maxGoal.goal.aggregation === 'max' && defaultGoal.ok && defaultGoal.goal.aggregation === 'sum' &&
+      !parseGoal({ metric: 'pushups', aggregation: 'best' }).ok && autoMaxGoal.ok && autoMaxGoal.goal.aggregation === 'sum',
+  );
+  const maxStep = parseWizardStep({ name: 'S', metric: 'pushups', aggregation: 'max', endDate: '2026-06-30' }, 1, wctx);
+  const badAggStep = parseWizardStep({ name: 'S', metric: 'pushups', aggregation: 'nope', endDate: '2026-06-30' }, 1, wctx);
+  const autoMaxStep = parseWizardStep({ name: 'S', metric: 'messages', aggregation: 'max', endDate: '2026-06-30' }, 1, wctx);
+  const defaultAggStep = parseWizardStep({ name: 'S', metric: 'pushups', endDate: '2026-06-30' }, 1, wctx);
+  check(
+    'parseWizardStep: aggregation defaults to sum, accepts max, rejects garbage, forces sum for auto',
+    maxStep.errors.length === 0 && maxStep.draft.aggregation === 'max' && badAggStep.draft.aggregation === 'sum' &&
+      badAggStep.errors.some((e) => e.includes('scoring')) && autoMaxStep.draft.aggregation === 'sum' && defaultAggStep.draft.aggregation === 'sum',
+  );
 
   const chDb = new BotDatabase(join(mkdtempSync(join(tmpdir(), 'bojan-challenges-')), 'challenges.db'));
   const CHG = 'chg-guild';
@@ -2371,8 +2409,28 @@ rmSync(dir, { recursive: true, force: true });
     })(),
   );
   check(
+    'challenges DB: personal-best goals keep the biggest set, totals still sum, switching keeps entries',
+    (() => {
+      const pb = chDb.createChallenge(
+        { guildId: CHG, name: 'PB', description: '', metric: 'pushups', activityName: null, target: 0, aggregation: 'max', startsAt: chNow - 1000, endsAt: chNow + 3 * 86_400_000, channelId: 'c1', rewardRoleId: null, createdBy: 'admin' },
+        chNow,
+      );
+      const goal = chDb.challengeGoals(pb.id)[0]!;
+      [100, 120, 50].forEach((value, i) => chDb.addChallengeEntry({ challengeId: pb.id, goalId: goal.id, userId: 'u1', displayName: 'Ana', value, createdAt: chNow + i }));
+      const max = chDb.challengeEntryTotals(goal.id, 0, chNow + 10, 'max');
+      const sum = chDb.challengeEntryTotals(goal.id, 0, chNow + 10);
+      const switched = chDb.setChallengeGoalAggregation(goal.id, 'sum');
+      return (
+        goal.aggregation === 'max' && max.u1 === 120 && sum.u1 === 270 && switched && chDb.getChallengeGoal(goal.id)?.aggregation === 'sum' &&
+        chDb.setChallengeGoalAggregation(goal.id, 'max') && chDb.getChallengeGoal(goal.id)?.aggregation === 'max' &&
+        chDb.challengeEntryTotals(goal.id, 0, chNow + 10, 'max').u1 === 120 && chDb.challengeEntryTotals(goal.id, 0, chNow + 10).u1 === 270 &&
+        !chDb.setChallengeGoalAggregation(999_999, 'max')
+      );
+    })(),
+  );
+  check(
     'challenges DB: sort by ending and name is whitelisted',
-    chDb.listChallenges(CHG, { sort: 'name', now: chNow }).map((c) => c.name).join() === 'Cancelled,Future,Skelce' &&
+    chDb.listChallenges(CHG, { sort: 'name', now: chNow }).map((c) => c.name).join() === 'Cancelled,Future,PB,Skelce' &&
       chDb.listChallenges(CHG, { sort: 'ending', now: chNow }).map((c) => c.id)[0] === chChallenge.id,
   );
   chDb.setChallengeMessage(chChallenge.id, 'm1', 't1');
@@ -2477,9 +2535,9 @@ rmSync(dir, { recursive: true, force: true });
     { challengeId: 7, userId: 'u3', displayName: 'Cene', joinedAt: chNow - 300 },
   ];
   const cardGoals = [
-    { id: 11, challengeId: 7, metric: 'messages' as const, activityName: null, label: null, target: 500, position: 0, createdAt: chNow },
-    { id: 12, challengeId: 7, metric: 'pushups' as const, activityName: null, label: null, target: 100, position: 1, createdAt: chNow },
-    { id: 13, challengeId: 7, metric: 'custom' as const, activityName: null, label: 'Squats', target: 0, position: 2, createdAt: chNow },
+    { id: 11, challengeId: 7, metric: 'messages' as const, activityName: null, label: null, target: 500, aggregation: 'sum' as const, position: 0, createdAt: chNow },
+    { id: 12, challengeId: 7, metric: 'pushups' as const, activityName: null, label: null, target: 100, aggregation: 'max' as const, position: 1, createdAt: chNow },
+    { id: 13, challengeId: 7, metric: 'custom' as const, activityName: null, label: 'Squats', target: 0, aggregation: 'sum' as const, position: 2, createdAt: chNow },
   ];
   const cardTotals = { 11: { u1: 120, u2: 520, u3: 0 }, 12: { u1: 80 }, 13: { u1: 40, u2: 10 } };
   const chCard = buildChallengeCard({ challenge: cardChallenge, participants: cardParticipants, goals: cardGoals, totalsByGoal: cardTotals, timeZone: 'UTC', now: chNow });
@@ -2490,6 +2548,7 @@ rmSync(dir, { recursive: true, force: true });
       chCardJson.includes('Push-ups') && chCardJson.includes('**80**') && chCardJson.includes('Squats') && chCardJson.includes('no target') &&
       chCardJson.includes('**40**') && !chCardJson.includes('120 / 500') && chCardJson.includes('3 joined') && !('embeds' in chCard),
   );
+  check('challenge card: personal-best goal heading marker', chCardJson.includes('· personal best') && !chCardJson.includes('Messages · **no target** · personal best'));
   check(
     'challenge card: Join / Leave / My progress plus one Log <goal> per manual goal, never pings anyone',
     chCardJson.includes('challenge:join:7') && chCardJson.includes('challenge:leave:7') && chCardJson.includes('challenge:my:7') &&
@@ -2514,7 +2573,7 @@ rmSync(dir, { recursive: true, force: true });
     return out.join('\n');
   };
   const eightParticipants = Array.from({ length: 8 }, (_, i) => ({ challengeId: 7, userId: `u${i + 1}`, displayName: `U${i + 1}`, joinedAt: chNow - 800 + i * 10 }));
-  const eightGoal = [{ id: 21, challengeId: 7, metric: 'messages' as const, activityName: null, label: null, target: 500, position: 0, createdAt: chNow }];
+  const eightGoal = [{ id: 21, challengeId: 7, metric: 'messages' as const, activityName: null, label: null, target: 500, aggregation: 'sum' as const, position: 0, createdAt: chNow }];
   const eightTotals = { 21: Object.fromEntries(eightParticipants.map((p, i) => [p.userId, 1000 - i * 10])) };
   const eightCard = buildChallengeCard({ challenge: cardChallenge, participants: eightParticipants, goals: eightGoal, totalsByGoal: eightTotals, timeZone: 'UTC', now: chNow });
   const eightText = cardText(eightCard);
@@ -2526,8 +2585,8 @@ rmSync(dir, { recursive: true, force: true });
   );
   const crowdParticipants = Array.from({ length: 150 }, (_, i) => ({ challengeId: 7, userId: `p${i + 1}`, displayName: `P${i + 1}`, joinedAt: chNow - 2000 + i }));
   const crowdGoals = [
-    { id: 31, challengeId: 7, metric: 'messages' as const, activityName: null, label: null, target: 500, position: 0, createdAt: chNow },
-    { id: 32, challengeId: 7, metric: 'pushups' as const, activityName: null, label: null, target: 100, position: 1, createdAt: chNow },
+    { id: 31, challengeId: 7, metric: 'messages' as const, activityName: null, label: null, target: 500, aggregation: 'sum' as const, position: 0, createdAt: chNow },
+    { id: 32, challengeId: 7, metric: 'pushups' as const, activityName: null, label: null, target: 100, aggregation: 'sum' as const, position: 1, createdAt: chNow },
   ];
   const crowdValues = Object.fromEntries(crowdParticipants.map((p, i) => [p.userId, 1000 - i]));
   const crowdCard = buildChallengeCard({ challenge: cardChallenge, participants: crowdParticipants, goals: crowdGoals, totalsByGoal: { 31: crowdValues, 32: crowdValues }, timeZone: 'UTC', now: chNow });
