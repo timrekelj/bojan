@@ -1103,8 +1103,17 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
         errors.push('channel not found or not writable');
       } else {
         const rows = new Map(db.getColorRoles(config.guildId).map((r) => [r.roleId, r]));
+        let reposted = 0;
         for (const role of sortColorRoles([...guild.roles.cache.values()].filter((r) => rows.has(r.id)))) {
-          if (rows.get(role.id)?.messageId) continue;
+          const stored = rows.get(role.id)?.messageId;
+          if (stored) {
+            // Re-post only when the stored picker is gone (Discord 10008 Unknown Message);
+            // other errors may be temporary, and re-posting would create duplicates.
+            const missing = await channel.messages.fetch(stored).then(() => false).catch((err: { code?: number }) => err?.code === 10008);
+            if (!missing) continue;
+            db.setColorMessage(config.guildId, role.id, null);
+            reposted++;
+          }
           try {
             const message = await channel.send(buildColorMessage(role.id));
             await message.react(COLOR_MARKER).catch(() => undefined);
@@ -1114,6 +1123,7 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
             errors.push(`${role.name}: ${err instanceof Error ? err.message : 'send failed'}`);
           }
         }
+        if (reposted > 0) console.log(`[colors] reposted ${reposted} missing picker message(s)`);
       }
     }
 

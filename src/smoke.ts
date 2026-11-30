@@ -2,7 +2,7 @@
 // detection without needing a Discord token. Run with: npm run smoke
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { activityHeatmap, conversationStarters, earlyBirds, heatmapPeaks, longestStreaks, nightOwls, novelists, oneWorders, typoKings, voiceBuddies, voiceTotalMs, voiceTotals } from './recap.js';
-import { MessageFlags, ChannelType } from 'discord.js';
+import { ChannelType, GatewayIntentBits, MessageFlags, Partials } from 'discord.js';
 import { renderDailyChart, renderDailyChartSvg, renderHeatmap, renderHeatmapSvg } from './chart.js';
 import { awardsText, buildWeeklyStatsMessage } from './weekly.js';
 import { gatherMonthlyData, isWeeklyDue, monthlyAction } from './scheduler.js';
@@ -49,6 +49,7 @@ import { cachePercent, fmtMs, sessionParts, tokensCell, type SessionPageData } f
 import { clipText, fetchTranscript, MAX_TEXT_CHARS, MAX_TOOL_INPUT_CHARS, MAX_TOOL_OUTPUT_CHARS, normalizeTranscript } from './builder/transcript.js';
 import { detectProvider, extractUrl, extractUrlOutsideCode, transformUrl, isShortLink } from './embeds/providers.js';
 import { buildColorMessage, rolesToSwap, sortColorRoles } from './colors.js';
+import { CLIENT_INTENTS, CLIENT_PARTIALS } from './discord.js';
 
 const dir = mkdtempSync(join(tmpdir(), 'bojan-smoke-'));
 const db = new BotDatabase(join(dir, 'test.db'));
@@ -715,6 +716,8 @@ rmSync(dir, { recursive: true, force: true });
   check('colors: rolesToSwap leaves unrelated roles alone', unrelated.remove.length === 0 && unrelated.add.join() === 'r1');
   check('colors: sortColorRoles by position then name',
     sortColorRoles([{ name: 'b', position: 1 }, { name: 'a', position: 3 }, { name: 'a', position: 1 }]).map((r) => `${r.name}${r.position}`).join() === 'a3,a1,b1');
+  check('colors: reaction partials are enabled', CLIENT_PARTIALS.includes(Partials.Message) && CLIENT_PARTIALS.includes(Partials.Reaction));
+  check('colors: reaction intent is enabled', CLIENT_INTENTS.includes(GatewayIntentBits.GuildMessageReactions));
   const colorMsg = buildColorMessage('r9');
   const colorJson = JSON.stringify(colorMsg.components.map((c) => c.toJSON()));
   check('colors: picker message is a V2 card mentioning the role without pings',

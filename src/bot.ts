@@ -4,9 +4,7 @@ import {
   Client,
   EmbedBuilder,
   Events,
-  GatewayIntentBits,
   MessageFlags,
-  Partials,
   PermissionFlagsBits,
   REST,
   Routes,
@@ -19,6 +17,7 @@ import {
 } from 'discord.js';
 import type { BotDatabase } from './db.js';
 import { config } from './config.js';
+import { CLIENT_INTENTS, CLIENT_PARTIALS } from './discord.js';
 import { consumeBotDeleted } from './botdeletes.js';
 import { activityTypeLabel, countWords, fmt, fmtDate, fmtDuration, localParts, zonedToUtcMs } from './stats.js';
 import { buildActivityMessage, buildLeaderboardMessage } from './cards.js';
@@ -31,18 +30,8 @@ import { handleChallengeButton, handleChallengeLogSubmit } from './challenges/ac
 
 export function createClient(): Client {
   return new Client({
-    intents: [
-      GatewayIntentBits.Guilds,
-      GatewayIntentBits.GuildMessages,
-      GatewayIntentBits.MessageContent,
-      GatewayIntentBits.GuildMembers,
-      GatewayIntentBits.GuildMessageReactions,
-      GatewayIntentBits.GuildPresences, // privileged: needed to see what members are playing/listening to
-      GatewayIntentBits.GuildVoiceStates, // voice channel join/leave tracking
-    ],
-    // Receive edit/delete events for messages that aren't in the cache (e.g. posted before a restart).
-    // Handlers that use message fields already check `.partial` and fetch (reactions) or only read ids (delete).
-    partials: [Partials.Message],
+    intents: CLIENT_INTENTS,
+    partials: CLIENT_PARTIALS,
   });
 }
 
@@ -496,26 +485,30 @@ export function registerEvents(client: Client, db: BotDatabase, builder: Builder
     void (async () => {
       try {
         if (user.bot) return;
-        let message = reaction.message;
-        if (message.partial) message = await message.fetch();
-        if (!message.guildId) return;
-        // Name-colour pickers: reacting to a picker message assigns its role.
-        void applyColorRole(client, db, message.guildId, user.id, message.id, true)
-          .catch((err) => console.error(`[colors] reaction add failed in guild ${message.guildId}:`, err));
+        const message = reaction.message;
+        // Ids are present even when the message is a partial (not cached after a restart),
+        // so name-colour pickers work without fetching the message.
+        const guildId = message.guildId;
+        if (!guildId) return;
+        void applyColorRole(client, db, guildId, user.id, message.id, true)
+          .catch((err) => console.error(`[colors] reaction add failed in guild ${guildId}:`, err));
+        // Stats and XP need the author: fetch partial messages, and skip them if that fails.
+        const full = message.partial ? await message.fetch().catch(() => null) : message;
+        if (!full) return;
         // Reaction XP: every guild reaction by a member has the 1% chance,
         // including reactions on the bot's own messages.
-        const settings = db.getSettings(message.guildId);
+        const settings = db.getSettings(guildId);
         if (settings.levelingEnabled) {
-          void handleReactionXp(client, db, message.guildId, user, settings.levelupChannelId)
-            .catch((err) => console.error(`[levels] reaction xp failed in guild ${message.guildId}:`, err));
+          void handleReactionXp(client, db, guildId, user, settings.levelupChannelId)
+            .catch((err) => console.error(`[levels] reaction xp failed in guild ${guildId}:`, err));
         }
-        if (message.author?.bot || message.webhookId) return;
+        if (full.author?.bot || full.webhookId) return;
         const { key, label } = emojiParts(reaction.emoji);
         db.recordReaction({
-          guildId: message.guildId,
-          channelId: message.channelId,
-          messageId: message.id,
-          authorId: message.author.id,
+          guildId,
+          channelId: full.channelId,
+          messageId: full.id,
+          authorId: full.author.id,
           reactorId: user.id,
           emojiKey: key,
           emojiLabel: label,
@@ -531,9 +524,9 @@ export function registerEvents(client: Client, db: BotDatabase, builder: Builder
     void (async () => {
       try {
         if (user.bot) return;
-        let message = reaction.message;
-        if (message.partial) message = await message.fetch();
+        const message = reaction.message;
         if (!message.guildId) return;
+        // No fetch: removing a reaction on an old picker must still drop the role.
         await applyColorRole(client, db, message.guildId, user.id, message.id, false);
       } catch (err) {
         console.error('[colors] reaction remove failed:', err);
