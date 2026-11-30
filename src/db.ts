@@ -4,7 +4,7 @@ import { statSync } from 'node:fs';
 import { XP_BACKFILL_PER_MESSAGE } from './levels.js';
 import { localParts, zonedToUtcMs } from './stats.js';
 import { ALL_STORES, type FreeSettings, type Store } from './freegames/types.js';
-import { isManualMetric, type ChallengeMetric } from './challenges/types.js';
+import { isChallengeAggregation, isManualMetric, type ChallengeAggregation, type ChallengeMetric } from './challenges/types.js';
 
 export interface Settings {
   guildId: string;
@@ -101,6 +101,11 @@ export interface ReactionStats {
 export interface EmojiRow {
   emojiKey: string;
   emojiLabel: string;
+  count: number;
+}
+
+export interface EmojiUserRow {
+  userId: string;
   count: number;
 }
 
@@ -488,6 +493,7 @@ CREATE TABLE IF NOT EXISTS challenge_goals (
   metric TEXT NOT NULL,
   activity_name TEXT,
   label TEXT,
+  aggregation TEXT NOT NULL DEFAULT 'sum',
   target INTEGER NOT NULL,
   position INTEGER NOT NULL,
   created_at INTEGER NOT NULL
@@ -673,6 +679,8 @@ export interface ChallengeGoal {
   label: string | null;
   /** Count for messages/reactions/push-ups/custom units, minutes for voice/activity; 0 = no target. */
   target: number;
+  /** Manual goals: sum every logged set or keep the best one (personal best). */
+  aggregation: ChallengeAggregation;
   position: number;
   createdAt: number;
 }
@@ -750,6 +758,7 @@ function challengeGoalFromRow(r: Record<string, unknown>): ChallengeGoal {
     activityName: (r.activity_name as string | null) ?? null,
     label: (r.label as string | null) ?? null,
     target: r.target as number,
+    aggregation: isChallengeAggregation(r.aggregation) ? r.aggregation : 'sum',
     position: r.position as number,
     createdAt: r.created_at as number,
   };
@@ -965,6 +974,10 @@ export class BotDatabase {
     const challengeGoalCols = this.db.prepare('PRAGMA table_info(challenge_goals)').all() as { name: string }[];
     if (!challengeGoalCols.some((c) => c.name === 'label')) {
       this.db.exec('ALTER TABLE challenge_goals ADD COLUMN label TEXT');
+    }
+    // Goals created before personal-best scoring existed sum their entries.
+    if (!challengeGoalCols.some((c) => c.name === 'aggregation')) {
+      this.db.exec("ALTER TABLE challenge_goals ADD COLUMN aggregation TEXT NOT NULL DEFAULT 'sum'");
     }
     // Challenges used to be stored active even when their start date was in the future.
     this.db.prepare(`UPDATE challenges SET status = 'upcoming' WHERE status = 'active' AND starts_at > ?`).run(Date.now());
@@ -1311,6 +1324,25 @@ export class BotDatabase {
       .all(guildId, limit) as unknown as EmojiRow[];
   }
 
+  /** Members who used one emoji the most (self-reactions included). */
+  topEmojiUsers(guildId: string, emojiKey: string, limit: number): EmojiUserRow[] {
+    return this.db
+      .prepare('SELECT reactor_id AS userId, COUNT(*) AS count FROM reactions WHERE guild_id = ? AND emoji_key = ? GROUP BY reactor_id ORDER BY count DESC, userId ASC LIMIT ?')
+      .all(guildId, emojiKey, limit) as unknown as EmojiUserRow[];
+  }
+
+  /** Distinct members who used one emoji (self-reactions included). */
+  countEmojiUsers(guildId: string, emojiKey: string): number {
+    const row = this.db.prepare('SELECT COUNT(DISTINCT reactor_id) AS c FROM reactions WHERE guild_id = ? AND emoji_key = ?').get(guildId, emojiKey) as { c: number };
+    return row.c;
+  }
+
+  /** Distinct emoji ever used on this guild's messages. */
+  countEmojiKeys(guildId: string): number {
+    const row = this.db.prepare('SELECT COUNT(DISTINCT emoji_key) AS c FROM reactions WHERE guild_id = ?').get(guildId) as { c: number };
+    return row.c;
+  }
+
   // ---- activities (Discord presences) -----------------------------------
 
   /**
@@ -1620,6 +1652,11 @@ export class BotDatabase {
       this.db.exec('ROLLBACK');
       throw err;
     }
+  }
+
+  /** Mark voice blocks as elapsed without awarding XP (channel had too few members). */
+  skipVoiceXpBlocks(sessionId: number, blocks: number): void {
+    this.db.prepare('UPDATE voice_sessions SET awarded_blocks = ? WHERE id = ?').run(blocks, sessionId);
   }
 
   // ---- leveling (XP) ---------------------------------------------------
@@ -2090,6 +2127,7 @@ export class BotDatabase {
       activityName: string | null;
       label?: string | null;
       target: number;
+      aggregation?: ChallengeAggregation;
       startsAt: number;
       endsAt: number;
       channelId: string;
@@ -2108,7 +2146,7 @@ export class BotDatabase {
         )
         .run(c.guildId, c.name, c.description, c.metric, c.activityName, c.label ?? null, c.target, c.startsAt, c.endsAt, c.channelId, c.rewardRoleId, status, c.createdBy, now);
       const id = Number(res.lastInsertRowid);
-      this.addChallengeGoal({ challengeId: id, metric: c.metric, activityName: c.activityName, label: c.label ?? null, target: c.target, position: 0, createdAt: now });
+      this.addChallengeGoal({ challengeId: id, metric: c.metric, activityName: c.activityName, label: c.label ?? null, target: c.target, aggregation: c.aggregation, position: 0, createdAt: now });
       this.db.exec('COMMIT');
       return this.getChallenge(id)!;
     } catch (err) {
@@ -2232,12 +2270,33 @@ export class BotDatabase {
     return row ? challengeGoalFromRow(row) : null;
   }
 
-  addChallengeGoal(g: { challengeId: number; metric: ChallengeMetric; activityName: string | null; label?: string | null; target: number; position?: number; createdAt?: number }): ChallengeGoal {
+  addChallengeGoal(g: {
+    challengeId: number;
+    metric: ChallengeMetric;
+    activityName: string | null;
+    label?: string | null;
+    target: number;
+    aggregation?: ChallengeAggregation;
+    position?: number;
+    createdAt?: number;
+  }): ChallengeGoal {
     const position = g.position ?? ((this.db.prepare('SELECT COALESCE(MAX(position), -1) + 1 AS p FROM challenge_goals WHERE challenge_id = ?').get(g.challengeId) as { p: number }).p);
     const res = this.db
-      .prepare('INSERT INTO challenge_goals (challenge_id, metric, activity_name, label, target, position, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
-      .run(g.challengeId, g.metric, g.activityName, g.label ?? null, g.target, position, g.createdAt ?? Date.now());
+      .prepare('INSERT INTO challenge_goals (challenge_id, metric, activity_name, label, target, aggregation, position, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(g.challengeId, g.metric, g.activityName, g.label ?? null, g.target, g.aggregation ?? 'sum', position, g.createdAt ?? Date.now());
     return this.getChallengeGoal(Number(res.lastInsertRowid))!;
+  }
+
+  /** Switch a goal between summed totals and personal best; false for an unknown id. */
+  setChallengeGoalAggregation(goalId: number, aggregation: ChallengeAggregation): boolean {
+    const res = this.db.prepare('UPDATE challenge_goals SET aggregation = ? WHERE id = ?').run(aggregation, goalId);
+    return Number(res.changes) > 0;
+  }
+
+  /** Set or clear the role granted to the top 3 when the challenge ends; false for an unknown id. */
+  setChallengeRewardRole(id: number, roleId: string | null): boolean {
+    const res = this.db.prepare('UPDATE challenges SET reward_role_id = ? WHERE id = ?').run(roleId, id);
+    return Number(res.changes) > 0;
   }
 
   addChallengeEntry(e: { challengeId: number; goalId: number; userId: string; displayName: string; value: number; flagged?: boolean; createdAt?: number }): ChallengeEntry {
@@ -2263,10 +2322,10 @@ export class BotDatabase {
     return Number(res.changes) > 0;
   }
 
-  /** Summed manual entries per member in [from, to), keyed by user id. */
-  challengeEntryTotals(goalId: number, from = 0, to = Number.MAX_SAFE_INTEGER): Record<string, number> {
+  /** Manual entries per member in [from, to), keyed by user id: the sum, or the best single set for personal best. */
+  challengeEntryTotals(goalId: number, from = 0, to = Number.MAX_SAFE_INTEGER, aggregation: ChallengeAggregation = 'sum'): Record<string, number> {
     const rows = this.db
-      .prepare('SELECT user_id AS userId, SUM(value) AS value FROM challenge_entries WHERE goal_id = ? AND created_at >= ? AND created_at < ? GROUP BY user_id')
+      .prepare(`SELECT user_id AS userId, ${aggregation === 'max' ? 'MAX' : 'SUM'}(value) AS value FROM challenge_entries WHERE goal_id = ? AND created_at >= ? AND created_at < ? GROUP BY user_id`)
       .all(goalId, from, to) as unknown as { userId: string; value: number }[];
     const out: Record<string, number> = {};
     for (const r of rows) if (r.value > 0) out[r.userId] = r.value;

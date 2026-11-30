@@ -15,6 +15,24 @@ const LABELS: Record<ChallengeMetric, string> = {
   custom: 'Custom',
 };
 
+/** How manual entries of one goal are scored: all sets added up, or only the best set. */
+export const CHALLENGE_AGGREGATIONS = ['sum', 'max'] as const;
+export type ChallengeAggregation = (typeof CHALLENGE_AGGREGATIONS)[number];
+
+export function isChallengeAggregation(value: unknown): value is ChallengeAggregation {
+  return typeof value === 'string' && (CHALLENGE_AGGREGATIONS as readonly string[]).includes(value);
+}
+
+const AGGREGATION_LABELS: Record<ChallengeAggregation, string> = {
+  sum: 'Total',
+  max: 'Personal best',
+};
+
+/** Dashboard label of a scoring mode. */
+export function aggregationLabel(aggregation: ChallengeAggregation): string {
+  return AGGREGATION_LABELS[aggregation];
+}
+
 /** Dashboard / Discord label of a metric. */
 export function metricLabel(metric: ChallengeMetric): string {
   return LABELS[metric];

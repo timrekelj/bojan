@@ -1,4 +1,4 @@
-import type { BuildJob, BuildUsage, BuilderSettings, ChannelRow, ChatThread, LogRow, Settings, UserRow, UserStats, EmbedLogRow, EmojiRow, ReactionStats, VoiceStats, VoiceChannelRow, CurrentVoiceRow, ActivityAggregateRow, CurrentActivityRow, Challenge, ChallengeEntry, ChallengeEvent, ChallengeGoal, ChallengeSort } from '../db.js';
+import type { BuildJob, BuildUsage, BuilderSettings, ChannelRow, ChatThread, LogRow, Settings, UserRow, UserStats, EmbedLogRow, EmojiRow, EmojiUserRow, ReactionStats, VoiceStats, VoiceChannelRow, CurrentVoiceRow, ActivityAggregateRow, CurrentActivityRow, Challenge, ChallengeEntry, ChallengeEvent, ChallengeGoal, ChallengeSort } from '../db.js';
 import { activityTypeLabel, fmt, fmtDate, fmtDuration, weekRangeLabel } from '../stats.js';
 import type { WeekBounds } from '../stats.js';
 import { levelProgress, levelTag, steamLevelColors, steamLevelOutline, steamLevelShape } from '../levels.js';
@@ -7,7 +7,7 @@ import { ALL_STORES, STORE_LABELS, type FreeSettings } from '../freegames/types.
 import type { DeployStatus } from '../dokploy.js';
 import type { TranscriptEntry, TranscriptPart } from '../builder/transcript.js';
 import { CHALLENGE_EVENT_LABELS, challengeEventText, formatChallengeTarget, formatChallengeValue, MAX_CHALLENGE_GOALS, MAX_SET_VALUE, type ChallengeStatus, type ChallengeWizardStep, type ChallengeDraft, type ProgressRow } from '../challenges/form.js';
-import { CHALLENGE_METRICS, goalName, isTimeMetric, metricLabel, metricTargetUnit, type ChallengeMetric } from '../challenges/types.js';
+import { CHALLENGE_AGGREGATIONS, aggregationLabel, CHALLENGE_METRICS, goalName, isManualMetric, isTimeMetric, metricLabel, metricTargetUnit, type ChallengeAggregation, type ChallengeMetric } from '../challenges/types.js';
 import { canCancel, retryAction } from '../builder/queue.js';
 
 export function escapeHtml(s: string): string {
@@ -237,6 +237,15 @@ const CSS = `
   .emojis small { font-size: 13px; font-weight: 500; color: var(--text-2); font-variant-numeric: tabular-nums; }
   .emojis img { width: 20px; height: 20px; }
   .you-cols .emojis { margin: 0; }
+  .emojilb { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; }
+  .emojilb a { display: grid; grid-template-columns: 26px minmax(0, 1fr) auto; align-items: center; gap: 10px; height: 40px; padding: 0 10px; border-radius: 10px; color: var(--text); text-decoration: none; }
+  .emojilb a:hover { background: var(--hover); }
+  .emojilb a[aria-current="page"] { background: var(--card-2); }
+  .emojilb .rank { color: var(--text-2); font-size: 13px; text-align: center; font-variant-numeric: tabular-nums; }
+  .emojilb .g { overflow: hidden; font-size: 20px; line-height: 1; text-overflow: ellipsis; white-space: nowrap; }
+  .emojilb .num { color: var(--text-2); font-size: 13px; font-variant-numeric: tabular-nums; }
+  .emojilb img { width: 20px; height: 20px; vertical-align: middle; }
+  .emojitoggle, .lbtoggle { margin: 10px 0 0; font-size: 13px; }
 
   /* ---- forms ---- */
   .stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
@@ -675,20 +684,24 @@ export interface OverviewData {
   /** Dokploy deployment status; null/undefined = not configured. */
   deploy?: DeployStatus;
   today: number;
+  /** Cards the viewer expanded to the full list (`?expand=`). */
+  expand: ExpandToken[];
   week: {
     /** Which week the dashboard leaderboard is showing (`?week=current|last`, default current). */
     selected: 'current' | 'last';
-    current: { bounds: WeekBounds; total: number; rows: UserRow[] };
-    last: { bounds: WeekBounds; total: number; rows: UserRow[] };
+    current: { bounds: WeekBounds; total: number; rows: UserRow[]; more: boolean };
+    last: { bounds: WeekBounds; total: number; rows: UserRow[]; more: boolean };
   };
-  allTime: { total: number; rows: UserRow[] };
+  allTime: { total: number; rows: UserRow[]; more: boolean };
   /** Channel message leaderboards; the same `?week=` selection as the user week card. */
   channelWeek: {
-    current: { bounds: WeekBounds; total: number; rows: ChannelRow[] };
-    last: { bounds: WeekBounds; total: number; rows: ChannelRow[] };
+    current: { bounds: WeekBounds; total: number; rows: ChannelRow[]; more: boolean };
+    last: { bounds: WeekBounds; total: number; rows: ChannelRow[]; more: boolean };
   };
-  channelAllTime: { total: number; rows: ChannelRow[] };
+  channelAllTime: { total: number; rows: ChannelRow[]; more: boolean };
   reactions: { total: number; top: EmojiRow[] };
+  /** Emoji usage card: the all-time ranking and the selected emoji's reactor leaderboard. */
+  emojis: EmojiSectionData;
   recentEmbeds: EmbedLogRow[];
   embedPage: { page: number; pages: number; total: number; pageSize: number };
   members: Members;
@@ -794,6 +807,7 @@ export interface ChallengeDetailData {
   entries: { rows: ChallengeEntryView[]; page: number; pages: number; pageSize: number; total: number; flaggedOnly: boolean };
   events: { rows: ChallengeEvent[]; page: number; pages: number; pageSize: number; total: number };
   timezone: string;
+  roles: { id: string; name: string }[];
   channelName: string;
   canManageRoles: boolean;
   flash: { kind: 'saved' | 'error'; message: string } | null;
@@ -824,12 +838,57 @@ export function medalFor(rank: number): string | null {
   return Number.isInteger(rank) && rank >= 1 && rank <= MEDALS.length ? (MEDALS[rank - 1] ?? null) : null;
 }
 
+/** Rows a collapsed leaderboard shows, and the most an expanded one loads. */
+export const LB_LIMIT = 10;
+export const LB_CAP = 500;
+
+/** Cards whose leaderboard can be expanded via `?expand=`; order is also the URL order. */
+export const EXPAND_TOKENS = ['week', 'all', 'channels-week', 'channels-all', 'emoji-users'] as const;
+export type ExpandToken = (typeof EXPAND_TOKENS)[number];
+
+/** Known `?expand=` tokens, in canonical order, deduped; anything else is ignored. Pure. */
+export function parseExpand(raw: string | undefined): ExpandToken[] {
+  const wanted = new Set((raw ?? '').split(','));
+  return EXPAND_TOKENS.filter((token) => wanted.has(token));
+}
+
+/** Add or remove one expansion token, keeping the canonical order. Pure. */
+export function toggleExpand(tokens: readonly ExpandToken[], token: ExpandToken): ExpandToken[] {
+  return EXPAND_TOKENS.filter((t) => (t === token ? !tokens.includes(t) : tokens.includes(t)));
+}
+
+/** The Overview's current view: which week, which cards are expanded, and the selected emoji. */
+export interface OverviewLink {
+  week: 'current' | 'last';
+  expand: ExpandToken[];
+  emoji: string | null;
+  emojiAll: boolean;
+}
+
+/** Overview URL for a link state, with an anchor for the card being refreshed. Pure. */
+export function overviewHref(l: OverviewLink, hash: string): string {
+  const q = new URLSearchParams();
+  if (l.week === 'last') q.set('week', 'last');
+  if (l.expand.length > 0) q.set('expand', l.expand.join(','));
+  if (l.emoji) q.set('emoji', l.emoji);
+  if (l.emojiAll) q.set('all', '1');
+  // URLSearchParams escapes commas, but the expand list stays readable in the address bar.
+  const qs = q.toString().replace(/%2C/g, ',');
+  return `/dashboard${qs ? '?' + qs : ''}#${hash}`;
+}
+
+/** "Show full list" / "Show top 10" under a leaderboard; nothing when it is complete and collapsed. Pure. */
+export function leaderboardToggle(href: string, expanded: boolean, more: boolean): string {
+  if (!expanded && !more) return '';
+  return `<p class="muted lbtoggle"><a href="${escapeHtml(href)}">${expanded ? 'Show top 10' : 'Show full list'}</a></p>`;
+}
+
 /** Week leaderboard tabs; the selected one is plain text with aria-current, the others links. */
-export function weekTabs(selected: 'current' | 'last', hash = 'h-week', label = 'Leaderboard week'): string {
+export function weekTabs(selected: 'current' | 'last', hash = 'h-week', label = 'Leaderboard week', href?: (week: 'current' | 'last') => string): string {
   const tab = (value: 'current' | 'last', text: string): string =>
     value === selected
       ? `<span class="tab" aria-current="page">${escapeHtml(text)}</span>`
-      : `<a class="tab" href="/dashboard?week=${value}#${escapeHtml(hash)}">${escapeHtml(text)}</a>`;
+      : `<a class="tab" href="${escapeHtml(href ? href(value) : `/dashboard?week=${value}#${hash}`)}">${escapeHtml(text)}</a>`;
   return `<nav class="tabs" aria-label="${escapeHtml(label)}">${tab('current', 'This week')}${tab('last', 'Last week')}</nav>`;
 }
 
@@ -958,12 +1017,80 @@ export function youSection(y: YouData, ctx: { total: number; timezone: string; c
 }
 
 // Custom emoji labels look like <:name:id> / <a:name:id>; render them as images.
-function emojiChip(e: EmojiRow): string {
+/** Display form of an emoji: an <img> for custom emoji, the escaped literal otherwise. */
+export function emojiGlyph(e: { emojiLabel: string }): string {
   const custom = /^<(a?):([^:>]+):(\d+)>$/.exec(e.emojiLabel);
-  const glyph = custom
+  return custom
     ? `<img src="https://cdn.discordapp.com/emojis/${custom[3]}.${custom[1] ? 'gif' : 'webp'}?size=48" alt="${escapeHtml(custom[2] ?? '')}" title=":${escapeHtml(custom[2] ?? '')}:" loading="lazy">`
     : escapeHtml(e.emojiLabel);
-  return `<li>${glyph}<small>${fmt(e.count)}</small></li>`;
+}
+
+function emojiChip(e: EmojiRow): string {
+  return `<li>${emojiGlyph(e)}<small>${fmt(e.count)}</small></li>`;
+}
+
+/** Link to the Overview's emoji section for one emoji (null = the top one) and the collapsed/expanded list. Pure. */
+export function emojiHref(emojiKey: string | null, all: boolean, base?: OverviewLink): string {
+  if (base) return overviewHref({ ...base, emoji: emojiKey, emojiAll: all }, 'h-emoji-users');
+  const q = new URLSearchParams();
+  if (emojiKey) q.set('emoji', emojiKey);
+  if (all) q.set('all', '1');
+  const qs = q.toString();
+  return `/dashboard${qs ? '?' + qs : ''}#h-emoji-users`;
+}
+
+/** The selected emoji: an exact key match, else the first row (stale links), else null. Pure. */
+export function pickEmoji(emojis: EmojiRow[], key: string | undefined): EmojiRow | null {
+  if (emojis.length === 0) return null;
+  return emojis.find((e) => e.emojiKey === key) ?? emojis[0] ?? null;
+}
+
+/**
+ * Emoji ranking list with links to each emoji's reactor leaderboard and the
+ * collapse/expand toggle. `total` is the number of distinct emoji. Pure.
+ */
+export function emojiList(emojis: EmojiRow[], selectedKey: string | undefined, all: boolean, total: number, base?: OverviewLink): string {
+  if (emojis.length === 0) return emptyState('No reactions tracked yet.');
+  const href = (key: string | null, expanded: boolean): string => emojiHref(key, expanded, base);
+  const shown = all ? emojis : emojis.slice(0, 10);
+  const items = shown.map((e, i) => {
+    const rank = medalFor(i + 1) ?? String(i + 1);
+    const current = e.emojiKey === selectedKey ? ' aria-current="page"' : '';
+    return `<li><a href="${escapeHtml(href(e.emojiKey, all))}"${current}><span class="rank"${medalFor(i + 1) ? ` aria-label="Rank ${i + 1}"` : ''}>${rank}</span><span class="g">${emojiGlyph(e)}</span><span class="num">${fmt(e.count)}</span></a></li>`;
+  });
+  const toggle = all
+    ? `<a href="${escapeHtml(href(selectedKey ?? null, false))}">Show top 10</a>`
+    : total > shown.length
+      ? `<a href="${escapeHtml(href(selectedKey ?? null, true))}">Show all ${fmt(total)} emojis</a>`
+      : '';
+  const capped = shown.length < total ? `<span class="muted">Top ${fmt(shown.length)} of ${fmt(total)} emojis.</span> ` : '';
+  return `<ol class="emojilb">${items.join('')}</ol>${toggle || capped ? `<p class="muted emojitoggle">${capped}${toggle}</p>` : ''}`;
+}
+
+export interface EmojiSectionData {
+  /** Distinct emoji across the guild. */
+  count: number;
+  rows: EmojiRow[];
+  all: boolean;
+  selected: EmojiRow | null;
+  users: EmojiUserRow[];
+  /** Distinct members who used the selected emoji. */
+  userCount: number;
+  members: Members;
+  /** The reactor leaderboard is expanded past `LB_LIMIT` (and whether it has more rows). */
+  expanded: boolean;
+  more: boolean;
+  /** The Overview's current view, so emoji links keep the week and expanded cards. */
+  link: OverviewLink;
+}
+
+/** The Overview's emoji usage card + reactor leaderboard. Pure. */
+export function emojiSection(d: EmojiSectionData): string {
+  const list = `<section class="card" aria-labelledby="h-emojis"><div class="card-head"><h2 id="h-emojis">Emoji usage</h2><span class="sub">${fmt(d.count)} emoji</span></div>${emojiList(d.rows, d.selected?.emojiKey, d.all, d.count, d.link)}</section>`;
+  const sub = d.selected ? `${fmt(d.selected.count)} uses · ${fmt(d.userCount)} member${d.userCount === 1 ? '' : 's'}` : 'none yet';
+  const toggle = leaderboardToggle(overviewHref({ ...d.link, expand: toggleExpand(d.link.expand, 'emoji-users') }, 'h-emoji-users'), d.expanded, d.more);
+  const users = `<section class="card" aria-labelledby="h-emoji-users"><div class="card-head"><h2 id="h-emoji-users">${d.selected ? `Who uses ${emojiGlyph(d.selected)}` : 'Who uses it'}</h2><span class="sub">${escapeHtml(sub)}</span></div>${d.selected ? leaderboard(d.users.map((u) => ({ userId: u.userId, messages: u.count })), d.selected.count, d.members, undefined, undefined, 'No reactions yet.') : emptyState('No reactions tracked yet.')}${toggle}</section>`;
+  return `<div class="cols">${list}${users}</div>`;
 }
 
 function uptime(sec: number): string {
@@ -996,6 +1123,8 @@ export function overviewParts(d: OverviewData, now: number = Date.now()): Record
   const weekSub = `${weekRangeLabel(wk.bounds, d.timezone)}${d.week.selected === 'current' ? ' · in progress' : ''} · ${fmt(wk.total)} messages`;
   const weekYouRank = d.week.selected === 'current' ? d.you.currentWeekRank : d.you.lastWeekRank;
   const wkChannels = d.week.selected === 'current' ? d.channelWeek.current : d.channelWeek.last;
+  const link: OverviewLink = { week: d.week.selected, expand: d.expand, emoji: d.emojis.selected?.emojiKey ?? null, emojiAll: d.emojis.all };
+  const expandHref = (token: ExpandToken, hash: string): string => overviewHref({ ...link, expand: toggleExpand(d.expand, token) }, hash);
   return {
     ...chromeParts(d.deploy, now),
     'live-health': healthPills(b, d.deploy, now),
@@ -1007,11 +1136,12 @@ export function overviewParts(d: OverviewData, now: number = Date.now()): Record
       kpi(fmt(b.embedsConverted), 'Embeds converted'),
     ].join(''),
     'live-you': youSection(d.you, { total: d.allTime.total, timezone: d.timezone, channelNames: d.channelNames, username: d.user.username }),
-    'live-week': `<section class="card" aria-labelledby="h-week"><div class="card-head"><h2 id="h-week">Week leaderboard</h2><span class="sub">${escapeHtml(weekSub)}</span></div>${weekTabs(d.week.selected)}${leaderboard(wk.rows, wk.total, d.members, { userId: d.user.id, rank: weekYouRank }, d.xpByUser, d.week.selected === 'current' ? 'No messages yet this week.' : 'No messages last week.')}</section>`,
-    'live-all': `<section class="card" aria-labelledby="h-all"><div class="card-head"><h2 id="h-all">All time</h2><span class="sub">${fmt(d.allTime.total)} messages</span></div>${leaderboard(d.allTime.rows, d.allTime.total, d.members, { userId: d.user.id, rank: d.you.allRank }, d.xpByUser)}</section>`,
-    'live-chan-week': `<section class="card" aria-labelledby="h-chan-week"><div class="card-head"><h2 id="h-chan-week">Channel leaderboard</h2><span class="sub">${escapeHtml(weekSub)}</span></div>${weekTabs(d.week.selected, 'h-chan-week', 'Channel leaderboard week')}${channelLeaderboard(wkChannels.rows, wkChannels.total, d.channelNames, d.week.selected === 'current' ? 'No messages yet this week.' : 'No messages last week.')}</section>`,
-    'live-chan-all': `<section class="card" aria-labelledby="h-chan-all"><div class="card-head"><h2 id="h-chan-all">Channels, all time</h2><span class="sub">${fmt(d.channelAllTime.total)} messages</span></div>${channelLeaderboard(d.channelAllTime.rows, d.channelAllTime.total, d.channelNames)}</section>`,
+    'live-week': `<section class="card" aria-labelledby="h-week"><div class="card-head"><h2 id="h-week">Week leaderboard</h2><span class="sub">${escapeHtml(weekSub)}</span></div>${weekTabs(d.week.selected, 'h-week', 'Leaderboard week', (w) => overviewHref({ ...link, week: w }, 'h-week'))}${leaderboard(wk.rows, wk.total, d.members, { userId: d.user.id, rank: weekYouRank }, d.xpByUser, d.week.selected === 'current' ? 'No messages yet this week.' : 'No messages last week.')}${leaderboardToggle(expandHref('week', 'h-week'), d.expand.includes('week'), wk.more)}</section>`,
+    'live-all': `<section class="card" aria-labelledby="h-all"><div class="card-head"><h2 id="h-all">All time</h2><span class="sub">${fmt(d.allTime.total)} messages</span></div>${leaderboard(d.allTime.rows, d.allTime.total, d.members, { userId: d.user.id, rank: d.you.allRank }, d.xpByUser)}${leaderboardToggle(expandHref('all', 'h-all'), d.expand.includes('all'), d.allTime.more)}</section>`,
+    'live-chan-week': `<section class="card" aria-labelledby="h-chan-week"><div class="card-head"><h2 id="h-chan-week">Channel leaderboard</h2><span class="sub">${escapeHtml(weekSub)}</span></div>${weekTabs(d.week.selected, 'h-chan-week', 'Channel leaderboard week', (w) => overviewHref({ ...link, week: w }, 'h-chan-week'))}${channelLeaderboard(wkChannels.rows, wkChannels.total, d.channelNames, d.week.selected === 'current' ? 'No messages yet this week.' : 'No messages last week.')}${leaderboardToggle(expandHref('channels-week', 'h-chan-week'), d.expand.includes('channels-week'), wkChannels.more)}</section>`,
+    'live-chan-all': `<section class="card" aria-labelledby="h-chan-all"><div class="card-head"><h2 id="h-chan-all">Channels, all time</h2><span class="sub">${fmt(d.channelAllTime.total)} messages</span></div>${channelLeaderboard(d.channelAllTime.rows, d.channelAllTime.total, d.channelNames)}${leaderboardToggle(expandHref('channels-all', 'h-chan-all'), d.expand.includes('channels-all'), d.channelAllTime.more)}</section>`,
     'live-react': `<section class="card" aria-labelledby="h-react"><div class="card-head"><h2 id="h-react">Reactions</h2><span class="sub">${fmt(d.reactions.total)} tracked</span></div>${d.reactions.top.length === 0 ? emptyState('No reactions tracked yet.') : `<ul class="emojis">${d.reactions.top.map(emojiChip).join('')}</ul><p class="muted">Most used emoji server-wide. Per-member emoji are in the <code>/stats</code> command in Discord.</p>`}</section>`,
+    'live-emojis': emojiSection(d.emojis),
   };
 }
 
@@ -1077,6 +1207,7 @@ export function dashboardPage(d: OverviewData, now: number = Date.now()): string
   <div class="cols">${region('live-week', parts)}${region('live-all', parts)}</div>
   <div class="cols">${region('live-chan-week', parts)}${region('live-chan-all', parts)}</div>
   ${region('live-react', parts)}
+  ${region('live-emojis', parts)}
   <section class="card" aria-labelledby="h-embeds"><div class="card-head"><h2 id="h-embeds">Embed conversions</h2><span class="sub">${fmt(d.embedPage.total)} converted</span></div>
     ${d.recentEmbeds.length === 0 ? emptyState('Nothing converted yet.') : embedRows(d) + embedPager(d)}
   </section>`;
@@ -1249,6 +1380,7 @@ export function challengeWizard(d: Pick<ChallengesPageData, 'wizard' | 'channels
     ['metric', draft.metric],
     ['activityName', draft.activityName],
     ['label', draft.label],
+    ['aggregation', draft.aggregation],
   ];
   const schedulePairs = (draft: ChallengeDraft): [string, string][] => [
     ['target', String(draft.target)],
@@ -1261,6 +1393,8 @@ export function challengeWizard(d: Pick<ChallengesPageData, 'wizard' | 'channels
   const textareaEl = (id: string, name: string, value: string, max: number): string =>
     `<textarea id="${escapeHtml(id)}" name="${escapeHtml(name)}" rows="3" maxlength="${max}" aria-describedby="${escapeHtml(id)}-help">${escapeHtml(value)}</textarea>`;
   const metricOptions = CHALLENGE_METRICS.map((m) => `<option value="${m}"${w.draft.metric === m ? ' selected' : ''}>${escapeHtml(metricLabel(m))}${m === 'activity' ? ' (name below)' : ''}</option>`).join('');
+  const aggregationOptions = (selected: ChallengeAggregation): string =>
+    CHALLENGE_AGGREGATIONS.map((a) => `<option value="${a}"${selected === a ? ' selected' : ''}>${escapeHtml(aggregationLabel(a))}</option>`).join('');
   const roleOptions = d.roles.map((r) => `<option value="${escapeHtml(r.id)}"${w.draft.rewardRoleId === r.id ? ' selected' : ''}>@${escapeHtml(r.name)}</option>`).join('');
   const activityList = d.activityNames.length > 0 ? `<datalist id="challengeActivities">${d.activityNames.map((n) => `<option value="${escapeHtml(n)}"></option>`).join('')}</datalist>` : '';
   const targetEl = (id: string, value: number): string =>
@@ -1289,7 +1423,7 @@ export function challengeWizard(d: Pick<ChallengesPageData, 'wizard' | 'channels
         <div class="row block"><div class="row-l"><span class="lbl">Summary</span><span class="help">Creating posts the card and opens the challenge for joins.</span></div><div class="row-c">
           <p class="muted"><b>${escapeHtml(w.draft.name)}</b></p>
           ${w.draft.description ? `<p class="muted">${escapeHtml(w.draft.description)}</p>` : ''}
-          <p class="muted">${escapeHtml(goalName({ metric: w.draft.metric, label: w.draft.label, activityName: w.draft.activityName }))} · ${targetText}</p>
+          <p class="muted">${escapeHtml(goalName({ metric: w.draft.metric, label: w.draft.label, activityName: w.draft.activityName }))} · ${targetText}${w.draft.aggregation === 'max' ? ' · <b>personal best</b>' : ''}</p>
           <p class="muted">From ${escapeHtml(start)} until ${escapeHtml(w.draft.endDate)} (UTC) · ${channelName ? `#${escapeHtml(channelName)}` : 'not set'}${w.draft.rewardRoleId ? ` · reward @${escapeHtml(roleName)}` : ''}</p>
         </div></div>
       </div>
@@ -1303,6 +1437,7 @@ export function challengeWizard(d: Pick<ChallengesPageData, 'wizard' | 'channels
         ${row({ id: 'challengeMetric', label: 'Goal type', help: 'Measured from the stats the bot already records, or logged by hand (push-ups, custom).', control: selectEl('challengeMetric', 'metric', metricOptions) })}
         ${row({ id: 'challengeLabel', label: 'Goal name', help: 'For the custom goal type only: what is counted, e.g. Squats or Steps. The name is also the unit.', control: textEl('challengeLabel', 'label', w.draft.label, false) })}
         ${row({ id: 'challengeActivity', label: 'Activity name', help: 'Required for the activity goal type, e.g. League of Legends or Counter-Strike 2.', control: `<input type="text" id="challengeActivity" name="activityName" value="${escapeHtml(w.draft.activityName)}" list="challengeActivities" aria-describedby="challengeActivity-help" autocomplete="off">${activityList}` })}
+        ${row({ id: 'challengeAggregation', label: 'Scoring', help: 'Manual goals (push-ups, custom) only: Total adds up every logged set, Personal best keeps the biggest single set. Auto goals always add up.', control: selectEl('challengeAggregation', 'aggregation', aggregationOptions(w.draft.aggregation)) })}
       </div>
       <div class="savebar"><span class="muted">Step 1 of 3</span><button type="submit">Next: schedule</button></div>
     </form>`;
@@ -1426,12 +1561,37 @@ export function challengeMetaGrid(items: [string, string][]): string {
 }
 
 function goalHeading(goal: ChallengeGoal): string {
-  return `${goalName(goal)}${goal.target > 0 ? ` · target ${formatChallengeTarget(goal.metric, goal.target)}` : ' · no target'}`;
+  return `${goalName(goal)}${goal.target > 0 ? ` · target ${formatChallengeTarget(goal.metric, goal.target)}` : ' · no target'}${goal.aggregation === 'max' ? ' · personal best' : ''}`;
+}
+
+/** Scoring-mode form of one manual goal on the overview tab (only while the challenge is open). */
+function goalScoringForm(c: Challenge, goal: ChallengeGoal): string {
+  const options = CHALLENGE_AGGREGATIONS.map((a) => `<option value="${a}"${goal.aggregation === a ? ' selected' : ''}>${escapeHtml(aggregationLabel(a))}</option>`).join('');
+  return `<form method="post" action="/challenge-goal-update">
+    <input type="hidden" name="challengeId" value="${c.id}">
+    <input type="hidden" name="goalId" value="${goal.id}">
+    <select name="aggregation" id="challengeGoalScoring-${goal.id}" aria-label="Scoring for ${escapeHtml(goalName(goal))}">${options}</select>
+    <button type="submit" class="btn ghost">Save</button>
+  </form>`;
+}
+
+/** Reward-role form on the overview tab (only while the challenge is open). */
+function rewardRoleForm(d: ChallengeDetailData): string {
+  const current = d.challenge.rewardRoleId;
+  const options = d.roles.map((r) => `<option value="${escapeHtml(r.id)}"${r.id === current ? ' selected' : ''}>${escapeHtml(r.name)}</option>`).join('');
+  return `<form method="post" action="/challenge-reward">
+    <input type="hidden" name="challengeId" value="${d.challenge.id}">
+    <select name="rewardRoleId" id="challengeRewardRole" aria-label="Reward role">
+      <option value=""${current ? '' : ' selected'}>— no reward —</option>${options}
+    </select>
+    <button type="submit" class="btn ghost">Save</button>
+  </form>`;
 }
 
 /** Add-goal form on the overview tab (1–MAX_CHALLENGE_GOALS goals). */
 function addGoalForm(c: Challenge, goalCount: number): string {
   const metricOptions = CHALLENGE_METRICS.map((m) => `<option value="${m}">${escapeHtml(metricLabel(m))}${m === 'activity' ? ' (name below)' : ''}</option>`).join('');
+  const aggregationOptions = CHALLENGE_AGGREGATIONS.map((a) => `<option value="${a}">${escapeHtml(aggregationLabel(a))}</option>`).join('');
   return `<details class="card" id="challenge-add-goal"><summary><span>Add goal</span><span class="sub">${goalCount} of ${MAX_CHALLENGE_GOALS}</span></summary>
     <form method="post" action="/challenge-goal-add"><input type="hidden" name="challengeId" value="${c.id}">
       <div class="rows">
@@ -1439,6 +1599,7 @@ function addGoalForm(c: Challenge, goalCount: number): string {
         ${row({ id: 'challengeGoalLabel', label: 'Goal name', help: 'For the custom goal type: what is counted, e.g. Squats or Steps. The name is also the unit.', control: `<input type="text" id="challengeGoalLabel" name="label" maxlength="50" aria-describedby="challengeGoalLabel-help" autocomplete="off">` })}
         ${row({ id: 'challengeGoalActivity', label: 'Activity name', help: 'Only for the activity goal type.', control: `<input type="text" id="challengeGoalActivity" name="activityName" maxlength="100" aria-describedby="challengeGoalActivity-help" autocomplete="off">` })}
         ${row({ id: 'challengeGoalTarget', label: 'Target (optional)', help: 'Leave empty for no target; counts, minutes for voice/activity.', control: `<input type="number" id="challengeGoalTarget" name="target" min="0" max="1000000" step="1" inputmode="numeric" placeholder="no target" aria-describedby="challengeGoalTarget-help">` })}
+        ${row({ id: 'challengeGoalAggregation', label: 'Scoring', help: 'Manual goals only: Total adds up every logged set, Personal best keeps the biggest set.', control: selectEl('challengeGoalAggregation', 'aggregation', aggregationOptions) })}
       </div>
       <div class="savebar"><button type="submit">Add goal</button></div>
     </form>
@@ -1495,8 +1656,14 @@ export function challengeDetailPage(d: ChallengeDetailData, now: number = Date.n
     `<form method="post" action="/challenge-delete"><input type="hidden" name="id" value="${c.id}"><button type="submit" class="btn ghost" onclick="return confirm('Delete this challenge and its card?')">Delete</button></form>`;
 
   const goalCards = d.goals
-    .map(({ goal, rows }) => `<h3 class="group-h" id="h-goal-${goal.id}">${escapeHtml(goalHeading(goal))}</h3>${progressTable(rows.slice(0, 3), goal.metric, goal.target, 'No participants yet.')}`)
+    .map(
+      ({ goal, rows }) =>
+        `<h3 class="group-h" id="h-goal-${goal.id}">${escapeHtml(goalHeading(goal))}</h3>${progressTable(rows.slice(0, 3), goal.metric, goal.target, 'No participants yet.')}${
+          d.status !== 'ended' && isManualMetric(goal.metric) ? goalScoringForm(c, goal) : ''
+        }`,
+    )
     .join('');
+  const rewardRole = c.rewardRoleId ? d.roles.find((r) => r.id === c.rewardRoleId) : null;
   const overview = `${challengeMetaGrid([
     ['Status', d.status === 'ended' ? 'Completed' : d.status === 'upcoming' ? 'Upcoming' : 'Active'],
     ['Goals', fmt(goalCount)],
@@ -1504,9 +1671,10 @@ export function challengeDetailPage(d: ChallengeDetailData, now: number = Date.n
     ['Starts', fmtDate(c.startsAt, d.timezone)],
     ['Ends', `${fmtDate(c.endsAt, d.timezone)}${d.status === 'ended' ? ` · ended ${fmtDate(c.endedAt ?? c.endsAt, d.timezone)}` : ''}`],
     ['Channel', `#${d.channelName}`],
-    ['Reward role', c.rewardRoleId ?? 'No reward role'],
+    ['Reward role', c.rewardRoleId ? (rewardRole ? `@${rewardRole.name}` : 'Deleted role') : 'No reward role'],
     ['Created by', `${c.createdBy} · ${fmtDate(c.createdAt, d.timezone)}`],
   ])}
+    ${d.status !== 'ended' ? rewardRoleForm(d) : ''}
     ${c.description ? `<p class="muted">${escapeHtml(c.description)}</p>` : ''}
     <h3 class="group-h" id="h-top">Goal standings</h3>
     ${goalCards || emptyState('No goals yet.')}

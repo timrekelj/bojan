@@ -2,7 +2,7 @@
 // detection without needing a Discord token. Run with: npm run smoke
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { activityHeatmap, conversationStarters, earlyBirds, heatmapPeaks, longestStreaks, nightOwls, novelists, oneWorders, typoKings, voiceBuddies, voiceTotalMs, voiceTotals } from './recap.js';
-import { MessageFlags, ChannelType } from 'discord.js';
+import { ChannelType, GatewayIntentBits, MessageFlags, Partials } from 'discord.js';
 import { renderDailyChart, renderDailyChartSvg, renderHeatmap, renderHeatmapSvg } from './chart.js';
 import { awardsText, buildWeeklyStatsMessage } from './weekly.js';
 import { gatherMonthlyData, isWeeklyDue, monthlyAction } from './scheduler.js';
@@ -12,7 +12,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import { BotDatabase, clampLimitThreshold, type ActivityInput, type WebSessionRow } from './db.js';
 import { buildActivityMessage, buildLeaderboardMessage } from './cards.js';
-import { awardMessageXp, awardReactionXp, awardVoiceXp, buildLevelUpMessage, levelFromXp, levelProgress, levelTag, STEAM_LEVEL_OUTLINES, STEAM_LEVEL_SHAPES, steamLevelColors, steamLevelOutline, steamLevelShape, levelUpText, reactXpAmount, REACT_XP_CHANCE, rollXp, totalXpForLevel, voiceXpBlocks, VOICE_XP_BLOCK_MS, XP_BACKFILL_PER_MESSAGE, XP_COOLDOWN_MS } from './levels.js';
+import { awardMessageXp, awardReactionXp, awardVoiceXp, buildLevelUpMessage, levelFromXp, levelProgress, levelTag, STEAM_LEVEL_OUTLINES, STEAM_LEVEL_SHAPES, steamLevelColors, steamLevelOutline, steamLevelShape, levelUpText, reactXpAmount, REACT_XP_CHANCE, rollXp, totalXpForLevel, voiceXpBlocks, voiceXpEligible, VOICE_XP_BLOCK_MS, XP_BACKFILL_PER_MESSAGE, XP_COOLDOWN_MS } from './levels.js';
 import { consumeBotDeleted, markBotDeleted, unmarkBotDeleted } from './botdeletes.js';
 import { fmtHoursMinutes, currentMonthBounds, isMonthlyDue, lastMonthBounds, monthDaySeries, monthLabel, countWords, crowdPleasers, silentSpectators, daySeries, currentWeekBounds, lastWeekBounds, leaderboardLines, startOfDay, weekKey, weekRangeLabel, zonedToUtcMs } from './stats.js';
 import { filterGames, isBetaTitle } from './freegames/filters.js';
@@ -20,10 +20,10 @@ import { buildFreeGameMessage, priceLine } from './freegames/cards.js';
 import { buildChallengeCard } from './challenges/cards.js';
 import { createAndPostChallenge, isForumChannelType } from './challenges/actions.js';
 import { CHALLENGE_EVENT_LABELS, challengeButtonId, challengeEventText, challengeLogId, challengeStatus, challengeWindow, dayEndMs, dayStartMs, defaultEndDate, emptyDraft, formatChallengeTarget, formatChallengeValue, goalRemaining, goalShare, goalTargetValue, MAX_SET_VALUE, overallRankProgress, parseChallengeButtonId, parseChallengeLogId, parseEntryEdits, parseEntryValue, parseGoal, parseWizardStep, rankProgress, shouldFlagEntry } from './challenges/form.js';
-import { CHALLENGE_METRICS, goalName, isManualMetric, isTimeMetric, metricLabel, metricTargetUnit } from './challenges/types.js';
+import { CHALLENGE_AGGREGATIONS, aggregationLabel, CHALLENGE_METRICS, goalName, isChallengeAggregation, isManualMetric, isTimeMetric, metricLabel, metricTargetUnit } from './challenges/types.js';
 import { ALL_STORES, type FreeGame, type FreeSettings } from './freegames/types.js';
 import { parseFreeForm } from './freegames/form.js';
-import { builderSection, challengeDetailPage, challengeMetaGrid, challengesPage, challengeTabs, chromeParts, CLOUDS_URL, CLOUDS_VERSION, dashboardPage, deployPill, errorPage, faviconSvg, fmtAgo, channelLeaderboard, healthPills, leaderboard, levelBadge, levelBar, LIVE_SCRIPT, loginPage, logsPage, logsParts, medalFor, overviewParts, requestsParts, settingsPage, weekTabs, youSection, type ChallengeDetailData, type ChallengesPageData, type OverviewData, type SettingsPageData } from './web/views.js';
+import { builderSection, challengeDetailPage, challengeMetaGrid, challengesPage, challengeTabs, chromeParts, CLOUDS_URL, CLOUDS_VERSION, dashboardPage, deployPill, emojiGlyph, emojiHref, emojiList, emojiSection, errorPage, faviconSvg, fmtAgo, channelLeaderboard, healthPills, leaderboard, levelBadge, levelBar, LIVE_SCRIPT, loginPage, logsPage, logsParts, medalFor, overviewHref, overviewParts, parseExpand, pickEmoji, requestsParts, settingsPage, toggleExpand, weekTabs, youSection, type ChallengeDetailData, type ChallengesPageData, type EmojiSectionData, type OverviewData, type SettingsPageData } from './web/views.js';
 import { summarizeDeployments, dokployEnabled, fetchDeployments } from './dokploy.js';
 import { createHash, createHmac } from 'node:crypto';
 import { generateKeyPairSync, sign } from 'node:crypto';
@@ -49,6 +49,7 @@ import { cachePercent, fmtMs, sessionParts, tokensCell, type SessionPageData } f
 import { clipText, fetchTranscript, MAX_TEXT_CHARS, MAX_TOOL_INPUT_CHARS, MAX_TOOL_OUTPUT_CHARS, normalizeTranscript } from './builder/transcript.js';
 import { detectProvider, extractUrl, extractUrlOutsideCode, transformUrl, isShortLink } from './embeds/providers.js';
 import { buildColorMessage, rolesToSwap, sortColorRoles } from './colors.js';
+import { CLIENT_INTENTS, CLIENT_PARTIALS } from './discord.js';
 
 const dir = mkdtempSync(join(tmpdir(), 'bojan-smoke-'));
 const db = new BotDatabase(join(dir, 'test.db'));
@@ -270,6 +271,21 @@ db.recordVoiceState(G, 'voiceLucky', 'vc1', now);
 const voiceLucky = db.openVoiceSessions(G).find((r) => r.userId === 'voiceLucky');
 const vUp = voiceLucky ? awardVoiceXp(db, G, 'voiceLucky', voiceLucky, now + 600_000) : null;
 check('voice xp level-up detected at the crossing', vUp !== null && vUp.leveledUp && vUp.newLevel === 1 && vUp.xp === 105, JSON.stringify(vUp));
+check('voice xp needs 2+ members', !voiceXpEligible(0) && !voiceXpEligible(1) && voiceXpEligible(2) && voiceXpEligible(3));
+// solo time is not banked: the elapsed block is skipped without XP
+db.recordVoiceState(G, 'voiceSolo', 'vcSolo', now);
+const soloOpen = db.openVoiceSessions(G).find((r) => r.userId === 'voiceSolo');
+check('solo voice block awards no xp', soloOpen !== undefined && awardVoiceXp(db, G, 'voiceSolo', soloOpen, now + 600_000, false) === null);
+const soloOpen2 = db.openVoiceSessions(G).find((r) => r.userId === 'voiceSolo');
+check(
+  'solo voice block advances the cursor without xp',
+  soloOpen2 !== undefined && soloOpen2.awardedBlocks === 1 && (db.getUserXp(G, 'voiceSolo')?.xp ?? 0) === 0,
+  JSON.stringify(soloOpen2),
+);
+const vSolo = soloOpen2 ? awardVoiceXp(db, G, 'voiceSolo', soloOpen2, now + 1_200_000) : null;
+check('only blocks after joining pay xp', vSolo !== null && vSolo.xpGained === 10 && vSolo.xp === 10, JSON.stringify(vSolo));
+const soloOpen3 = db.openVoiceSessions(G).find((r) => r.userId === 'voiceSolo');
+check('an eligible block is recorded once', soloOpen3 !== undefined && soloOpen3.awardedBlocks === 2 && awardVoiceXp(db, G, 'voiceSolo', soloOpen3, now + 1_200_000) === null);
 db.recordVoiceState(G, 'voiceGuy', null, now + 2_000_000);
 check('closed voice session drops out of the ticker', !db.openVoiceSessions(G).some((r) => r.userId === 'voiceGuy'));
 
@@ -700,6 +716,8 @@ rmSync(dir, { recursive: true, force: true });
   check('colors: rolesToSwap leaves unrelated roles alone', unrelated.remove.length === 0 && unrelated.add.join() === 'r1');
   check('colors: sortColorRoles by position then name',
     sortColorRoles([{ name: 'b', position: 1 }, { name: 'a', position: 3 }, { name: 'a', position: 1 }]).map((r) => `${r.name}${r.position}`).join() === 'a3,a1,b1');
+  check('colors: reaction partials are enabled', CLIENT_PARTIALS.includes(Partials.Message) && CLIENT_PARTIALS.includes(Partials.Reaction));
+  check('colors: reaction intent is enabled', CLIENT_INTENTS.includes(GatewayIntentBits.GuildMessageReactions));
   const colorMsg = buildColorMessage('r9');
   const colorJson = JSON.stringify(colorMsg.components.map((c) => c.toJSON()));
   check('colors: picker message is a V2 card mentioning the role without pings',
@@ -904,14 +922,17 @@ rmSync(dir, { recursive: true, force: true });
     const setAnon = await get('/dashboard/settings', false);
     check('route: unauthenticated /dashboard/settings -> login', setAnon.status === 302 && setAnon.headers.get('location') === '/login');
 
+    for (const [messageId, reactorId] of [['em1', 'bob'], ['em1', 'carol'], ['em2', 'bob']] as const) {
+      wdb.recordReaction({ guildId: cfg.guildId, channelId: 'c1', messageId, authorId: 'alice', reactorId, emojiKey: '🎯', emojiLabel: '🎯', ts: now });
+    }
     const ovRes = await get('/dashboard');
     const ov = await ovRes.text();
-    check('route: overview renders shell + live regions, no settings forms', ovRes.status === 200 && ov.includes('data-live="overview"') && ['live-health', 'live-kpis', 'live-you', 'live-week', 'live-all', 'live-react'].every((id) => ov.includes(`id="${id}"`)) && !ov.includes('<form') && ov.includes('Viewer &lt;i&gt;') && !ov.includes('Viewer <i>'));
+    check('route: overview renders shell + live regions, no settings forms', ovRes.status === 200 && ov.includes('data-live="overview"') && ['live-health', 'live-kpis', 'live-you', 'live-week', 'live-all', 'live-react', 'live-emojis'].every((id) => ov.includes(`id="${id}"`)) && !ov.includes('<form') && ov.includes('Viewer &lt;i&gt;') && !ov.includes('Viewer <i>'));
     const liveRes = await get('/dashboard/live?view=overview&week=last');
     const liveJson = (await liveRes.json()) as { parts: Record<string, string> };
     check(
       'route: /dashboard/live returns the overview regions as html',
-      liveRes.status === 200 && ['live-health', 'live-kpis', 'live-you', 'live-week', 'live-all', 'live-react'].every((id) => typeof liveJson.parts[id] === 'string') && liveJson.parts['live-week']!.includes('<span class="tab" aria-current="page">Last week</span>') && ov.includes(liveJson.parts['live-kpis']!) && !('live-deploy' in liveJson.parts),
+      liveRes.status === 200 && ['live-health', 'live-kpis', 'live-you', 'live-week', 'live-all', 'live-react', 'live-emojis'].every((id) => typeof liveJson.parts[id] === 'string') && liveJson.parts['live-week']!.includes('<span class="tab" aria-current="page">Last week</span>') && liveJson.parts['live-emojis']!.includes('id="h-emoji-users"') && liveJson.parts['live-emojis']!.includes('class="emojilb"') && ov.includes(liveJson.parts['live-kpis']!) && !('live-deploy' in liveJson.parts),
     );
     const liveLogs = (await (await get('/dashboard/live?view=logs&level=error')).json()) as { parts: Record<string, string> };
     const liveReqs = (await (await get('/dashboard/live?view=requests')).json()) as { parts: Record<string, string> };
@@ -924,6 +945,19 @@ rmSync(dir, { recursive: true, force: true });
     const logsRes = await get('/dashboard/logs');
     const reqRes = await get('/dashboard/requests');
     check('route: logs + requests pages render', logsRes.status === 200 && (await logsRes.text()).includes('id="live-logs"') && reqRes.status === 200 && (await reqRes.text()).includes('id="live-reqs"'));
+
+    const emojiRes = await get('/dashboard/emojis');
+    check('route: /dashboard/emojis redirects to the overview emoji section', emojiRes.status === 302 && emojiRes.headers.get('location') === '/dashboard#h-emoji-users', `status=${emojiRes.status} loc=${emojiRes.headers.get('location')}`);
+    const emojiSel = await get('/dashboard/emojis?emoji=%F0%9F%8E%AF&all=1');
+    check('route: /dashboard/emojis keeps emoji/all in the redirect', emojiSel.status === 302 && emojiSel.headers.get('location') === '/dashboard?emoji=%F0%9F%8E%AF&all=1#h-emoji-users', `status=${emojiSel.status} loc=${emojiSel.headers.get('location')}`);
+    const ovEmoji = await (await get('/dashboard?emoji=%F0%9F%8E%AF&all=1')).text();
+    check(
+      'route: overview renders the emoji leaderboard below reactions',
+      ovEmoji.includes('id="h-emojis"') && ovEmoji.includes('id="h-emoji-users"') && ovEmoji.includes('class="emojilb"') && !ovEmoji.includes('href="/dashboard/emojis"'),
+      `list=${ovEmoji.includes('class="emojilb"')} oldLink=${ovEmoji.includes('href="/dashboard/emojis"')}`,
+    );
+    const liveEmojiRes = await get('/dashboard/live?view=emojis');
+    check('route: /dashboard/live?view=emojis is gone', liveEmojiRes.status === 400);
 
     const p1 = await postForm('/settings', 'weeklyEnabled=1&monthlyEnabled=1&statsChannel=c1&weeklyDay=3&weeklyHour=18&timezone=Europe%2FLjubljana&embedChannels=c1&embedChannels=c2&levelingEnabled=1&levelupChannel=&challengeChannel=ch5');
     const saved = wdb.getSettings(cfg.guildId);
@@ -949,7 +983,51 @@ rmSync(dir, { recursive: true, force: true });
     wdb.deleteWebSessionsForUser('uview');
   }
 
-  // dashboard sessions persist in the DB so redeploys don't force a re-login
+  // ---- emoji usage leaderboard ---------------------------------------------
+{
+  const edir = mkdtempSync(join(tmpdir(), 'bojan-emoji-'));
+  const edb = new BotDatabase(join(edir, 'emoji.db'));
+  const EG = 'guild-emoji';
+  const react = (messageId: string, reactorId: string, emojiKey = '🎯'): void => edb.recordReaction({ guildId: EG, channelId: 'c1', messageId, authorId: 'author', reactorId, emojiKey, emojiLabel: emojiKey, ts: 1000 });
+  react('m1', 'bob');
+  react('m2', 'bob');
+  react('m3', 'carol');
+  react('m4', 'dave');
+  react('m4', 'erin');
+  const users = edb.topEmojiUsers(EG, '🎯', 10);
+  check('topEmojiUsers: count DESC then userId ASC', users.map((u) => `${u.userId}:${u.count}`).join() === 'bob:2,carol:1,dave:1,erin:1', users.map((u) => `${u.userId}:${u.count}`).join());
+  check('topEmojiUsers: limit + distinct reactor count', edb.topEmojiUsers(EG, '🎯', 1).length === 1 && edb.topEmojiUsers(EG, '🎯', 1)[0]?.userId === 'bob' && edb.countEmojiUsers(EG, '🎯') === 4);
+  check('countEmojiKeys: one emoji so far', edb.countEmojiKeys(EG) === 1);
+  react('m5', 'bob', '🔥');
+  check('countEmojiKeys: a second emoji counts, the first leaderboard is unchanged', edb.countEmojiKeys(EG) === 2 && edb.topEmojiUsers(EG, '🎯', 10).length === 4);
+  edb.close();
+  rmSync(edir, { recursive: true, force: true });
+
+  const rows = [
+    { emojiKey: 'a', emojiLabel: '👍', count: 12 },
+    { emojiKey: 'b', emojiLabel: '<:party:1234>', count: 7 },
+  ];
+  check('pickEmoji: exact key, stale key -> first, empty -> null', pickEmoji(rows, 'b')?.emojiKey === 'b' && pickEmoji(rows, 'zzz')?.emojiKey === 'a' && pickEmoji([], 'a') === null);
+  const glyph = emojiGlyph({ emojiLabel: '<:party:1234>' });
+  const anim = emojiGlyph({ emojiLabel: '<a:x:9>' });
+  const plain = emojiGlyph({ emojiLabel: '👍 <b>' });
+  check('emojiGlyph: custom webp/gif, literal escaped', glyph.includes('cdn.discordapp.com/emojis/1234.webp') && glyph.includes('alt="party"') && anim.includes('emojis/9.gif') && plain === '👍 &lt;b&gt;' && !plain.includes('<b>'));
+
+  const many = Array.from({ length: 12 }, (_, i) => ({ emojiKey: `e${i}`, emojiLabel: '🎯', count: 12 - i }));
+  const collapsed = emojiList(many, 'e3', false, 12);
+  const expanded = emojiList(many, 'e3', true, 12);
+  check('emojiList: collapsed 10 + show all, aria-current on the selected only', (collapsed.match(/<a /g) ?? []).length === 11 && (collapsed.match(/aria-current="page"/g) ?? []).length === 1 && collapsed.includes('Show all 12 emojis') && !collapsed.includes('Show top 10'));
+  check('emojiList: expanded shows all 12 + show top 10 with medals', (expanded.match(/<a /g) ?? []).length === 13 && expanded.includes('Show top 10') && expanded.includes('🥇'));
+  check('emojiHref: key encoded, all flag, anchor', emojiHref('a b', true) === '/dashboard?emoji=a+b&all=1#h-emoji-users' && emojiHref(null, false) === '/dashboard#h-emoji-users');
+
+  const sectionData: EmojiSectionData = { count: 2, rows, all: false, selected: rows[1]!, users: [{ userId: 'bob', count: 5 }], userCount: 3, members: { bob: { name: 'Bob', avatar: null } }, expanded: false, more: false, link: { week: 'current', expand: [], emoji: null, emojiAll: false } };
+  const sectionHtml = emojiSection(sectionData);
+  check('emojiSection: usage card, reactor leaderboard and glyph in the heading', sectionHtml.includes('id="h-emojis"') && sectionHtml.includes('id="h-emoji-users"') && sectionHtml.includes('Who uses <img src="https://cdn.discordapp.com/emojis/1234.webp') && sectionHtml.includes('7 uses · 3 members') && sectionHtml.includes('Emoji usage'));
+  const emptySectionHtml = emojiSection({ ...sectionData, count: 0, rows: [], selected: null, users: [], userCount: 0 });
+  check('emojiSection: empty state without reactions', emptySectionHtml.includes('No reactions tracked yet.') && emptySectionHtml.includes('Who uses it'));
+}
+
+// dashboard sessions persist in the DB so redeploys don't force a re-login
   const mkSess = (sid: string, userId: string, username: string, expiresAt: number): WebSessionRow => ({ sid, userId, username, avatar: `a-${sid}.png`, accessToken: `tok-${sid}`, createdAt: now, expiresAt });
   wdb.saveWebSession(mkSess('s1', 'u1', 'Ann', now + D));
   wdb.saveWebSession(mkSess('s2', 'u1', 'Ann', now - 1)); // already expired
@@ -1125,11 +1203,13 @@ rmSync(dir, { recursive: true, force: true });
     botStatus: { ping: 42, uptimeSec: 3700, guilds: 1, totalMessages: 16, dbBytes: 1024 * 1024, lastWeeklySent: null, embedsConverted: 3, errors24h: 2 },
     deploy: { ok: true, state: 'running', title: 'Ship <it>', startedAt: T - 60_000, finishedAt: null },
     today: 4,
-    week: { selected: 'current', current: { bounds: currentWeekBounds('UTC'), total: 16, rows }, last: { bounds: lastWeekBounds('UTC'), total: 0, rows: [] } },
-    allTime: { total: 16, rows },
-    channelWeek: { current: { bounds: currentWeekBounds('UTC'), total: 16, rows: [{ channelId: 'c1', count: 5 }] }, last: { bounds: lastWeekBounds('UTC'), total: 0, rows: [] } },
-    channelAllTime: { total: 16, rows: [{ channelId: 'c1', count: 5 }] },
+    expand: [],
+    week: { selected: 'current', current: { bounds: currentWeekBounds('UTC'), total: 16, rows, more: false }, last: { bounds: lastWeekBounds('UTC'), total: 0, rows: [], more: false } },
+    allTime: { total: 16, rows, more: false },
+    channelWeek: { current: { bounds: currentWeekBounds('UTC'), total: 16, rows: [{ channelId: 'c1', count: 5 }], more: false }, last: { bounds: lastWeekBounds('UTC'), total: 0, rows: [], more: false } },
+    channelAllTime: { total: 16, rows: [{ channelId: 'c1', count: 5 }], more: false },
     reactions: { total: 0, top: [] },
+    emojis: { count: 0, rows: [], all: false, selected: null, users: [], userCount: 0, members: mem, expanded: false, more: false, link: { week: 'current', expand: [], emoji: null, emojiAll: false } },
     recentEmbeds: [{ id: 1, guildId: G, channelId: 'c1', messageId: 'm', url: 'https://x.test/a?b="c"', provider: 'twitter', ts: T }],
     embedPage: { page: 2, pages: 3, total: 21, pageSize: 10 },
     members: mem,
@@ -1138,6 +1218,36 @@ rmSync(dir, { recursive: true, force: true });
     user: { id: 'u2', username: 'Two', avatar: null },
     you: emptyYouData,
   };
+  check('parseExpand: known tokens only, canonical order, deduped', parseExpand('all,junk,week,all').join() === 'week,all' && parseExpand(undefined).length === 0 && parseExpand('').length === 0);
+  check('toggleExpand: adds in canonical order, removes the token', toggleExpand([], 'week').join() === 'week' && toggleExpand(['emoji-users'], 'week').join() === 'week,emoji-users' && toggleExpand(['week', 'all'], 'week').join() === 'all');
+  check(
+    'overviewHref: week only when last, expand list, emoji, all flag and anchor',
+    overviewHref({ week: 'last', expand: ['week', 'emoji-users'], emoji: '🎯', emojiAll: true }, 'h-week') === '/dashboard?week=last&expand=week,emoji-users&emoji=%F0%9F%8E%AF&all=1#h-week' &&
+      overviewHref({ week: 'current', expand: [], emoji: null, emojiAll: false }, 'h-all') === '/dashboard#h-all',
+  );
+  const ovMore = overviewParts({ ...ovData, week: { ...ovData.week, current: { ...ovData.week.current, more: true } } }, T);
+  check(
+    'overviewParts: "Show full list" only on the card that has more rows',
+    (ovMore['live-week']!.match(/Show full list/g) ?? []).length === 1 &&
+      ovMore['live-week']!.includes('expand=week') &&
+      ovMore['live-week']!.includes('#h-week') &&
+      !ovMore['live-all']!.includes('Show full list') &&
+      !ovMore['live-chan-week']!.includes('Show full list'),
+  );
+  const manyRows = Array.from({ length: 12 }, (_, i) => ({ userId: `u${i}`, messages: 12 - i }));
+  const ovExpanded = overviewParts({ ...ovData, expand: ['week'], week: { ...ovData.week, current: { ...ovData.week.current, rows: manyRows, more: false } } }, T);
+  check(
+    'overviewParts: expanded week renders every row and collapses to top 10',
+    (ovExpanded['live-week']!.match(/<li/g) ?? []).length > 10 &&
+      ovExpanded['live-week']!.includes('href="/dashboard#h-week">Show top 10') &&
+      !ovExpanded['live-week']!.includes('Show full list'),
+  );
+  const ovTabs = overviewParts({ ...ovData, expand: ['week', 'all'] }, T);
+  check(
+    'overviewParts: week tabs keep the week and expanded cards',
+    ovTabs['live-week']!.includes('href="/dashboard?week=last&amp;expand=week,all#h-week"') && ovTabs['live-chan-week']!.includes('href="/dashboard?week=last&amp;expand=week,all#h-chan-week"'),
+  );
+  check('overviewParts: no toggle when nothing is expanded or hidden', !Object.values(overviewParts(ovData, T)).some((html) => html.includes('lbtoggle')));
   const ovHtml = dashboardPage(ovData, T);
   const ovParts = overviewParts(ovData, T);
   check(
@@ -1161,7 +1271,7 @@ rmSync(dir, { recursive: true, force: true });
   );
   check(
     'dashboardPage: every live region holds exactly what overviewParts renders',
-    Object.keys(ovParts).sort().join() === 'live-all,live-chan-all,live-chan-week,live-deploy,live-health,live-kpis,live-react,live-week,live-you' && Object.entries(ovParts).every(([id, html]) => new RegExp(`id="${id}"[^>]*>`).test(ovHtml) && ovHtml.includes(`>${html}</div>`)),
+    Object.keys(ovParts).sort().join() === 'live-all,live-chan-all,live-chan-week,live-deploy,live-emojis,live-health,live-kpis,live-react,live-week,live-you' && Object.entries(ovParts).every(([id, html]) => new RegExp(`id="${id}"[^>]*>`).test(ovHtml) && ovHtml.includes(`>${html}</div>`)),
   );
   check(
     'dashboardPage: no settings forms; embed table with data-labels, escaped url and pager links',
@@ -1282,7 +1392,7 @@ rmSync(dir, { recursive: true, force: true });
   check('builderSection: standalone card with its own form; no meters without limits', bsec.startsWith('<section class="card" id="builder"') && bsec.includes('action="/builder-settings"') && bsec.includes('OPENCODE_PASSWORD not set') && bsec.includes('Agent server not checked') && !bsec.includes('class="meter"'));
 
   const chData: ChallengesPageData = {
-    wizard: { step: 1, draft: { name: 'Skelce <x>', description: 'Do konca leta.', metric: 'messages', activityName: '', label: '', target: 500, startDate: '', endDate: '2026-12-31', rewardRoleId: 'r1' }, errors: [] },
+    wizard: { step: 1, draft: { name: 'Skelce <x>', description: 'Do konca leta.', metric: 'messages', activityName: '', label: '', target: 500, aggregation: 'sum', startDate: '', endDate: '2026-12-31', rewardRoleId: 'r1' }, errors: [] },
     list: [
       { challenge: { id: 7, guildId: G, name: 'Skelce <x>', description: 'Do konca leta.', metric: 'messages', activityName: null, label: null, target: 500, startsAt: T - 1000, endsAt: T + 86_400_000, channelId: 'c1', messageId: 'm', threadId: null, rewardRoleId: null, status: 'active', createdBy: 'a', createdAt: T, endedAt: null }, status: 'active', joined: 2 },
       { challenge: { id: 8, guildId: G, name: 'Future', description: '', metric: 'voice', activityName: null, label: null, target: 60, startsAt: T + 86_400_000, endsAt: T + 2 * 86_400_000, channelId: 'c1', messageId: 'm2', threadId: null, rewardRoleId: null, status: 'upcoming', createdBy: 'a', createdAt: T, endedAt: null }, status: 'upcoming', joined: 0 },
@@ -1326,6 +1436,12 @@ rmSync(dir, { recursive: true, force: true });
       chStep2.includes('id="challengeTarget"') && chStep2.includes('id="challengeStart"') && chStep2.includes('id="challengeEnd"') && !chStep2.includes('name="challengeChannel"') && !chStep2.includes('name="channelId"') && chStep2.includes('Posted in the challenge channel from Settings.') && chStep2.includes('Step 2 of 3') &&
       chStep2.includes('Target (optional)') && chStep2.includes('name="nav" value="back"') && chStep2.includes('formnovalidate'),
   );
+  check(
+    'challengesPage: wizard scoring select, hidden field and step 3 marker',
+    chPage.includes('id="challengeAggregation"') && chPage.includes('<option value="sum" selected>Total</option>') && chPage.includes('<option value="max">Personal best</option>') &&
+      chStep2.includes('<input type="hidden" name="aggregation" value="sum">') &&
+      challengesPage({ ...chData, wizard: { step: 3, draft: { ...chData.wizard.draft, aggregation: 'max' }, errors: [] } }, T).includes('· <b>personal best</b>'),
+  );
   const chStep3 = challengesPage({ ...chData, wizard: { step: 3, draft: chData.wizard.draft, errors: ['Bad <thing>'] } }, T);
   check(
     'challengesPage: step 3 summary, escaped errors, Create submit',
@@ -1346,22 +1462,22 @@ rmSync(dir, { recursive: true, force: true });
     joined: 2,
     goals: [
       {
-        goal: { id: 11, challengeId: 7, metric: 'messages', activityName: null, label: null, target: 500, position: 0, createdAt: T },
+        goal: { id: 11, challengeId: 7, metric: 'messages', activityName: null, label: null, target: 500, aggregation: 'sum', position: 0, createdAt: T },
         rows: [{ userId: 'u1', name: 'Ana <x>', value: 120, rank: 1 }, { userId: 'u2', name: 'Bojan', value: 0, rank: 2 }],
       },
       {
-        goal: { id: 12, challengeId: 7, metric: 'pushups', activityName: null, label: null, target: 100, position: 1, createdAt: T },
+        goal: { id: 12, challengeId: 7, metric: 'pushups', activityName: null, label: null, target: 100, aggregation: 'max', position: 1, createdAt: T },
         rows: [{ userId: 'u1', name: 'Ana <x>', value: 120, rank: 1 }],
       },
       {
-        goal: { id: 13, challengeId: 7, metric: 'custom', activityName: null, label: 'Squats', target: 0, position: 2, createdAt: T },
+        goal: { id: 13, challengeId: 7, metric: 'custom', activityName: null, label: 'Squats', target: 0, aggregation: 'sum', position: 2, createdAt: T },
         rows: [{ userId: 'u1', name: 'Ana <x>', value: 40, rank: 1 }],
       },
     ],
     progress: { page: 1, pages: 2, pageSize: 10, total: 12 },
     entries: {
       rows: [
-        { entry: { id: 9, challengeId: 7, goalId: 12, userId: 'u1', displayName: 'Ana <x>', value: 120, flagged: true, createdAt: T }, goal: { id: 12, challengeId: 7, metric: 'pushups', activityName: null, label: null, target: 100, position: 1, createdAt: T } },
+        { entry: { id: 9, challengeId: 7, goalId: 12, userId: 'u1', displayName: 'Ana <x>', value: 120, flagged: true, createdAt: T }, goal: { id: 12, challengeId: 7, metric: 'pushups', activityName: null, label: null, target: 100, aggregation: 'max', position: 1, createdAt: T } },
       ],
       page: 1,
       pages: 1,
@@ -1380,6 +1496,7 @@ rmSync(dir, { recursive: true, force: true });
       total: 12,
     },
     timezone: 'UTC',
+    roles: [{ id: 'r1', name: 'Champ' }],
     channelName: 'general',
     canManageRoles: true,
     flash: { kind: 'saved', message: 'Challenge #7 ended.' },
@@ -1393,10 +1510,21 @@ rmSync(dir, { recursive: true, force: true });
       chDet.includes('href="/dashboard/challenges/7?tab=progress"') && chDet.includes('href="/dashboard/challenges/7?tab=entries"') && chDet.includes('href="/dashboard/challenges/7?tab=activity"') &&
       chDet.includes('Goal standings') && chDet.includes('Messages') && chDet.includes('Push-ups') && chDet.includes('Ana &lt;x&gt;') && chDet.includes('120 / 500') && chDet.includes('120 / 100') &&
       chDet.includes('class="ch-meta"') && (chDet.match(/<dt>/g) ?? []).length === 8 &&
+      chDet.includes('@Champ') && chDet.includes('action="/challenge-reward"') && chDet.includes('id="challengeRewardRole"') &&
       chDet.includes('action="/challenge-goal-add"') && chDet.includes('id="challengeGoalMetric"') && chDet.includes('id="challengeGoalLabel"') && chDet.includes('admin &lt;a&gt;') && chDet.includes('#general') &&
       chDet.includes('Squats · no target') &&
       chDet.includes('action="/challenge-end"') && chDet.includes('action="/challenge-delete"') && chDet.includes('Challenge #7 ended.') &&
       chDet.includes("searchParams.delete('challengeUpdated')") && !chDet.includes('Ana <x>'),
+  );
+  const chDetEnded = challengeDetailPage({ ...chDetail, status: 'ended', challenge: { ...chDetail.challenge, status: 'ended', endedAt: T } }, T);
+  check(
+    'challengeDetailPage: personal-best marker and scoring form, hidden once ended',
+    chDet.includes('Push-ups · target 100 · personal best') && chDet.includes('action="/challenge-goal-update"') &&
+      chDet.includes('name="goalId" value="12"') && chDet.includes('id="challengeGoalScoring-12"') && chDet.includes('<option value="max" selected>Personal best</option>') &&
+      chDet.includes('id="challengeGoalAggregation"') && chDet.includes('<option value="sum">Total</option>') &&
+      !chDetEnded.includes('/challenge-goal-update') && !chDetEnded.includes('/challenge-goal-add') &&
+      !chDetEnded.includes('/challenge-reward') &&
+      challengeDetailPage({ ...chDetail, challenge: { ...chDetail.challenge, rewardRoleId: 'gone' } }, T).includes('Deleted role'),
   );
   const chMeta = challengeMetaGrid([
     ['Reward <role>', '<none>'],
@@ -2099,7 +2227,16 @@ rmSync(dir, { recursive: true, force: true });
       challengeEventText('entry_edited', 'Admin', 'Ana: 120 → 100') === 'Entry edited by Admin · Ana: 120 → 100' &&
       challengeEventText('entry_deleted', 'Admin', 'Ana: 100') === 'Entry deleted by Admin · Ana: 100' &&
       challengeEventText('goal_added', 'Admin', 'Push-ups · target 100') === 'Goal added by Admin · Push-ups · target 100' &&
+      challengeEventText('challenge_updated', 'Ana', 'reward role: no reward -> @Champ') === 'Challenge updated by Ana · reward role: no reward -> @Champ' &&
+      CHALLENGE_EVENT_LABELS.challenge_updated === 'Challenge updated' &&
       CHALLENGE_EVENT_LABELS.joined === 'Joined' && CHALLENGE_EVENT_LABELS.entry_flagged === 'Flagged' && CHALLENGE_EVENT_LABELS.entry_edited === 'Entry edited',
+  );
+  check(
+    'challenge aggregation: labels, whitelist and goal_updated event',
+    aggregationLabel('sum') === 'Total' && aggregationLabel('max') === 'Personal best' && isChallengeAggregation('max') && !isChallengeAggregation('best') &&
+      CHALLENGE_AGGREGATIONS.join() === 'sum,max' &&
+      challengeEventText('goal_updated', 'Admin', 'Push-ups · Personal best') === 'Goal updated by Admin · Push-ups · Personal best' &&
+      CHALLENGE_EVENT_LABELS.goal_updated === 'Goal updated',
   );
   const step1 = parseWizardStep({ step: '1', name: 'Skelce', description: 'Do konca leta.', metric: 'messages', activityName: '', target: '', startDate: '', endDate: '2026-12-31', channelId: '', rewardRoleId: '' }, 1, wctx);
   check('parseWizardStep: step 1 accepts details without the schedule', step1.errors.length === 0 && step1.draft.name === 'Skelce' && step1.draft.metric === 'messages');
@@ -2215,6 +2352,23 @@ rmSync(dir, { recursive: true, force: true });
       !parseGoal({ metric: 'nope', target: '10' }).ok && !parseGoal({ metric: 'activity', activityName: '', target: '10' }).ok &&
       !parseGoal({ metric: 'custom', label: '', target: '10' }).ok && !parseGoal({ metric: 'custom', label: 'x'.repeat(51) }).ok && !parseGoal({ metric: 'pushups', target: '1.5' }).ok,
   );
+  const maxGoal = parseGoal({ metric: 'pushups', target: '100', aggregation: 'max' });
+  const defaultGoal = parseGoal({ metric: 'custom', label: 'Squats' });
+  const autoMaxGoal = parseGoal({ metric: 'messages', target: '10', aggregation: 'max' });
+  check(
+    'parseGoal: aggregation defaults to sum, accepts max for manual goals, rejects garbage, forces sum for auto',
+    maxGoal.ok && maxGoal.goal.aggregation === 'max' && defaultGoal.ok && defaultGoal.goal.aggregation === 'sum' &&
+      !parseGoal({ metric: 'pushups', aggregation: 'best' }).ok && autoMaxGoal.ok && autoMaxGoal.goal.aggregation === 'sum',
+  );
+  const maxStep = parseWizardStep({ name: 'S', metric: 'pushups', aggregation: 'max', endDate: '2026-06-30' }, 1, wctx);
+  const badAggStep = parseWizardStep({ name: 'S', metric: 'pushups', aggregation: 'nope', endDate: '2026-06-30' }, 1, wctx);
+  const autoMaxStep = parseWizardStep({ name: 'S', metric: 'messages', aggregation: 'max', endDate: '2026-06-30' }, 1, wctx);
+  const defaultAggStep = parseWizardStep({ name: 'S', metric: 'pushups', endDate: '2026-06-30' }, 1, wctx);
+  check(
+    'parseWizardStep: aggregation defaults to sum, accepts max, rejects garbage, forces sum for auto',
+    maxStep.errors.length === 0 && maxStep.draft.aggregation === 'max' && badAggStep.draft.aggregation === 'sum' &&
+      badAggStep.errors.some((e) => e.includes('scoring')) && autoMaxStep.draft.aggregation === 'sum' && defaultAggStep.draft.aggregation === 'sum',
+  );
 
   const chDb = new BotDatabase(join(mkdtempSync(join(tmpdir(), 'bojan-challenges-')), 'challenges.db'));
   const CHG = 'chg-guild';
@@ -2289,8 +2443,36 @@ rmSync(dir, { recursive: true, force: true });
     })(),
   );
   check(
+    'challenges DB: personal-best goals keep the biggest set, totals still sum, switching keeps entries',
+    (() => {
+      const pb = chDb.createChallenge(
+        { guildId: CHG, name: 'PB', description: '', metric: 'pushups', activityName: null, target: 0, aggregation: 'max', startsAt: chNow - 1000, endsAt: chNow + 3 * 86_400_000, channelId: 'c1', rewardRoleId: null, createdBy: 'admin' },
+        chNow,
+      );
+      const goal = chDb.challengeGoals(pb.id)[0]!;
+      [100, 120, 50].forEach((value, i) => chDb.addChallengeEntry({ challengeId: pb.id, goalId: goal.id, userId: 'u1', displayName: 'Ana', value, createdAt: chNow + i }));
+      const max = chDb.challengeEntryTotals(goal.id, 0, chNow + 10, 'max');
+      const sum = chDb.challengeEntryTotals(goal.id, 0, chNow + 10);
+      const switched = chDb.setChallengeGoalAggregation(goal.id, 'sum');
+      return (
+        goal.aggregation === 'max' && max.u1 === 120 && sum.u1 === 270 && switched && chDb.getChallengeGoal(goal.id)?.aggregation === 'sum' &&
+        chDb.setChallengeGoalAggregation(goal.id, 'max') && chDb.getChallengeGoal(goal.id)?.aggregation === 'max' &&
+        chDb.challengeEntryTotals(goal.id, 0, chNow + 10, 'max').u1 === 120 && chDb.challengeEntryTotals(goal.id, 0, chNow + 10).u1 === 270 &&
+        !chDb.setChallengeGoalAggregation(999_999, 'max')
+      );
+    })(),
+  );
+  check(
+    'challenges DB: reward role can be set and cleared',
+    chDb.setChallengeRewardRole(chChallenge.id, 'r2') &&
+      chDb.getChallenge(chChallenge.id)?.rewardRoleId === 'r2' &&
+      chDb.setChallengeRewardRole(chChallenge.id, null) &&
+      chDb.getChallenge(chChallenge.id)?.rewardRoleId === null &&
+      !chDb.setChallengeRewardRole(999_999, 'r2'),
+  );
+  check(
     'challenges DB: sort by ending and name is whitelisted',
-    chDb.listChallenges(CHG, { sort: 'name', now: chNow }).map((c) => c.name).join() === 'Cancelled,Future,Skelce' &&
+    chDb.listChallenges(CHG, { sort: 'name', now: chNow }).map((c) => c.name).join() === 'Cancelled,Future,PB,Skelce' &&
       chDb.listChallenges(CHG, { sort: 'ending', now: chNow }).map((c) => c.id)[0] === chChallenge.id,
   );
   chDb.setChallengeMessage(chChallenge.id, 'm1', 't1');
@@ -2395,9 +2577,9 @@ rmSync(dir, { recursive: true, force: true });
     { challengeId: 7, userId: 'u3', displayName: 'Cene', joinedAt: chNow - 300 },
   ];
   const cardGoals = [
-    { id: 11, challengeId: 7, metric: 'messages' as const, activityName: null, label: null, target: 500, position: 0, createdAt: chNow },
-    { id: 12, challengeId: 7, metric: 'pushups' as const, activityName: null, label: null, target: 100, position: 1, createdAt: chNow },
-    { id: 13, challengeId: 7, metric: 'custom' as const, activityName: null, label: 'Squats', target: 0, position: 2, createdAt: chNow },
+    { id: 11, challengeId: 7, metric: 'messages' as const, activityName: null, label: null, target: 500, aggregation: 'sum' as const, position: 0, createdAt: chNow },
+    { id: 12, challengeId: 7, metric: 'pushups' as const, activityName: null, label: null, target: 100, aggregation: 'max' as const, position: 1, createdAt: chNow },
+    { id: 13, challengeId: 7, metric: 'custom' as const, activityName: null, label: 'Squats', target: 0, aggregation: 'sum' as const, position: 2, createdAt: chNow },
   ];
   const cardTotals = { 11: { u1: 120, u2: 520, u3: 0 }, 12: { u1: 80 }, 13: { u1: 40, u2: 10 } };
   const chCard = buildChallengeCard({ challenge: cardChallenge, participants: cardParticipants, goals: cardGoals, totalsByGoal: cardTotals, timeZone: 'UTC', now: chNow });
@@ -2408,6 +2590,7 @@ rmSync(dir, { recursive: true, force: true });
       chCardJson.includes('Push-ups') && chCardJson.includes('**80**') && chCardJson.includes('Squats') && chCardJson.includes('no target') &&
       chCardJson.includes('**40**') && !chCardJson.includes('120 / 500') && chCardJson.includes('3 joined') && !('embeds' in chCard),
   );
+  check('challenge card: personal-best goal heading marker', chCardJson.includes('· personal best') && !chCardJson.includes('Messages · **no target** · personal best'));
   check(
     'challenge card: Join / Leave / My progress plus one Log <goal> per manual goal, never pings anyone',
     chCardJson.includes('challenge:join:7') && chCardJson.includes('challenge:leave:7') && chCardJson.includes('challenge:my:7') &&
@@ -2417,6 +2600,45 @@ rmSync(dir, { recursive: true, force: true });
   check('challenge card: ended shows Ended and hides the buttons', chEndedJson.includes('Ended') && !chEndedJson.includes('challenge:join') && !chEndedJson.includes('challenge:log'));
   const chEmptyJson = JSON.stringify(buildChallengeCard({ challenge: cardChallenge, participants: [], goals: cardGoals, totalsByGoal: {}, timeZone: 'UTC', now: chNow }).components.map((c) => c.toJSON()));
   check('challenge card: empty leaderboard hint, budget respected', chEmptyJson.includes('No one has joined yet') && chEmptyJson.length < 4000);
+
+  const cardText = (card: ReturnType<typeof buildChallengeCard>): string => {
+    const out: string[] = [];
+    const walk = (x: unknown): void => {
+      if (Array.isArray(x)) x.forEach(walk);
+      else if (x && typeof x === 'object') {
+        const o = x as Record<string, unknown>;
+        if (o.type === 10 && typeof o.content === 'string') out.push(o.content);
+        Object.values(o).forEach(walk);
+      }
+    };
+    walk(card.components.map((c) => c.toJSON()));
+    return out.join('\n');
+  };
+  const eightParticipants = Array.from({ length: 8 }, (_, i) => ({ challengeId: 7, userId: `u${i + 1}`, displayName: `U${i + 1}`, joinedAt: chNow - 800 + i * 10 }));
+  const eightGoal = [{ id: 21, challengeId: 7, metric: 'messages' as const, activityName: null, label: null, target: 500, aggregation: 'sum' as const, position: 0, createdAt: chNow }];
+  const eightTotals = { 21: Object.fromEntries(eightParticipants.map((p, i) => [p.userId, 1000 - i * 10])) };
+  const eightCard = buildChallengeCard({ challenge: cardChallenge, participants: eightParticipants, goals: eightGoal, totalsByGoal: eightTotals, timeZone: 'UTC', now: chNow });
+  const eightText = cardText(eightCard);
+  check(
+    'challenge card: lists every participant when the roster fits, no truncation marker',
+    eightCard.components.length === 1 && eightParticipants.every((p) => eightText.includes(`<@${p.userId}>`)) &&
+      eightText.includes('6. <@u6>') && eightText.includes('7. <@u7>') && !eightText.includes(' more'),
+    eightText,
+  );
+  const crowdParticipants = Array.from({ length: 150 }, (_, i) => ({ challengeId: 7, userId: `p${i + 1}`, displayName: `P${i + 1}`, joinedAt: chNow - 2000 + i }));
+  const crowdGoals = [
+    { id: 31, challengeId: 7, metric: 'messages' as const, activityName: null, label: null, target: 500, aggregation: 'sum' as const, position: 0, createdAt: chNow },
+    { id: 32, challengeId: 7, metric: 'pushups' as const, activityName: null, label: null, target: 100, aggregation: 'sum' as const, position: 1, createdAt: chNow },
+  ];
+  const crowdValues = Object.fromEntries(crowdParticipants.map((p, i) => [p.userId, 1000 - i]));
+  const crowdCard = buildChallengeCard({ challenge: cardChallenge, participants: crowdParticipants, goals: crowdGoals, totalsByGoal: { 31: crowdValues, 32: crowdValues }, timeZone: 'UTC', now: chNow });
+  const crowdText = cardText(crowdCard);
+  check(
+    'challenge card: large roster is trimmed to the text budget with a +N more marker, top rank kept',
+    crowdCard.components.length === 1 && crowdText.length < 4000 && crowdText.includes('-# +') && crowdText.includes('🥇 <@p1>') &&
+      crowdText.includes('### Messages') && crowdText.includes('### Push-ups'),
+    `${crowdText.length} chars`,
+  );
 }
 
 // ---- monthly recap data layer ---------------------------------------------

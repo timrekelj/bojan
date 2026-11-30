@@ -177,6 +177,13 @@ export function awardReactionXp(db: BotDatabase, guildId: string, userId: string
 export const VOICE_XP_BLOCK_MS = 600_000;
 /** XP granted per completed voice block. */
 export const VOICE_XP_PER_BLOCK = 10;
+/** A channel needs at least this many non-bot members for voice XP to accrue. */
+export const VOICE_XP_MIN_MEMBERS = 2;
+
+/** Whether a voice channel with `memberCount` non-bot members earns voice XP. */
+export function voiceXpEligible(memberCount: number): boolean {
+  return memberCount >= VOICE_XP_MIN_MEMBERS;
+}
 
 /** Whole voice blocks in an elapsed time; partial blocks are dropped. */
 export function voiceXpBlocks(elapsedMs: number): number {
@@ -187,6 +194,8 @@ export function voiceXpBlocks(elapsedMs: number): number {
  * Award 10 XP for every newly completed voice block of one open session.
  * Returns null when no block has completed since the last award, so the
  * ticker can call it freely; XP is stored permanently in `user_xp`.
+ * When `eligible` is false (too few non-bot members in the channel), completed
+ * blocks are skipped without XP, so solo time is never banked.
  */
 export function awardVoiceXp(
   db: BotDatabase,
@@ -194,10 +203,15 @@ export function awardVoiceXp(
   userId: string,
   row: VoiceXpRow,
   now: number,
+  eligible = true,
 ): XpAwardResult | null {
   const blocks = voiceXpBlocks(now - row.startedAt);
   const delta = blocks - row.awardedBlocks;
   if (delta <= 0) return null;
+  if (!eligible) {
+    db.skipVoiceXpBlocks(row.id, blocks);
+    return null;
+  }
   const xpGained = delta * VOICE_XP_PER_BLOCK;
   const xp = db.awardVoiceXp(guildId, userId, row.id, blocks, xpGained, now);
   const newLevel = levelFromXp(xp);
