@@ -25,14 +25,29 @@ export function parseChatReply(text: string): ChatReply {
 export const FEATURE_REQUEST_QUESTION = {
   name: 'feature_request',
   instructions:
-    'You get recent thread messages (context) and a "Latest message" to classify. Does the latest message ask for a new feature, a change or a bug fix in this Discord bot itself? ' +
-    'A short instruction such as "ship this", "build it" or "do it" counts when the thread discussed a change to the bot and the latest message tells the bot to go ahead. ' +
-    'Not a general question, not just discussing an idea without asking for it to be built, not about other software.',
+    'You get recent thread messages (context) and a "Latest message" to classify. Does the latest message want a change to this Discord bot itself: a new feature, a behavior change or a bug fix? ' +
+    'The thread history supplies the target, so a stated want counts even without an imperative: "the typo-king stat should be based on messages sent", "I want a daily recap", "I don\'t like how X works", "can we make X", "X is unfair/broken". ' +
+    'No "build it" or "ship this" is needed: an explicit ask is not required. ' +
+    'Not a question about how the bot works, not just musing about an idea with no wanted change, not about other software or non-bot topics.',
   criteria: {
-    true: 'The latest message clearly asks for the Discord bot to gain a feature, change its behavior or get a bug fixed, or tells the bot to build/ship a bot change discussed earlier in the thread.',
-    false: 'A general question, small talk, only discussing an idea (no ask to build it), or about anything other than this bot.',
+    true: 'The latest message states a wanted change to this bot (feature, behavior change, bug fix) or tells the bot to build a bot change discussed earlier in the thread.',
+    false: 'A question about how the bot works, small talk, an idea nobody wants implemented, or anything other than this bot.',
   },
 };
+
+/**
+ * Standing rule for the chat assistant: a build starts from the plan card's button, so it must never
+ * ask a member to spell out a request or to say "build it"/"ship this".
+ */
+export const BUILD_BUTTON_RULE =
+  '[build UI rule] A build starts when someone presses the "Approve & build" button on the plan card; nobody has to say "build it" or "ship this". ' +
+  'Never ask a member to spell out, rephrase or restate a change request for the bot: the thread history already supplies what they want. ' +
+  'If they want something about the bot changed, just say you\'ll make a plan for it.';
+
+/** Prepend the build UI rule to a chat prompt. */
+export function withBuildUiRule(prompt: string): string {
+  return `${BUILD_BUTTON_RULE}\n\n${prompt}`;
+}
 
 /** Probability from the decision model -> yes/no (null = no decision = no). */
 export function isFeatureRequest(probability: number | null, threshold = 0.5): boolean {

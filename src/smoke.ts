@@ -37,12 +37,13 @@ import {
   buildBuildingCard, buildCancelledCard, buildClosedCard, buildConflictFixCard, buildConflictFixedCard, buildConflictManualCard, buildQueuedCard, buildResumingCard, buildFailedCard, buildMergedCard, buildNoteCard, buildPlanCard, buildPrOpenedCard,
   type BuilderMessage,
 } from './builder/cards.js';
+import { builderBuildButtonId, canUseBuilderButton, parseBuilderButtonId } from './builder/buttons.js';
 import { extractReply, isAuthError, lastConversationIsAssistant } from './builder/opencode.js';
 import { addUsage, estimateCostUsd, goPriceFor, parseGoPrices } from './builder/pricing.js';
 import { parseBuilderForm, parseChatLanguages, parseLimitThreshold } from './builder/form.js';
 import { blockingLimit, formatLimitDenial, LimitGate } from './builder/limits.js';
 import { BUILD_RESUME_PROMPT, canCancel, retryAction, isTransientAgentError, buildPrompt, CONFLICT_SETTLE_MS, FOLLOW_UP_HEADER, followUpPrompt, formatPlannerMessage, shouldHoldPlanReply, buildingActivity, reactionChannelFor, conflictAction, conflictFixPrompt, decideRecovery, freeSlots, guardPlanStatus, pickJobsToStart, planChanged, queuePosition, sortQueue } from './builder/queue.js';
-import { chatThreadNameFor, chunkMessage, FEATURE_REQUEST_QUESTION, formatChatMessage, featureRequestText, formatDecisionInput, formatInitialPrompt, formatJobStatus, formatThreadContext, sinceLastBotMessage, formatTranscript, isFeatureRequest, languageDirective, parseChatReply, pickReplyTarget, replaceBotMention, shouldRunDecision, formatBuildNote, withLanguageRule, withNotes, selectImages } from './builder/chat-parse.js';
+import { chatThreadNameFor, chunkMessage, FEATURE_REQUEST_QUESTION, BUILD_BUTTON_RULE, formatChatMessage, featureRequestText, formatDecisionInput, formatInitialPrompt, formatJobStatus, formatThreadContext, sinceLastBotMessage, formatTranscript, isFeatureRequest, languageDirective, parseChatReply, pickReplyTarget, replaceBotMention, shouldRunDecision, formatBuildNote, withLanguageRule, withBuildUiRule, withNotes, selectImages } from './builder/chat-parse.js';
 import { requestsPage } from './web/views.js';
 import { logsHref, pagerHtml, parsePageSize, rangeSummary } from './web/views.js';
 import { cachePercent, fmtMs, sessionParts, tokensCell, type SessionPageData } from './web/views.js';
@@ -1690,7 +1691,7 @@ rmSync(dir, { recursive: true, force: true });
   const huge = 'word '.repeat(3000);
   const usage = { input: 1, output: 2, reasoning: 0, cacheRead: 0, cacheWrite: 0, costUsd: 0.01 };
   const cards: [string, BuilderMessage][] = [
-    ['plan', buildPlanCard({ title: 'T'.repeat(150), plan: huge, questions: Array.from({ length: 20 }, () => 'q'.repeat(300)) })],
+    ['plan', buildPlanCard({ jobId: 1, title: 'T'.repeat(150), plan: huge, questions: Array.from({ length: 20 }, () => 'q'.repeat(300)) })],
     ['note', buildNoteCard(huge)],
     ['building', buildBuildingCard('Title')],
     ['pr', buildPrOpenedCard({ title: 'T', prUrl: 'https://github.com/a/b/pull/1', summary: huge, usage })],
@@ -1707,9 +1708,22 @@ rmSync(dir, { recursive: true, force: true });
   for (const [name, card] of cards) {
     check(`builder card "${name}" stays under 4000 chars, no mentions, V2`, textLen(card) > 0 && textLen(card) < 4000 && (card.allowedMentions.parse as string[]).length === 0 && card.flags === MessageFlags.IsComponentsV2, String(textLen(card)));
   }
-  const planCard = buildPlanCard({ title: 'My title', plan: huge, questions: ['first?', 'second?'] });
+  const planCard = buildPlanCard({ jobId: 42, title: 'My title', plan: huge, questions: ['first?', 'second?'] });
   const planJson = JSON.stringify(planCard.components[0]!.toJSON());
-  check('plan card keeps heading, numbered questions and footer when trimming', planJson.includes('### My title') && planJson.includes('1. first?') && planJson.includes('2. second?') && planJson.includes('Reply in this thread'));
+  check(
+    'plan card keeps heading, numbered questions and footer when trimming',
+    planJson.includes('### My title') && planJson.includes('1. first?') && planJson.includes('2. second?') &&
+      planJson.includes('Reply with feedback to revise the plan, or press the button to start building.'),
+  );
+  check(
+    'plan card carries the Approve & build button for its job',
+    planJson.includes('builder:build:42') && planJson.includes('Approve & build') && planJson.includes('"style":3'),
+  );
+  const noQuestionPlan = JSON.stringify(buildPlanCard({ jobId: 7, title: '', plan: 'p', questions: [] }).components[0]!.toJSON());
+  check('plan card without questions still has the footer and button', noQuestionPlan.includes('### Feature plan') && noQuestionPlan.includes('Reply with feedback') && noQuestionPlan.includes('builder:build:7'));
+  check('builder button id round-trip', builderBuildButtonId(42) === 'builder:build:42' && JSON.stringify(parseBuilderButtonId('builder:build:42')) === JSON.stringify({ action: 'build', jobId: 42 }));
+  check('builder button id: invalid custom ids are ignored', ['builder:build:', 'builder:build:0', 'builder:build:-1', 'builder:build:1x', 'builder:build:1.5', 'builder:other:1', 'challenge:join:1', ''].every((id) => parseBuilderButtonId(id) === null) && parseBuilderButtonId(`builder:build:${Number.MAX_SAFE_INTEGER}`)?.jobId === Number.MAX_SAFE_INTEGER);
+  check('canUseBuilderButton: requester or admin only', canUseBuilderButton({ userId: 'u1', requesterId: 'u1', admin: false }) && canUseBuilderButton({ userId: 'u2', requesterId: 'u1', admin: true }) && !canUseBuilderButton({ userId: 'u2', requesterId: 'u1', admin: false }));
   const prJson = JSON.stringify(cards[3]![1].components[0]!.toJSON());
   check('PR card has link and usage line', prJson.includes('pull/1') && prJson.includes('$0.0100'));
 
@@ -1856,7 +1870,8 @@ rmSync(dir, { recursive: true, force: true });
   check('parseChatReply: invalid json -> never posted, flagged', !cr5.reply && cr5.visible === '' && cr5.missingBlock);
   check('parseChatReply: empty -> flagged; block with no text -> no reply', !parseChatReply('').reply && parseChatReply('').missingBlock && !parseChatReply('```json\n{"reply": true}\n```').reply);
   check('isFeatureRequest: threshold 0.5, null = no', isFeatureRequest(0.96) && isFeatureRequest(0.5) && !isFeatureRequest(0.49) && !isFeatureRequest(null) && !isFeatureRequest(NaN) && isFeatureRequest(0.7, 0.7));
-  check('FEATURE_REQUEST_QUESTION: shape, covers "ship this"', FEATURE_REQUEST_QUESTION.name === 'feature_request' && FEATURE_REQUEST_QUESTION.instructions.includes('ship this') && FEATURE_REQUEST_QUESTION.criteria.false.includes('discussing'));
+  check('FEATURE_REQUEST_QUESTION: shape, stated wants count, no "ship this" needed', FEATURE_REQUEST_QUESTION.name === 'feature_request' && FEATURE_REQUEST_QUESTION.instructions.includes('stated want') && FEATURE_REQUEST_QUESTION.instructions.includes('No "build it" or "ship this" is needed') && FEATURE_REQUEST_QUESTION.instructions.includes('should be based on messages sent') && FEATURE_REQUEST_QUESTION.criteria.false.includes('question about how the bot works') && !FEATURE_REQUEST_QUESTION.criteria.false.includes('discussing'));
+  check('BUILD_BUTTON_RULE: prepended and forbids asking to spell it out', withBuildUiRule('body').startsWith(BUILD_BUTTON_RULE) && withBuildUiRule('body').endsWith('body') && BUILD_BUTTON_RULE.includes('Approve & build') && BUILD_BUTTON_RULE.includes('Never ask a member to spell out') && BUILD_BUTTON_RULE.includes('"ship this"'));
   check('formatDecisionInput: plain message only', formatDecisionInput({ text: ' add a beer reaction ' }) === 'Latest message (the one to classify):\nadd a beer reaction');
   check('formatDecisionInput: with reply line', formatDecisionInput({ text: 'do this', replyTo: { name: 'Ana', text: 'we need dark mode' } }) === 'The latest message replies to Ana: we need dark mode\n\nLatest message (the one to classify):\ndo this' && formatDecisionInput({ text: 'x', replyTo: { name: 'Ana', text: '  ' } }) === 'Latest message (the one to classify):\nx');
   const di = formatDecisionInput({ text: 'ship this', history: [{ name: 'Ana', text: 'what about a /joke command?' }, { name: 'Bob', text: 'multi\nline   idea' }, { name: 'Cy', text: '  ' }] });
