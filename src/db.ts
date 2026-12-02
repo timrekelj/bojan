@@ -261,7 +261,7 @@ CREATE TABLE IF NOT EXISTS settings (
   leveling_enabled INTEGER NOT NULL DEFAULT 1,
   levelup_channel_id TEXT,
   monthly_enabled INTEGER NOT NULL DEFAULT 1,
-  challenge_channel_id TEXT DEFAULT '1575504788999639061'
+  challenge_channel_id TEXT
 );
 
 CREATE TABLE IF NOT EXISTS message_edits (
@@ -781,12 +781,17 @@ function challengeEntryFromRow(r: Record<string, unknown>): ChallengeEntry {
   };
 }
 
-function parseNotes(raw: string): string[] {  try {
+function parseStringArray(raw: string): string[] {
+  try {
     const v: unknown = JSON.parse(raw);
     return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
   } catch {
     return [];
   }
+}
+
+function parseNotes(raw: string): string[] {
+  return parseStringArray(raw);
 }
 
 /** Chat languages are stored as a JSON string array in bot_state; missing or invalid state = no constraint. */
@@ -834,7 +839,8 @@ function chatThreadFromRow(r: Record<string, unknown>): ChatThread {
   };
 }
 
-/** Statuses in which a job owns its thread (at most one such job per thread). */export const ACTIVE_BUILD_STATUSES: readonly BuildJobStatus[] = ['planning', 'awaiting_input', 'queued', 'building'];
+/** Statuses in which a job owns its thread (at most one such job per thread). */
+export const ACTIVE_BUILD_STATUSES: readonly BuildJobStatus[] = ['planning', 'awaiting_input', 'queued', 'building'];
 
 function buildJobFromRow(r: Record<string, unknown>): BuildJob {
   return {
@@ -895,7 +901,7 @@ const DEFAULT_SETTINGS: Omit<Settings, 'guildId'> = {
   levelingEnabled: true,
   levelupChannelId: null,
   monthlyEnabled: true,
-  challengeChannelId: '1575504788999639061',
+  challengeChannelId: null,
 };
 
 export class BotDatabase {
@@ -930,7 +936,7 @@ export class BotDatabase {
       this.db.exec('ALTER TABLE settings ADD COLUMN monthly_enabled INTEGER NOT NULL DEFAULT 1');
     }
     if (!settingsCols.some((c) => c.name === 'challenge_channel_id')) {
-      this.db.exec("ALTER TABLE settings ADD COLUMN challenge_channel_id TEXT DEFAULT '1575504788999639061'");
+      this.db.exec('ALTER TABLE settings ADD COLUMN challenge_channel_id TEXT');
     }
     // Migration for messages recorded before word counts existed (old rows stay NULL).
     const messageCols = this.db.prepare('PRAGMA table_info(messages)').all() as { name: string }[];
@@ -1734,7 +1740,7 @@ export class BotDatabase {
       weeklyDay: row.weekly_day,
       weeklyHour: row.weekly_hour,
       timezone: row.timezone,
-      embedChannels: JSON.parse(row.embed_channels) as string[],
+      embedChannels: parseStringArray(row.embed_channels),
       levelingEnabled: row.leveling_enabled === 1,
       levelupChannelId: row.levelup_channel_id,
       monthlyEnabled: row.monthly_enabled === 1,

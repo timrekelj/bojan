@@ -711,7 +711,6 @@ export interface OverviewData {
   user: { id: string; username: string; avatar: string | null };
   you: YouData;
 }
-export type DashboardData = OverviewData;
 
 export interface SettingsPageData {
   settings: Settings;

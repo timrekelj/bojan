@@ -122,7 +122,7 @@ export function buildMonthlyRecapMessage(data: MonthlyRecapData) {
   const text = (i: number): TextDisplayBuilder => new TextDisplayBuilder().setContent(texts[i]!);
 
   const counts = new Map(data.perDay.map((d) => [d.day, d.count]));
-  const chart = renderDailyChart(monthDaySeries(data.month, data.timeZone).map((d) => ({ label: d.label, count: counts.get(d.key) ?? 0 })));
+  const chart = renderDailyChart(monthDaySeries(data.month).map((d) => ({ label: d.label, count: counts.get(d.key) ?? 0 })));
   const heatmap = renderHeatmap(data.heatmap);
 
   const container = new ContainerBuilder().setAccentColor(BLURPLE);

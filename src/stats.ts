@@ -118,7 +118,7 @@ export function monthLabel(b: MonthBounds, timeZone: string): string {
 }
 
 /** Every local day of the month with a YYYY-MM-DD key (as `messageCountsPerDay`) and a day-number label. */
-export function monthDaySeries(b: MonthBounds, _timeZone: string): { key: string; label: string }[] {
+export function monthDaySeries(b: MonthBounds): { key: string; label: string }[] {
   const [y, mo] = b.key.split('-').map(Number) as [number, number];
   const days = new Date(Date.UTC(y, mo, 0)).getUTCDate();
   const out: { key: string; label: string }[] = [];

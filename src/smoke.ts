@@ -107,10 +107,14 @@ check(
 
 const s = db.getSettings(G);
 check('default settings', s.weeklyEnabled && s.weeklyDay === 1 && s.weeklyHour === 9 && s.timezone === 'UTC' && s.embedChannels.length === 0);
-check('default challenge channel', s.challengeChannelId === '1575504788999639061');
+check('default challenge channel', s.challengeChannelId === null);
 db.saveSettings({ ...s, statsChannelId: 'chan9', weeklyDay: 5, weeklyHour: 18, timezone: 'Europe/Ljubljana', embedChannels: ['c1', 'c2'], challengeChannelId: 'ch9' });
 const s2 = db.getSettings(G);
 check('settings roundtrip', s2.statsChannelId === 'chan9' && s2.weeklyDay === 5 && s2.weeklyHour === 18 && s2.timezone === 'Europe/Ljubljana' && s2.embedChannels.join() === 'c1,c2' && s2.challengeChannelId === 'ch9');
+const rawSettings = new DatabaseSync(join(dir, 'test.db'));
+rawSettings.prepare('UPDATE settings SET embed_channels = ? WHERE guild_id = ?').run('{not json', G);
+rawSettings.close();
+check('settings tolerate invalid embed_channels JSON', db.getSettings(G).embedChannels.length === 0);
 check('default leveling settings', s.levelingEnabled && s.levelupChannelId === null);
 
 // ---- leveling (MEE6-style XP) ------------------------------------------
@@ -2835,10 +2839,10 @@ rmSync(dir, { recursive: true, force: true });
   const lens = ['2026-02', '2028-02', '2026-04', '2026-01'].map((k) => {
     const [yy, mm] = k.split('-').map(Number) as [number, number];
     const b = currentMonthBounds(LJ, new Date(Date.UTC(yy, mm - 1, 15, 12)));
-    return monthDaySeries(b, LJ).length;
+    return monthDaySeries(b).length;
   });
   check('monthDaySeries lengths 28/29/30/31', lens.join() === '28,29,30,31', lens.join());
-  const series = monthDaySeries(currentMonthBounds(LJ, new Date('2026-11-15T12:00:00Z')), LJ);
+  const series = monthDaySeries(currentMonthBounds(LJ, new Date('2026-11-15T12:00:00Z')));
   check('monthDaySeries keys/labels', series[0]?.key === '2026-11-01' && series[0]?.label === '1' && series[29]?.key === '2026-11-30' && series[29]?.label === '30');
 
   // isMonthlyDue (Nov 1 2026 09:00 local = 08:00Z, UTC+1)
@@ -2997,7 +3001,7 @@ rmSync(dir, { recursive: true, force: true });
   // charts
   let seed = 7;
   const rnd = (): number => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
-  const monthDays = monthDaySeries(lastMonthBounds(LJ, new Date('2026-12-02T12:00:00Z')), LJ).map((d, i) => ({
+  const monthDays = monthDaySeries(lastMonthBounds(LJ, new Date('2026-12-02T12:00:00Z'))).map((d, i) => ({
     label: d.label,
     count: Math.round((i % 7 >= 5 ? 180 : 420) * (0.5 + rnd()) + (i === 11 ? 600 : 0)),
   }));
