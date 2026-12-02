@@ -21,6 +21,7 @@ import {
   pickReplyTarget,
   replaceBotMention,
   shouldRunDecision,
+  withBuildUiRule,
   withLanguageRule,
   withNotes,
   type ChatMessageInfo,
@@ -411,7 +412,7 @@ export class ChatRunner {
       const status = this.jobStatusBlock(threadId);
       const ctxBlock = formatThreadContext(await this.fetchContext(threadId, batch));
       const body = [ctxBlock, batch.map((b) => b.text).join('\n')].filter((p) => p.length > 0).join('\n\n');
-      const prompt = withNotes(status ? [status, ...notes] : notes, withLanguageRule(body, this.chatLanguages()));
+      const prompt = withNotes(status ? [status, ...notes] : notes, withBuildUiRule(withLanguageRule(body, this.chatLanguages())));
       const images = await downloadImages(batch.flatMap((b) => b.imageMessages), 'chat');
       const parsed = await this.askChat(threadId, chat.sessionId, chat.model, prompt, images, () => this.db.consumeChatNotes(threadId, notes.length));
       if (parsed.reply) await this.say(threadId, parsed.visible, this.replyTarget(threadId, batch));
@@ -441,7 +442,7 @@ export class ChatRunner {
       const { sessionId, modelRef } = await this.newSession(key);
       this.db.createChatThread({ threadId: key, guildId: config.guildId, channelId: message.channel.isThread() ? (message.channel.parentId ?? threadId) : threadId, sessionId, startedBy: message.author.id, model: modelRef, oneOff: true });
       const images = await downloadImages(pending.imageMessages, 'chat');
-      const parsed = await this.askChat(key, sessionId, modelRef, withLanguageRule(pending.text, this.chatLanguages()), images);
+      const parsed = await this.askChat(key, sessionId, modelRef, withBuildUiRule(withLanguageRule(pending.text, this.chatLanguages())), images);
       if (parsed.reply) await this.say(threadId, parsed.visible, pending.messageId);
     } catch (err) {
       console.error(`[chat] guild=${config.guildId} thread=${threadId} one-off failed:`, err);
@@ -465,7 +466,7 @@ export class ChatRunner {
     let parsed = parseChatReply(reply.text);
     if (parsed.missingBlock) {
       console.warn(`[chat] guild=${config.guildId} thread=${chatKey} reply had no json block, asking again`);
-      reply = await agent.promptAndWait(sessionId, withLanguageRule('Reply now with only your message to the thread, followed by the json block.', this.chatLanguages()), CHAT_TIMEOUT_MS);
+      reply = await agent.promptAndWait(sessionId, withBuildUiRule(withLanguageRule('Reply now with only your message to the thread, followed by the json block.', this.chatLanguages())), CHAT_TIMEOUT_MS);
       await this.saveUsage(chatKey, sessionId, modelRef);
       if (reply.error) throw new Error(`The agent reported an error: ${reply.error}`);
       parsed = parseChatReply(reply.text);

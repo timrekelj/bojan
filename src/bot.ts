@@ -27,6 +27,7 @@ import { handleBuilderMessage } from './builder/handler.js';
 import type { BuilderRunner } from './builder/runner.js';
 import { rolesToSwap } from './colors.js';
 import { handleChallengeButton, handleChallengeLogSubmit } from './challenges/actions.js';
+import { handleBuilderButton } from './builder/actions.js';
 
 export function createClient(): Client {
   return new Client({
@@ -583,6 +584,10 @@ export function registerEvents(client: Client, db: BotDatabase, builder: Builder
     }
     if (interaction.isButton() && interaction.customId.startsWith('challenge:')) {
       void handleChallengeButton(interaction, client, db).catch((err) => console.error('[challenges] button error:', err));
+      return;
+    }
+    if (interaction.isButton() && interaction.customId.startsWith('builder:')) {
+      void handleBuilderButton(interaction, client, db, builder).catch((err) => console.error('[builder] button error:', err));
       return;
     }
     if (interaction.isModalSubmit() && interaction.customId.startsWith('challenge:log:')) {

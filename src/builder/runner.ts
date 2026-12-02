@@ -505,7 +505,7 @@ export class BuilderRunner {
     if (status === 'needs_input') {
       this.db.setBuildJobStatus(job.id, 'awaiting_input');
       if (downgraded || planChanged(job.lastPlan, plan.plan)) {
-        const sent = await this.post(job, buildPlanCard({ title, plan: plan.plan, questions: plan.questions, visible }), replyTo);
+        const sent = await this.post(job, buildPlanCard({ jobId: job.id, title, plan: plan.plan, questions: plan.questions, visible }), replyTo);
         if (sent) {
           this.db.updateBuildJob(job.id, { planMessageId: sent.id, planPostedAt: Date.now(), lastPlan: plan.plan || job.lastPlan || visible });
         }
@@ -518,7 +518,30 @@ export class BuilderRunner {
     }
     // approved: keep the latest full plan (the fresh build session is started from it, also for a queued launch);
     // an approval reply with an empty plan keeps the last posted one.
-    this.db.updateBuildJob(job.id, { approvedAt: Date.now(), ...(plan.plan.trim() ? { lastPlan: plan.plan } : {}) });
+    await this.startApproved(job.id, plan.plan);
+  }
+
+  /**
+   * Approve a plan from the plan card's button. Returns the reason it could not start, or null on success.
+   * `actorName` is only logged.
+   */
+  async approvePlan(jobId: number, actorName: string): Promise<string | null> {
+    const job = this.db.getBuildJob(jobId);
+    if (!job || job.guildId !== config.guildId) return 'Request not found.';
+    if (job.status === 'planning') return 'The plan is still being written…';
+    if (job.status !== 'awaiting_input') return 'This plan was already approved.';
+    if (!this.configured) return 'The OpenCode agent is not configured.';
+    console.log(`[builder] guild=${job.guildId} job=${job.id} approved via button by ${actorName}`);
+    await this.startApproved(job.id, job.lastPlan?.trim() ?? '');
+    return null;
+  }
+
+  /** Start an approved job: build now when a slot is free, otherwise queue it. */
+  private async startApproved(jobId: number, planText: string): Promise<void> {
+    let job = this.db.getBuildJob(jobId);
+    if (!job || this.isCancelled(job.id)) return;
+    this.db.updateBuildJob(job.id, { approvedAt: Date.now(), ...(planText.trim() ? { lastPlan: planText } : {}) });
+    const title = job.title ?? '';
     // build now when a slot is free (and nobody is waiting ahead), otherwise queue up
     job = this.db.getBuildJob(job.id) ?? job;
     const slotFree = freeSlots(this.db.countBuildingJobs(), this.db.getBuilderSettings().maxParallelBuilds) > 0;
@@ -526,7 +549,7 @@ export class BuilderRunner {
     if (slotFree && this.db.listBuildJobsByStatus(['queued']).length === 0) {
       limitNote = await this.limitDenial();
       if (!limitNote) {
-        this.launchBuild(this.db.getBuildJob(job.id) ?? job, plan.plan);
+        this.launchBuild(this.db.getBuildJob(job.id) ?? job, planText);
         return;
       }
       console.warn(`[builder] guild=${job.guildId} job=${job.id} build not started yet: ${limitNote}`);
@@ -535,7 +558,7 @@ export class BuilderRunner {
     const queued = this.db.getBuildJob(job.id) ?? job;
     const position = queuePosition(this.db.listBuildJobsByStatus(['queued']), job.id);
     console.log(`[builder] guild=${job.guildId} job=${job.id} approved, queued #${position}`);
-    this.note(queued, { event: 'queued', plan: plan.plan, position });
+    this.note(queued, { event: 'queued', plan: planText, position });
     await this.post(queued, buildQueuedCard({ title, position }));
     if (limitNote) await this.post(queued, buildNoteCard(limitNote));
     this.drainQueue();
