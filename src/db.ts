@@ -26,6 +26,8 @@ export interface MessageActivityRow {
   channelId: string;
   ts: number;
   words: number | null; // NULL for messages recorded before word counts existed
+  images: number | null; // NULL for messages recorded before image counts existed
+  socialLinks: number | null; // NULL for messages recorded before social link counts existed
 }
 
 export interface VoiceRangeRow {
@@ -241,7 +243,9 @@ CREATE TABLE IF NOT EXISTS messages (
   user_id TEXT NOT NULL,
   ts INTEGER NOT NULL,
   message_id TEXT,
-  words INTEGER
+  words INTEGER,
+  images INTEGER,
+  social_links INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_messages_guild_ts ON messages (guild_id, ts);
 CREATE INDEX IF NOT EXISTS idx_messages_guild_user ON messages (guild_id, user_id);
@@ -933,6 +937,13 @@ export class BotDatabase {
     if (!messageCols.some((c) => c.name === 'words')) {
       this.db.exec('ALTER TABLE messages ADD COLUMN words INTEGER');
     }
+    // Migration for messages recorded before image and social link counts existed.
+    if (!messageCols.some((c) => c.name === 'images')) {
+      this.db.exec('ALTER TABLE messages ADD COLUMN images INTEGER');
+    }
+    if (!messageCols.some((c) => c.name === 'social_links')) {
+      this.db.exec('ALTER TABLE messages ADD COLUMN social_links INTEGER');
+    }
     // Migration for voice_sessions created before voice XP existed.
     const voiceCols = this.db.prepare('PRAGMA table_info(voice_sessions)').all() as { name: string }[];
     if (!voiceCols.some((c) => c.name === 'awarded_blocks')) {
@@ -1040,21 +1051,21 @@ export class BotDatabase {
 
   // ---- messages -------------------------------------------------------
 
-  /** `words` is the word count of the content (never the content itself); omitted = NULL. */
-  recordMessage(guildId: string, channelId: string, userId: string, ts: number, messageId: string, words?: number): void {
+  /** `words`, `images` and `socialLinks` are counts only (never the content); omitted = NULL. */
+  recordMessage(guildId: string, channelId: string, userId: string, ts: number, messageId: string, words?: number, images?: number, socialLinks?: number): void {
     this.db
-      .prepare('INSERT OR IGNORE INTO messages (guild_id, channel_id, user_id, ts, message_id, words) VALUES (?, ?, ?, ?, ?, ?)')
-      .run(guildId, channelId, userId, ts, messageId, words ?? null);
+      .prepare('INSERT OR IGNORE INTO messages (guild_id, channel_id, user_id, ts, message_id, words, images, social_links) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(guildId, channelId, userId, ts, messageId, words ?? null, images ?? null, socialLinks ?? null);
   }
 
   /** Insert many rows in one transaction; returns how many were actually new. */
-  recordMessagesBatch(rows: { guildId: string; channelId: string; userId: string; ts: number; messageId: string; words?: number }[]): number {
+  recordMessagesBatch(rows: { guildId: string; channelId: string; userId: string; ts: number; messageId: string; words?: number; images?: number; socialLinks?: number }[]): number {
     if (rows.length === 0) return 0;
     this.db.exec('BEGIN');
     try {
-      const ins = this.db.prepare('INSERT OR IGNORE INTO messages (guild_id, channel_id, user_id, ts, message_id, words) VALUES (?, ?, ?, ?, ?, ?)');
+      const ins = this.db.prepare('INSERT OR IGNORE INTO messages (guild_id, channel_id, user_id, ts, message_id, words, images, social_links) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
       let changes = 0;
-      for (const r of rows) changes += Number(ins.run(r.guildId, r.channelId, r.userId, r.ts, r.messageId, r.words ?? null).changes);
+      for (const r of rows) changes += Number(ins.run(r.guildId, r.channelId, r.userId, r.ts, r.messageId, r.words ?? null, r.images ?? null, r.socialLinks ?? null).changes);
       this.db.exec('COMMIT');
       return changes;
     } catch (err) {
@@ -1119,10 +1130,10 @@ export class BotDatabase {
     return row.c;
   }
 
-  /** Per-message rows in [fromTs, toTs), oldest first; `words` is NULL for pre-migration rows. */
+  /** Per-message rows in [fromTs, toTs), oldest first; `words`, `images` and `socialLinks` are NULL for pre-migration rows. */
   messageActivity(guildId: string, fromTs: number, toTs: number): MessageActivityRow[] {
     return this.db
-      .prepare('SELECT user_id AS userId, channel_id AS channelId, ts, words FROM messages WHERE guild_id = ? AND ts >= ? AND ts < ? ORDER BY ts ASC, id ASC')
+      .prepare('SELECT user_id AS userId, channel_id AS channelId, ts, words, images, social_links AS socialLinks FROM messages WHERE guild_id = ? AND ts >= ? AND ts < ? ORDER BY ts ASC, id ASC')
       .all(guildId, fromTs, toTs) as unknown as MessageActivityRow[];
   }
 

@@ -359,6 +359,36 @@ export function oneWorders(
     .slice(0, limit);
 }
 
+/** Most image attachments sent (rows recorded before image counts existed are skipped). */
+export function photographers(rows: MessageActivityRow[], limit: number, minImages = 3): { userId: string; count: number }[] {
+  return countMessageField(rows, (r) => r.images, minImages, limit);
+}
+
+/** Most social media links sent (rows recorded before link counts existed are skipped). */
+export function influencers(rows: MessageActivityRow[], limit: number, minLinks = 2): { userId: string; count: number }[] {
+  return countMessageField(rows, (r) => r.socialLinks, minLinks, limit);
+}
+
+/** Sum a per-message count per user, drop users under `min`, rank by count desc then user id. */
+function countMessageField(
+  rows: MessageActivityRow[],
+  value: (r: MessageActivityRow) => number | null,
+  min: number,
+  limit: number,
+): { userId: string; count: number }[] {
+  const m = new Map<string, number>();
+  for (const r of rows) {
+    const v = value(r);
+    if (v === null) continue;
+    m.set(r.userId, (m.get(r.userId) ?? 0) + v);
+  }
+  return [...m]
+    .map(([userId, count]) => ({ userId, count }))
+    .filter((r) => r.count >= min)
+    .sort((x, y) => y.count - x.count || (x.userId < y.userId ? -1 : x.userId > y.userId ? 1 : 0))
+    .slice(0, limit);
+}
+
 /** Most edits + deletes, then most edits. Rows with nothing are dropped. */
 export function typoKings(rows: EditDeleteRow[], limit: number): EditDeleteRow[] {
   return rows

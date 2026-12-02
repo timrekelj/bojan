@@ -1,7 +1,7 @@
 // Offline smoke test: exercises the DB layer, stats math and provider
 // detection without needing a Discord token. Run with: npm run smoke
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { activityHeatmap, conversationStarters, earlyBirds, heatmapPeaks, longestStreaks, nightOwls, novelists, oneWorders, typoKings, voiceBuddies, voiceTotalMs, voiceTotals } from './recap.js';
+import { activityHeatmap, conversationStarters, earlyBirds, heatmapPeaks, influencers, longestStreaks, nightOwls, novelists, oneWorders, photographers, typoKings, voiceBuddies, voiceTotalMs, voiceTotals } from './recap.js';
 import { ChannelType, GatewayIntentBits, MessageFlags, Partials } from 'discord.js';
 import { renderDailyChart, renderDailyChartSvg, renderHeatmap, renderHeatmapSvg } from './chart.js';
 import { awardsText, buildWeeklyStatsMessage } from './weekly.js';
@@ -10,11 +10,11 @@ import { buildMonthlyAwardsMessage, buildMonthlyRecapMessage, peakHoursText, typ
 import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
-import { BotDatabase, clampLimitThreshold, type ActivityInput, type WebSessionRow } from './db.js';
+import { BotDatabase, clampLimitThreshold, type ActivityInput, type MessageActivityRow, type WebSessionRow } from './db.js';
 import { buildActivityMessage, buildLeaderboardMessage } from './cards.js';
 import { awardMessageXp, awardReactionXp, awardVoiceXp, buildLevelUpMessage, levelFromXp, levelProgress, levelTag, STEAM_LEVEL_OUTLINES, STEAM_LEVEL_SHAPES, steamLevelColors, steamLevelOutline, steamLevelShape, levelUpText, reactXpAmount, REACT_XP_CHANCE, rollXp, totalXpForLevel, voiceXpBlocks, voiceXpEligible, VOICE_XP_BLOCK_MS, XP_BACKFILL_PER_MESSAGE, XP_COOLDOWN_MS } from './levels.js';
 import { consumeBotDeleted, markBotDeleted, unmarkBotDeleted } from './botdeletes.js';
-import { fmtHoursMinutes, currentMonthBounds, isMonthlyDue, lastMonthBounds, monthDaySeries, monthLabel, countWords, crowdPleasers, silentSpectators, daySeries, currentWeekBounds, lastWeekBounds, leaderboardLines, startOfDay, weekKey, weekRangeLabel, zonedToUtcMs } from './stats.js';
+import { fmtHoursMinutes, currentMonthBounds, isMonthlyDue, lastMonthBounds, monthDaySeries, monthLabel, countImageAttachments, countSocialLinks, countWords, crowdPleasers, silentSpectators, daySeries, currentWeekBounds, lastWeekBounds, leaderboardLines, startOfDay, weekKey, weekRangeLabel, zonedToUtcMs } from './stats.js';
 import { filterGames, isBetaTitle } from './freegames/filters.js';
 import { buildFreeGameMessage, priceLine } from './freegames/cards.js';
 import { buildChallengeCard } from './challenges/cards.js';
@@ -489,7 +489,18 @@ check('weekly shows level tags', JSON.stringify(weeklyLvl.components.map((c) => 
       awJson.includes('<@lurker> — **100** reactions') && awText.includes('<@one> — **1** reaction') && !awText.includes('1 reactions'),
   );
   const awEmpty = JSON.stringify(weeklyEmpty.components.map((c) => c.toJSON()));
-  check('weekly awards empty renders dashes', awEmpty.includes('### 🏅 Awards') && awEmpty.includes('most reactions per message\\n—\\n\\n**👀'));
+  const awEmptyText = awardsText([], []);
+  check(
+    'weekly awards empty renders dashes',
+    awEmpty.includes('### 🏅 Awards') && awEmpty.includes('most reactions per message\\n—\\n\\n**👀') &&
+      awEmptyText.includes('**📸 Photographer** · most images sent\n—\n\n**📣 Influencer** · most social links\n—'),
+  );
+  const awMedia = awardsText([], [], [{ userId: 'u1', count: 4 }], [{ userId: 'u2', count: 2 }]);
+  check(
+    'weekly awards: photographer and influencer lines',
+    awMedia.includes('**📸 Photographer** · most images sent\n<@u1> — **4**\n\n**📣 Influencer** · most social links\n<@u2> — **2**'),
+    awMedia,
+  );
 }
 
 // Leaderboard + activity cards (Components V2)
@@ -2627,6 +2638,23 @@ rmSync(dir, { recursive: true, force: true });
   check('countWords: empty and whitespace-only are 0', countWords('') === 0 && countWords('   \n\t ') === 0);
   check('countWords: words, extra spaces and multi-line', countWords('hello world') === 2 && countWords('  a   b\nc\n\nd ') === 4);
   check('countWords: emoji and links count as words', countWords('😀 😀 https://x.y/z') === 3 && countWords('😀') === 1);
+  check(
+    'countSocialLinks: bare, www., m. and subdomain hosts',
+    countSocialLinks('https://x.com/a') === 1 && countSocialLinks('https://www.twitter.com/a') === 1 &&
+      countSocialLinks('https://m.youtube.com/watch?v=1') === 1 && countSocialLinks('https://old.reddit.com/r/x') === 1 &&
+      countSocialLinks('https://youtu.be/abc') === 1,
+  );
+  check(
+    'countSocialLinks: second URL, non-social URL, trailing punctuation, multiple',
+    countSocialLinks('see https://x.com/a, and https://example.com/b') === 1 &&
+      countSocialLinks('https://instagram.com/p/1.') === 1 && countSocialLinks('https://bsky.app/x).') === 1 &&
+      countSocialLinks('https://x.com/a https://x.com/b https://example.com/c https://twitch.tv/d') === 3,
+  );
+  check(
+    'countImageAttachments: image mime types only',
+    countImageAttachments([{ contentType: 'image/png' }, { contentType: 'image/jpeg; charset=binary' }, { contentType: 'video/mp4' }, { contentType: null }]) === 2 &&
+      countImageAttachments([]) === 0,
+  );
 
   mdb.recordMessage(MG, 'c1', 'a', M0, 'w1', 5);
   mdb.recordMessage(MG, 'c1', 'a', M0 + 1, 'w2', 0);
@@ -2805,7 +2833,7 @@ rmSync(dir, { recursive: true, force: true });
   check('isMonthlyDue catches up later in the month', isMonthlyDue(LJ, 9, new Date('2026-11-20T12:00:00Z'), '2026-10'));
   check('isMonthlyDue with null last key', isMonthlyDue(LJ, 9, new Date('2026-11-20T12:00:00Z'), null));
 
-  const msg = (userId: string, channelId: string, ts: number, words: number | null = 3) => ({ userId, channelId, ts, words });
+  const msg = (userId: string, channelId: string, ts: number, words: number | null = 3) => ({ userId, channelId, ts, words, images: null, socialLinks: null });
 
   // night owls / early birds (Ljubljana is UTC+1 in January)
   const loc = (day: number, h: number, mi = 0) => Date.UTC(2026, 0, day, h - 1, mi); // local wall clock
@@ -2907,6 +2935,36 @@ rmSync(dir, { recursive: true, force: true });
   ], 10);
   check('typoKings: total desc, edits desc, drops zero', kings.map((k) => k.userId).join() === 'd,b,e,a', JSON.stringify(kings));
   check('typoKings: limit', typoKings([{ userId: 'a', edits: 1, deletes: 0 }, { userId: 'b', edits: 2, deletes: 0 }], 1)[0]?.userId === 'b');
+
+  // photographers + influencers
+  const mediaRows: MessageActivityRow[] = [
+    { userId: 'a', channelId: 'c', ts: 1, words: 0, images: 2, socialLinks: 1 },
+    { userId: 'a', channelId: 'c', ts: 2, words: 0, images: 2, socialLinks: 1 },
+    { userId: 'b', channelId: 'c', ts: 3, words: 0, images: 1, socialLinks: 5 },
+    { userId: 'c', channelId: 'c', ts: 4, words: 0, images: null, socialLinks: null },
+    { userId: 'z', channelId: 'c', ts: 5, words: 0, images: 3, socialLinks: 0 },
+    { userId: 'd', channelId: 'c', ts: 6, words: 0, images: 3, socialLinks: 0 },
+  ];
+  const ph = photographers(mediaRows, 10);
+  check('photographers: threshold, ordering, NULL skip', ph.map((r) => `${r.userId}:${r.count}`).join() === 'a:4,d:3,z:3', JSON.stringify(ph));
+  check('photographers: custom minimum and limit', photographers(mediaRows, 1, 4).map((r) => r.userId).join() === 'a' && photographers(mediaRows, 10, 4).length === 1);
+  const inf = influencers(mediaRows, 10);
+  check('influencers: threshold, ordering, NULL skip', inf.map((r) => `${r.userId}:${r.count}`).join() === 'b:5,a:2', JSON.stringify(inf));
+  check('influencers: custom minimum and limit', influencers(mediaRows, 1, 5).map((r) => r.userId).join() === 'b' && influencers(mediaRows, 10, 6).length === 0);
+
+  // image / social link counts round-trip through the DB
+  {
+    const mdb = new BotDatabase(join(mkdtempSync(join(tmpdir(), 'bojan-media-')), 'media.db'));
+    mdb.recordMessage('g', 'c', 'u', 100, 'm1', 2, 3, 1);
+    mdb.recordMessage('g', 'c', 'u', 200, 'm2', 1);
+    const act = mdb.messageActivity('g', 0, 1000);
+    check(
+      'messages: image and social link counts round-trip',
+      act[0]?.images === 3 && act[0]?.socialLinks === 1 && act[0]?.words === 2 && act[1]?.images === null && act[1]?.socialLinks === null,
+      JSON.stringify(act),
+    );
+    mdb.close();
+  }
 
   // charts
   let seed = 7;
@@ -3033,7 +3091,7 @@ rmSync(dir, { recursive: true, force: true });
     'monthly awards: every award title with its subtitle',
     [
       '**⭐ Message of the month** ·', '**🎭 Crowd pleaser** ·', '**👀 Silent spectator** ·', '**💞 Biggest fan** ·', '**🦉 Night owl** · midnight–5am', '**🐓 Early bird** · 5–8am',
-      '**🗣️ Conversation starter** · first message after 1h+ of silence', '**🔥 Streak** · most days in a row', '**🤝 Voice buddies** ·', '**✍️ Novelist** ·', '**🤏 One-word replier** ·', '**✏️ Typo king** · edits & deletes',
+      '**🗣️ Conversation starter** · first message after 1h+ of silence', '**🔥 Streak** · most days in a row', '**🤝 Voice buddies** ·', '**✍️ Novelist** ·', '**🤏 One-word replier** ·', '**✏️ Typo king** · edits & deletes', '**📸 Photographer** · most images sent', '**📣 Influencer** · most social links',
     ].every((t) => awardsText2.includes(t)),
   );
   check(
@@ -3082,6 +3140,8 @@ rmSync(dir, { recursive: true, force: true });
     novelists: ids.slice(0, 3).map((userId, i) => ({ userId, avgWords: 20 - i, messages: 30 })),
     oneWorders: ids.slice(0, 3).map((userId, i) => ({ userId, share: 0.9 - i / 10, oneWord: 30, messages: 40 })),
     typoKings: ids.slice(0, 3).map((userId, i) => ({ userId, edits: 9 - i, deletes: 1 })),
+    photographers: ids.slice(0, 3).map((userId, i) => ({ userId, count: 9 - i })),
+    influencers: ids.slice(0, 3).map((userId, i) => ({ userId, count: 9 - i })),
   };
   const len = (t: string[]): number => t.reduce((n, s) => n + s.length, 0);
   const fatRecap = textsOf(buildMonthlyRecapMessage(fat).components);
