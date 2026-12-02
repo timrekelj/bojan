@@ -280,6 +280,10 @@ read-only, `feature-build` can edit and run shell, all hidden from the normal ag
 
 Enable chat and feature requests separately, pick the models (chat `opencode-go/glm-5.3-flash`, decision `opencode-go/jev-1.14`, build `opencode-go/glm-5.3`)
 and check agent-server status and OpenCode Go plan usage in the dashboard's **AI assistant** section. The
+**Chat steps** / **Plan steps** / **Build steps** fields there cap how many agent iterations (tool calls and model
+turns) one chat turn, plan turn or build turn may use (defaults 60 / 120 / 300, up to 1000; 0 = unlimited). The bot
+writes the saved values into the agents' `steps:` frontmatter in the agent container (`chat` checkout and each job's
+worktree, marked `assume-unchanged` so they are never committed), so a change applies to new chats and new requests. The
 **Chats & requests** page (`/dashboard/requests`) lists chat threads and every feature request
 with tokens and an estimated cost; OpenCode reports no cost for Go models, so it is computed from Go's published list
 prices (`https://opencode.ai/inference/go/v1/models`), not what a Go subscription actually charges.

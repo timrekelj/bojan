@@ -143,12 +143,19 @@ export class ChatRunner {
   }
 
   private async newSession(title: string): Promise<{ sessionId: string; modelRef: string }> {
-    const modelRef = this.db.getBuilderSettings().chatModel;
+    const settings = this.db.getBuilderSettings();
+    const modelRef = settings.chatModel;
     const model = parseModelRef(modelRef);
     if (!model) throw new Error(`Invalid chat model setting "${modelRef}" (expected provider/model)`);
     const agent = this.getAgent();
     await agent.warm(REPO_DIR);
     await this.refresh(agent);
+    // Apply the dashboard step cap to the chat checkout's agent file (0 = unlimited); best-effort.
+    try {
+      await agent.applySteps(REPO_DIR, 'chat', settings.chatSteps);
+    } catch (err) {
+      console.warn(`[chat] guild=${config.guildId} could not apply the chat step limit:`, err instanceof Error ? err.message : err);
+    }
     const sessionId = await agent.createSession({ directory: REPO_DIR, agent: 'chat', model, title: `bojan chat ${title}` });
     return { sessionId, modelRef };
   }

@@ -581,6 +581,12 @@ export interface BuilderSettings {
   limitThreshold: number;
   /** Languages the chat assistant must reply in; empty = no constraint (any language). */
   chatLanguages: string[];
+  /** Agent iterations per chat turn; 0 = unlimited. */
+  chatSteps: number;
+  /** Agent iterations per planning turn; 0 = unlimited. */
+  planSteps: number;
+  /** Agent iterations per build turn; 0 = unlimited. */
+  buildSteps: number;
 }
 
 export const DEFAULT_BUILDER_MODEL = 'opencode-go/glm-5.3';
@@ -591,6 +597,10 @@ export const MAX_PARALLEL_BUILDS_LIMIT = 5;
 export const DEFAULT_LIMIT_THRESHOLD = 95;
 export const MIN_LIMIT_THRESHOLD = 50;
 export const MAX_LIMIT_THRESHOLD = 100;
+export const DEFAULT_CHAT_STEPS = 60;
+export const DEFAULT_PLAN_STEPS = 120;
+export const DEFAULT_BUILD_STEPS = 300;
+export const MAX_STEPS_LIMIT = 1000;
 
 /** Whole number in 1..5; anything else becomes the default. */
 export function clampMaxParallel(n: number): number {
@@ -602,6 +612,12 @@ export function clampMaxParallel(n: number): number {
 export function clampLimitThreshold(n: number): number {
   if (!Number.isFinite(n)) return DEFAULT_LIMIT_THRESHOLD;
   return Math.min(MAX_LIMIT_THRESHOLD, Math.max(MIN_LIMIT_THRESHOLD, Math.round(n)));
+}
+
+/** Whole iteration count in 0..1000 (0 = unlimited); non-finite becomes `fallback`. */
+export function clampSteps(n: number, fallback: number = DEFAULT_CHAT_STEPS): number {
+  if (!Number.isFinite(n)) return Math.min(MAX_STEPS_LIMIT, Math.max(0, Math.trunc(fallback)));
+  return Math.min(MAX_STEPS_LIMIT, Math.max(0, Math.trunc(n)));
 }
 
 export interface ChatThread {
@@ -1942,6 +1958,9 @@ export class BotDatabase {
       maxParallelBuilds: clampMaxParallel(Number(this.getState('builder:maxParallel') ?? DEFAULT_MAX_PARALLEL_BUILDS)),
       limitThreshold: this.getState('builder:limitThreshold') ? clampLimitThreshold(Number(this.getState('builder:limitThreshold'))) : DEFAULT_LIMIT_THRESHOLD,
       chatLanguages: parseChatLanguages(this.getState('chat:languages')),
+      chatSteps: clampSteps(Number(this.getState('chat:steps') ?? DEFAULT_CHAT_STEPS), DEFAULT_CHAT_STEPS),
+      planSteps: clampSteps(Number(this.getState('builder:planSteps') ?? DEFAULT_PLAN_STEPS), DEFAULT_PLAN_STEPS),
+      buildSteps: clampSteps(Number(this.getState('builder:buildSteps') ?? DEFAULT_BUILD_STEPS), DEFAULT_BUILD_STEPS),
     };
   }
 
@@ -1954,6 +1973,9 @@ export class BotDatabase {
     this.setState('builder:maxParallel', String(clampMaxParallel(s.maxParallelBuilds)));
     this.setState('builder:limitThreshold', String(clampLimitThreshold(s.limitThreshold)));
     this.setState('chat:languages', JSON.stringify(s.chatLanguages));
+    this.setState('chat:steps', String(clampSteps(s.chatSteps, DEFAULT_CHAT_STEPS)));
+    this.setState('builder:planSteps', String(clampSteps(s.planSteps, DEFAULT_PLAN_STEPS)));
+    this.setState('builder:buildSteps', String(clampSteps(s.buildSteps, DEFAULT_BUILD_STEPS)));
   }
 
   createBuildJob(j: { guildId: string; threadId: string; channelId: string; requesterId: string; request: string; triggerMessageId?: string | null }, now = Date.now()): BuildJob {
