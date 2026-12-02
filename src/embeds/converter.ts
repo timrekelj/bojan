@@ -65,6 +65,7 @@ export async function maybeConvert(message: Message, db: BotDatabase, embedChann
       content: message.content.split(url).join(mirror).slice(0, 2000),
       username: displayName.slice(0, 80),
       avatarURL: message.author.displayAvatarURL({ size: 256 }),
+      allowedMentions: { parse: [] },
     };
 
     let sent;
