@@ -53,6 +53,10 @@ export interface MonthlyRecapData {
   novelists: { userId: string; avgWords: number; messages: number }[];
   oneWorders: { userId: string; share: number; oneWord: number; messages: number }[];
   typoKings: EditDeleteRow[];
+  /** Most image attachments sent. */
+  photographers?: { userId: string; count: number }[];
+  /** Most social media links sent. */
+  influencers?: { userId: string; count: number }[];
   guildIconUrl?: string | null;
 }
 
@@ -194,13 +198,17 @@ function awardsTexts(data: MonthlyRecapData, cap: number): string[] {
       award('🤏 One-word replier', 'shortest replies', data.oneWorders.map((r) => `<@${r.userId}> — ${pct(r.share)}`), cap),
       '',
       award('✏️ Typo king', 'edits & deletes', data.typoKings.map((r) => `<@${r.userId}> — ${count(r.edits, 'edit', 'edits')} · ${count(r.deletes, 'delete', 'deletes')}`), cap),
+      '',
+      award('📸 Photographer', 'most images sent', (data.photographers ?? []).map((r) => `<@${r.userId}> — ${count(r.count, 'image', 'images')}`), cap),
+      '',
+      award('📣 Influencer', 'most social links', (data.influencers ?? []).map((r) => `<@${r.userId}> — ${count(r.count, 'link', 'links')}`), cap),
     ].join('\n'),
   ];
 }
 
 /** Pure builder: the second monthly message (awards). */
 export function buildMonthlyAwardsMessage(data: MonthlyRecapData) {
-  const texts = fitBudget([3, 2, 1], (cap) => awardsTexts(data, cap));
+  const texts = fitBudget([3, 2, 1, 0], (cap) => awardsTexts(data, cap));
   const container = new ContainerBuilder().setAccentColor(GOLD);
   texts.forEach((t, i) => {
     if (i > 0) container.addSeparatorComponents(divider());

@@ -3,7 +3,7 @@ import type { BotDatabase, Settings } from './db.js';
 import { crowdPleasers, currentMonthBounds, currentWeekBounds, isMonthlyDue, lastMonthBounds, lastWeekBounds, silentSpectators, zonedToUtcMs, type MonthBounds } from './stats.js';
 import { buildWeeklyStatsMessage } from './weekly.js';
 import { buildMonthlyAwardsMessage, buildMonthlyRecapMessage, type MonthlyRecapData } from './monthly.js';
-import { activityHeatmap, CONVO_GAP_MS, conversationStarters, earlyBirds, longestStreaks, nightOwls, novelists, oneWorders, typoKings, voiceBuddies, voiceTotalMs, voiceTotals } from './recap.js';
+import { activityHeatmap, CONVO_GAP_MS, conversationStarters, earlyBirds, influencers, longestStreaks, nightOwls, novelists, oneWorders, photographers, typoKings, voiceBuddies, voiceTotalMs, voiceTotals } from './recap.js';
 import { announceLevelUp, awardVoiceXp, voiceXpEligible } from './levels.js';
 import { beginChallenge, finalizeChallenge, refreshChallengeCard } from './challenges/actions.js';
 
@@ -86,6 +86,7 @@ export async function postWeeklyStats(
 
     const week = lastWeekBounds(settings.timezone, now);
     const awardRows = db.reactionMessageStats(guild.id, week.start, week.end);
+    const messageRows = db.messageActivity(guild.id, week.start, week.end);
     const payload = buildWeeklyStatsMessage({
       week,
       timeZone: settings.timezone,
@@ -101,6 +102,8 @@ export async function postWeeklyStats(
       perDay: db.messageCountsPerDay(guild.id, week.start, week.end, settings.timezone),
       crowdPleasers: crowdPleasers(awardRows, 3),
       silentSpectators: silentSpectators(awardRows, 3),
+      photographers: photographers(messageRows, 3),
+      influencers: influencers(messageRows, 3),
       topVoice: voiceTotals(db.voiceSessionsInRange(guild.id, week.start, week.end, Date.now()), week.start, week.end, 5, guild.afkChannelId),
       guildIconUrl: guild.iconURL({ size: 128 }),
     });
@@ -161,6 +164,8 @@ export function gatherMonthlyData(
     novelists: novelists(rows, 3),
     oneWorders: oneWorders(rows, 3),
     typoKings: typoKings(db.editDeleteCounts(g, month.start, month.end), 3),
+    photographers: photographers(rows, 3),
+    influencers: influencers(rows, 3),
     guildIconUrl: guild.iconURL({ size: 128 }),
   };
 }

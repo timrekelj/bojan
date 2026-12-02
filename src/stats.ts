@@ -184,6 +184,37 @@ export function countWords(text: string): number {
   return text.split(/\s+/).filter((w) => w.length > 0).length;
 }
 
+/** Image attachments (mime type starts with `image/`). */
+export function countImageAttachments(attachments: readonly { contentType: string | null }[]): number {
+  let n = 0;
+  for (const a of attachments) {
+    if ((a.contentType ?? '').split(';')[0]!.trim().toLowerCase().startsWith('image/')) n++;
+  }
+  return n;
+}
+
+/** Hosts (and their subdomains) that count as social media links. */
+export const SOCIAL_HOSTS = [
+  'twitter.com', 'x.com', 'youtube.com', 'youtu.be', 'instagram.com', 'reddit.com', 'tiktok.com', 'twitch.tv',
+  'facebook.com', 'threads.net', 'bsky.app', 'linkedin.com', 'pinterest.com', 'snapchat.com',
+] as const;
+
+/** Social media links in the content (bare, `www.`/`m.` and subdomain hosts all count). */
+export function countSocialLinks(content: string): number {
+  let n = 0;
+  for (const match of content.match(/https?:\/\/[^\s<>()]+/gi) ?? []) {
+    let host: string;
+    try {
+      host = new URL(match.replace(/[.,;:!?'"]+$/, '')).hostname.toLowerCase();
+    } catch {
+      continue;
+    }
+    host = host.replace(/^(?:www\.|m\.)/, '');
+    if (SOCIAL_HOSTS.some((d) => host === d || host.endsWith(`.${d}`))) n++;
+  }
+  return n;
+}
+
 export function fmt(n: number): string {
   return n.toLocaleString('en-US');
 }
