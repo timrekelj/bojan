@@ -3,7 +3,7 @@ import type { BotDatabase, Settings } from './db.js';
 import { crowdPleasers, currentMonthBounds, currentWeekBounds, isMonthlyDue, lastMonthBounds, lastWeekBounds, silentSpectators, zonedToUtcMs, type MonthBounds } from './stats.js';
 import { buildWeeklyStatsMessage } from './weekly.js';
 import { buildMonthlyAwardsMessage, buildMonthlyRecapMessage, type MonthlyRecapData } from './monthly.js';
-import { activityHeatmap, CONVO_GAP_MS, conversationStarters, earlyBirds, influencers, longestStreaks, nightOwls, novelists, oneWorders, photographers, typoKings, voiceBuddies, voiceTotalMs, voiceTotals } from './recap.js';
+import { activityHeatmap, CONVO_GAP_MS, conversationStarters, earlyBirds, influencers, longestStreaks, nightOwls, novelists, oneWorders, photographers, TYPO_MIN_MESSAGES, typoKings, voiceBuddies, voiceTotalMs, voiceTotals } from './recap.js';
 import { announceLevelUp, awardVoiceXp, voiceXpEligible } from './levels.js';
 import { beginChallenge, finalizeChallenge, refreshChallengeCard } from './challenges/actions.js';
 
@@ -125,6 +125,7 @@ export function gatherMonthlyData(
   settings: Settings,
   month: MonthBounds,
   now: Date,
+  typoMinMessages = TYPO_MIN_MESSAGES,
 ): MonthlyRecapData {
   const g = guild.id;
   const tz = settings.timezone;
@@ -163,7 +164,7 @@ export function gatherMonthlyData(
     buddies: voiceBuddies(sessions, month.start, month.end, 3, afk),
     novelists: novelists(rows, 3),
     oneWorders: oneWorders(rows, 3),
-    typoKings: typoKings(db.editDeleteCounts(g, month.start, month.end), 3),
+    typoKings: typoKings(db.editDeleteCounts(g, month.start, month.end), rows, 3, typoMinMessages),
     photographers: photographers(rows, 3),
     influencers: influencers(rows, 3),
     guildIconUrl: guild.iconURL({ size: 128 }),

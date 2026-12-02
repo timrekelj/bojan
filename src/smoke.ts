@@ -2928,13 +2928,26 @@ rmSync(dir, { recursive: true, force: true });
   const ow = oneWorders(oneRows, 10);
   check('oneWorders: share desc, then count, drops 0, threshold + NULL', ow.map((r) => `${r.userId}:${r.share}:${r.oneWord}:${r.messages}`).join() === 'l:1:20:20,m:0.5:10:20,j:0.25:10:40,n:0.25:5:20', JSON.stringify(ow));
 
-  // typo kings
-  const kings = typoKings([
-    { userId: 'a', edits: 1, deletes: 4 }, { userId: 'b', edits: 3, deletes: 2 }, { userId: 'c', edits: 0, deletes: 0 },
-    { userId: 'd', edits: 5, deletes: 0 }, { userId: 'e', edits: 2, deletes: 3 },
-  ], 10);
-  check('typoKings: total desc, edits desc, drops zero', kings.map((k) => k.userId).join() === 'd,b,e,a', JSON.stringify(kings));
-  check('typoKings: limit', typoKings([{ userId: 'a', edits: 1, deletes: 0 }, { userId: 'b', edits: 2, deletes: 0 }], 1)[0]?.userId === 'b');
+  // typo kings: share of messages edited/deleted (needs min 20 messages by default)
+  const typoRows = [...rep(20, msg('a', 'c', 0)), ...rep(100, msg('b', 'c', 0)), ...rep(2, msg('tiny', 'c', 0)), ...rep(30, msg('old', 'c', 0))];
+  const typoEdits = [
+    { userId: 'a', edits: 4, deletes: 1 }, { userId: 'b', edits: 15, deletes: 5 },
+    { userId: 'tiny', edits: 2, deletes: 0 }, { userId: 'old', edits: 40, deletes: 5 },
+    { userId: 'z', edits: 0, deletes: 0 },
+  ];
+  const kings = typoKings(typoEdits, typoRows, 10);
+  check(
+    'typoKings: rate per message (25% beats 20% volume), drops low-volume and zero-event users, score capped only by edits',
+    kings.map((k) => `${k.userId}:${k.rate}:${k.messages}`).join() === 'old:1.5:30,a:0.25:20,b:0.2:100',
+    JSON.stringify(kings),
+  );
+  const tieRows = [...rep(20, msg('t1', 'c', 0)), ...rep(20, msg('t2', 'c', 0)), ...rep(20, msg('t3', 'c', 0))];
+  const ties = typoKings([{ userId: 't1', edits: 2, deletes: 2 }, { userId: 't2', edits: 4, deletes: 0 }, { userId: 't3', edits: 2, deletes: 2 }], tieRows, 10);
+  check('typoKings: equal rate ties break on total, then edits, then user id', ties.map((k) => k.userId).join() === 't2,t1,t3', JSON.stringify(ties));
+  check(
+    'typoKings: limit and custom minMessages',
+    typoKings(typoEdits, typoRows, 1).length === 1 && typoKings([{ userId: 'tiny', edits: 2, deletes: 0 }], typoRows, 10, 2)[0]?.userId === 'tiny' && typoKings([{ userId: 'tiny', edits: 2, deletes: 0 }], typoRows, 10).length === 0,
+  );
 
   // photographers + influencers
   const mediaRows: MessageActivityRow[] = [
@@ -3060,7 +3073,7 @@ rmSync(dir, { recursive: true, force: true });
     buddies: [{ a: 'v1', b: 'v2', ms: 8 * HR + 10 * MIN }],
     novelists: [{ userId: 'u7', avgWords: 18.24, messages: 30 }],
     oneWorders: [{ userId: 'u6', share: 0.64, oneWord: 32, messages: 50 }],
-    typoKings: [{ userId: 'u4', edits: 31, deletes: 4 }, { userId: 'u5', edits: 1, deletes: 1 }],
+    typoKings: [{ userId: 'u4', edits: 31, deletes: 4, messages: 100, rate: 0.35 }, { userId: 'u5', edits: 1, deletes: 1, messages: 50, rate: 0.04 }],
     guildIconUrl: 'https://example.com/icon.png',
   };
 
@@ -3091,7 +3104,7 @@ rmSync(dir, { recursive: true, force: true });
     'monthly awards: every award title with its subtitle',
     [
       '**⭐ Message of the month** ·', '**🎭 Crowd pleaser** ·', '**👀 Silent spectator** ·', '**💞 Biggest fan** ·', '**🦉 Night owl** · midnight–5am', '**🐓 Early bird** · 5–8am',
-      '**🗣️ Conversation starter** · first message after 1h+ of silence', '**🔥 Streak** · most days in a row', '**🤝 Voice buddies** ·', '**✍️ Novelist** ·', '**🤏 One-word replier** ·', '**✏️ Typo king** · edits & deletes', '**📸 Photographer** · most images sent', '**📣 Influencer** · most social links',
+      '**🗣️ Conversation starter** · first message after 1h+ of silence', '**🔥 Streak** · most days in a row', '**🤝 Voice buddies** ·', '**✍️ Novelist** ·', '**🤏 One-word replier** ·', '**✏️ Typo king** · edits & deletes per message', '**📸 Photographer** · most images sent', '**📣 Influencer** · most social links',
     ].every((t) => awardsText2.includes(t)),
   );
   check(
@@ -3099,7 +3112,7 @@ rmSync(dir, { recursive: true, force: true });
     awardsText2.includes('<@u1> in <#c1> — **23** reactions · [Jump](https://discord.com/channels/g1/c1/m1)') &&
       awardsText2.includes('1. <@u1> — **2.4** per msg') && awardsText2.includes('1. <@u9> — **42** reactions') && awardsText2.includes('1. <@u2> → <@u1> — **42**') &&
       awardsText2.includes('1. <@u3> — **42** msgs') && awardsText2.includes('1. <@u5> — **7** msgs') && awardsText2.includes('1. <@u2> — **12** starts') && awardsText2.includes('1. <@u1> — **21** days') &&
-      awardsText2.includes('1. <@v1> & <@v2> — **8h 10m**') && awardsText2.includes('1. <@u7> — **18.2** words/msg') && awardsText2.includes('1. <@u6> — **64%** one-word') && awardsText2.includes('1. <@u4> — **31** edits · **4** deletes'),
+      awardsText2.includes('1. <@v1> & <@v2> — **8h 10m**') && awardsText2.includes('1. <@u7> — **18.2** words/msg') && awardsText2.includes('1. <@u6> — **64%** one-word') && awardsText2.includes('1. <@u4> — **35%** edited · **31** edits · **4** deletes'),
   );
   check(
     'monthly awards: singular forms when the number is 1',
@@ -3139,7 +3152,7 @@ rmSync(dir, { recursive: true, force: true });
     buddies: [{ a: ids[0]!, b: ids[1]!, ms: 9 * HR }, { a: ids[2]!, b: ids[3]!, ms: 8 * HR }, { a: ids[4]!, b: ids[5]!, ms: 7 * HR }],
     novelists: ids.slice(0, 3).map((userId, i) => ({ userId, avgWords: 20 - i, messages: 30 })),
     oneWorders: ids.slice(0, 3).map((userId, i) => ({ userId, share: 0.9 - i / 10, oneWord: 30, messages: 40 })),
-    typoKings: ids.slice(0, 3).map((userId, i) => ({ userId, edits: 9 - i, deletes: 1 })),
+    typoKings: ids.slice(0, 3).map((userId, i) => ({ userId, edits: 9 - i, deletes: 1, messages: 40, rate: (10 - i) / 40 })),
     photographers: ids.slice(0, 3).map((userId, i) => ({ userId, count: 9 - i })),
     influencers: ids.slice(0, 3).map((userId, i) => ({ userId, count: 9 - i })),
   };
@@ -3198,7 +3211,7 @@ rmSync(dir, { recursive: true, force: true });
     gdb.recordVoiceState(GM, 'u1', 'afk', at(6, 10));
     gdb.recordVoiceState(GM, 'u1', null, at(6, 15));
     const guildStub = { id: GM, afkChannelId: 'afk', iconURL: () => 'https://example.com/g.png' };
-    const data = gatherMonthlyData(guildStub, gdb, settings, nov, now);
+    const data = gatherMonthlyData(guildStub, gdb, settings, nov, now, 1);
     check(
       'gatherMonthlyData: counts, voice (AFK excluded), peaks and awards come from the previous month only',
       data.guildId === GM && data.month.key === '2026-11' && data.monthTotal === 9 && data.activeMembers === 3 && data.total === 11 && data.monthReactions === 2 &&
@@ -3210,14 +3223,14 @@ rmSync(dir, { recursive: true, force: true });
       'gatherMonthlyData: time awards (night owl, early bird, streak, starters with lookback) and typo kings',
       data.nightOwls[0]?.userId === 'u1' && data.nightOwls[0]?.count === 2 && data.earlyBirds[0]?.userId === 'u3' && data.earlyBirds[0]?.count === 5 &&
         data.streaks[0]?.userId === 'u3' && data.streaks[0]?.days === 5 && !data.starters.some((s) => s.userId === 'u1' && s.count > 2) && data.starters.find((s) => s.userId === 'u3')?.count === 5 &&
-        data.typoKings[0]?.userId === 'u1' && data.typoKings[0]?.edits === 1 && data.typoKings[0]?.deletes === 1 && data.perDay.reduce((n, p) => n + p.count, 0) === 9,
+        data.typoKings[0]?.userId === 'u1' && data.typoKings[0]?.edits === 1 && data.typoKings[0]?.deletes === 1 && data.typoKings[0]?.messages === 2 && data.typoKings[0]?.rate === 1 && data.perDay.reduce((n, p) => n + p.count, 0) === 9,
       JSON.stringify({ no: data.nightOwls, eb: data.earlyBirds, st: data.streaks, s: data.starters, tk: data.typoKings }),
     );
     const startsU1 = data.starters.find((s) => s.userId === 'u1')?.count ?? 0;
     check('gatherMonthlyData: a message within an hour of the previous one (before the 1st) is not a start', startsU1 === 1, `u1 starts=${startsU1}`);
     const gRecap = buildMonthlyRecapMessage(data);
     const gAwards = buildMonthlyAwardsMessage(data);
-    check('gatherMonthlyData output renders through both builders', textsOf(gRecap.components)[0]!.includes('**9** messages') && textsOf(gAwards.components).join('\n').includes('[Jump](https://discord.com/channels/gather-guild/c1/g3)') && gRecap.files.length === 2);
+    check('gatherMonthlyData output renders through both builders', textsOf(gRecap.components)[0]!.includes('**9** messages') && textsOf(gAwards.components).join('\n').includes('[Jump](https://discord.com/channels/gather-guild/c1/g3)') && textsOf(gAwards.components).join('\n').includes('**100%** edited') && gRecap.files.length === 2);
     const emptyGather = gatherMonthlyData(guildStub, gdb, settings, lastMonthBounds(settings.timezone, new Date('2026-06-01T10:00:00Z')), now);
     check('gatherMonthlyData: a month with no data renders without throwing', emptyGather.monthTotal === 0 && emptyGather.topMessage === null && buildMonthlyRecapMessage(emptyGather).components.length === 1 && buildMonthlyAwardsMessage(emptyGather).components.length === 1);
   }

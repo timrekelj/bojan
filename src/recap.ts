@@ -17,6 +17,8 @@ export const CONVO_GAP_MS = 3_600_000;
 export const NOVELIST_MIN_MESSAGES = 20;
 /** Voice buddies need at least this much shared time. */
 export const BUDDY_MIN_MS = MINUTE_MS;
+/** Typo kings need this many messages in the month, so a handful of edits can't win on share alone. */
+export const TYPO_MIN_MESSAGES = 20;
 
 export interface LocalTime {
   hour: number; // 0-23
@@ -389,10 +391,33 @@ function countMessageField(
     .slice(0, limit);
 }
 
-/** Most edits + deletes, then most edits. Rows with nothing are dropped. */
-export function typoKings(rows: EditDeleteRow[], limit: number): EditDeleteRow[] {
-  return rows
+export interface TypoKingRow {
+  userId: string;
+  edits: number;
+  deletes: number;
+  messages: number;
+  rate: number;
+}
+
+/**
+ * Highest share of messages edited/deleted (edits + deletes per message sent in the month),
+ * then most edits + deletes, then most edits. Users under `minMessages` or with no events are dropped.
+ * The rate is not capped: edits of older messages can push it above 1.
+ */
+export function typoKings(
+  edits: EditDeleteRow[],
+  rows: MessageActivityRow[],
+  limit: number,
+  minMessages = TYPO_MIN_MESSAGES,
+): TypoKingRow[] {
+  const messages = countByUser(rows.map((r) => r.userId));
+  return edits
     .filter((r) => r.edits + r.deletes > 0)
-    .sort((x, y) => y.edits + y.deletes - (x.edits + x.deletes) || y.edits - x.edits || (x.userId < y.userId ? -1 : x.userId > y.userId ? 1 : 0))
+    .map((r) => {
+      const sent = messages.get(r.userId) ?? 0;
+      return { userId: r.userId, edits: r.edits, deletes: r.deletes, messages: sent, rate: sent > 0 ? (r.edits + r.deletes) / sent : 0 };
+    })
+    .filter((r) => r.messages >= minMessages && r.messages > 0)
+    .sort((x, y) => y.rate - x.rate || y.edits + y.deletes - (x.edits + x.deletes) || y.edits - x.edits || (x.userId < y.userId ? -1 : x.userId > y.userId ? 1 : 0))
     .slice(0, limit);
 }

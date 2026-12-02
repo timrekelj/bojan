@@ -9,9 +9,9 @@ import {
   ThumbnailBuilder,
 } from 'discord.js';
 import { renderDailyChart, renderHeatmap } from './chart.js';
-import type { ChannelRow, EditDeleteRow, ReactionCountRow, ReactionPairRow, TopReactedMessageRow, UserRow } from './db.js';
+import type { ChannelRow, ReactionCountRow, ReactionPairRow, TopReactedMessageRow, UserRow } from './db.js';
 import { NO_MENTIONS } from './discord.js';
-import { heatmapPeaks } from './recap.js';
+import { heatmapPeaks, type TypoKingRow } from './recap.js';
 import { fmt, fmtHoursMinutes, leaderboardLines, monthDaySeries, monthLabel, type AwardRow, type CrowdPleaserRow, type MonthBounds } from './stats.js';
 import { BLURPLE, divider, voiceRanked } from './weekly.js';
 
@@ -52,7 +52,7 @@ export interface MonthlyRecapData {
   buddies: { a: string; b: string; ms: number }[];
   novelists: { userId: string; avgWords: number; messages: number }[];
   oneWorders: { userId: string; share: number; oneWord: number; messages: number }[];
-  typoKings: EditDeleteRow[];
+  typoKings: TypoKingRow[];
   /** Most image attachments sent. */
   photographers?: { userId: string; count: number }[];
   /** Most social media links sent. */
@@ -197,7 +197,7 @@ function awardsTexts(data: MonthlyRecapData, cap: number): string[] {
       '',
       award('🤏 One-word replier', 'shortest replies', data.oneWorders.map((r) => `<@${r.userId}> — ${pct(r.share)}`), cap),
       '',
-      award('✏️ Typo king', 'edits & deletes', data.typoKings.map((r) => `<@${r.userId}> — ${count(r.edits, 'edit', 'edits')} · ${count(r.deletes, 'delete', 'deletes')}`), cap),
+      award('✏️ Typo king', 'edits & deletes per message', data.typoKings.map((r) => `<@${r.userId}> — **${Math.round(r.rate * 100)}%** edited · ${count(r.edits, 'edit', 'edits')} · ${count(r.deletes, 'delete', 'deletes')}`), cap),
       '',
       award('📸 Photographer', 'most images sent', (data.photographers ?? []).map((r) => `<@${r.userId}> — ${count(r.count, 'image', 'images')}`), cap),
       '',
