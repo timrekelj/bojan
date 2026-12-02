@@ -21,6 +21,7 @@ import { ChatRunner } from './chat.js';
 import { LimitGate } from './limits.js';
 import { addUsage, sessionUsageWithEstimate, type TokenUsage } from './pricing.js';
 import { NO_MENTIONS, withReply } from '../discord.js';
+import { AGENT_FILES } from './agents.js';
 import { OpenCodeAgent, REPO_DIR, type AgentReply } from './opencode.js';
 import { formatBuildNote, type BuildNoteInfo, type PromptImage, MAX_IMAGES } from './chat-parse.js';
 import { normalizeBuildResult, normalizePlanResult, parseAgentReply, parseModelRef, parsePrUrl, prInfoFromJson, type PrInfo, type PrRef } from './parse.js';
@@ -62,7 +63,7 @@ function excerpt(text: string): string {
 }
 
 /** The part of OpenCodeAgent the runner uses (lets tests plug in a fake). */
-export type AgentApi = Pick<OpenCodeAgent, 'warm' | 'createWorktree' | 'createSession' | 'switchAgent' | 'sessionExists' | 'waitIdle' | 'latestReply' | 'lastIsAssistant' | 'usage' | 'promptAndWait' | 'decide' | 'refreshMain' | 'limitMeters' | 'interrupt'>;
+export type AgentApi = Pick<OpenCodeAgent, 'warm' | 'createWorktree' | 'createSession' | 'switchAgent' | 'sessionExists' | 'waitIdle' | 'latestReply' | 'lastIsAssistant' | 'usage' | 'promptAndWait' | 'decide' | 'refreshMain' | 'limitMeters' | 'interrupt' | 'shell' | 'applySteps'>;
 
 export interface RunnerDeps {
   agent?: AgentApi;
@@ -447,11 +448,21 @@ export class BuilderRunner {
   /** Worktree + planner session for a brand new job. */
   private async setup(job: BuildJob): Promise<BuildJob> {
     const agent = this.getAgent();
-    const modelRef = this.db.getBuilderSettings().model;
+    const settings = this.db.getBuilderSettings();
+    const modelRef = settings.model;
     const model = parseModelRef(modelRef);
     if (!model) throw new Error(`Invalid model setting "${modelRef}" (expected provider/model)`);
     await agent.warm(REPO_DIR);
     const { directory, branch } = await agent.createWorktree(job.id);
+    // Apply the dashboard step caps to this worktree's agent files (0 = unlimited) and keep the
+    // build agent's `git add -A` from staging them. Both are best-effort: the job runs either way.
+    try {
+      await agent.applySteps(directory, 'feature-plan', settings.planSteps);
+      await agent.applySteps(directory, 'feature-build', settings.buildSteps);
+      await agent.shell(directory, `git update-index --assume-unchanged ${Object.values(AGENT_FILES).map((p) => `'${p}'`).join(' ')}`, 30_000);
+    } catch (err) {
+      console.warn(`[builder] guild=${job.guildId} job=${job.id} could not apply step limits:`, err instanceof Error ? err.message : err);
+    }
     await agent.warm(directory);
     const sessionId = await agent.createSession({
       directory,

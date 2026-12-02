@@ -10,7 +10,7 @@ import { buildMonthlyAwardsMessage, buildMonthlyRecapMessage, peakHoursText, typ
 import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
-import { BotDatabase, clampLimitThreshold, type ActivityInput, type MessageActivityRow, type WebSessionRow } from './db.js';
+import { BotDatabase, clampLimitThreshold, clampSteps, DEFAULT_CHAT_STEPS, DEFAULT_PLAN_STEPS, DEFAULT_BUILD_STEPS, MAX_STEPS_LIMIT, type ActivityInput, type MessageActivityRow, type WebSessionRow } from './db.js';
 import { buildActivityMessage, buildLeaderboardMessage } from './cards.js';
 import { awardMessageXp, awardReactionXp, awardVoiceXp, buildLevelUpMessage, levelFromXp, levelProgress, levelTag, STEAM_LEVEL_OUTLINES, STEAM_LEVEL_SHAPES, steamLevelColors, steamLevelOutline, steamLevelShape, levelUpText, reactXpAmount, REACT_XP_CHANCE, rollXp, totalXpForLevel, voiceXpBlocks, voiceXpEligible, VOICE_XP_BLOCK_MS, XP_BACKFILL_PER_MESSAGE, XP_COOLDOWN_MS } from './levels.js';
 import { consumeBotDeleted, markBotDeleted, unmarkBotDeleted } from './botdeletes.js';
@@ -40,7 +40,8 @@ import {
 import { builderBuildButtonId, canUseBuilderButton, parseBuilderButtonId } from './builder/buttons.js';
 import { extractReply, isAuthError, lastConversationIsAssistant } from './builder/opencode.js';
 import { addUsage, estimateCostUsd, goPriceFor, parseGoPrices } from './builder/pricing.js';
-import { parseBuilderForm, parseChatLanguages, parseLimitThreshold } from './builder/form.js';
+import { parseBuilderForm, parseChatLanguages, parseLimitThreshold, parseSteps } from './builder/form.js';
+import { withSteps } from './builder/agents.js';
 import { blockingLimit, formatLimitDenial, LimitGate } from './builder/limits.js';
 import { BUILD_RESUME_PROMPT, canCancel, retryAction, isTransientAgentError, buildPrompt, CONFLICT_SETTLE_MS, FOLLOW_UP_HEADER, followUpPrompt, formatPlannerMessage, shouldHoldPlanReply, buildingActivity, reactionChannelFor, conflictAction, conflictFixPrompt, decideRecovery, freeSlots, guardPlanStatus, pickJobsToStart, planChanged, queuePosition, sortQueue } from './builder/queue.js';
 import { chatThreadNameFor, chunkMessage, FEATURE_REQUEST_QUESTION, BUILD_BUTTON_RULE, formatChatMessage, featureRequestText, formatDecisionInput, formatInitialPrompt, formatJobStatus, formatThreadContext, sinceLastBotMessage, formatTranscript, isFeatureRequest, languageDirective, parseChatReply, pickReplyTarget, replaceBotMention, shouldRunDecision, formatBuildNote, withLanguageRule, withBuildUiRule, withNotes, selectImages } from './builder/chat-parse.js';
@@ -980,8 +981,8 @@ rmSync(dir, { recursive: true, force: true });
     check('route: POST /settings without the challenge field keeps the saved channel', wdb.getSettings(cfg.guildId).challengeChannelId === 'ch5');
     const p2 = await postForm('/free-settings', 'channel=&pingRole=&stores=steam&includeBeta=1');
     check('route: POST /free-settings redirects to #free', p2.status === 302 && p2.headers.get('location') === '/dashboard/settings?freeSaved=1#free' && wdb.getFreeSettings(cfg.guildId).includeBeta === true && wdb.getFreeSettings(cfg.guildId).stores.join() === 'steam');
-    const p3 = await postForm('/builder-settings', 'chatEnabled=1&chatModel=opencode-go%2Fa&chatDecisionModel=opencode-go%2Fb&chatLanguages=English&model=opencode-go%2Fc&maxParallelBuilds=2&limitThreshold=90');
-    check('route: POST /builder-settings redirects to #builder', p3.status === 302 && p3.headers.get('location') === '/dashboard/settings?builderSaved=1#builder' && wdb.getBuilderSettings().limitThreshold === 90 && wdb.getBuilderSettings().maxParallelBuilds === 2);
+    const p3 = await postForm('/builder-settings', 'chatEnabled=1&chatModel=opencode-go%2Fa&chatDecisionModel=opencode-go%2Fb&chatLanguages=English&model=opencode-go%2Fc&maxParallelBuilds=2&limitThreshold=90&chatSteps=0&planSteps=250&buildSteps=400');
+    check('route: POST /builder-settings redirects to #builder', p3.status === 302 && p3.headers.get('location') === '/dashboard/settings?builderSaved=1#builder' && wdb.getBuilderSettings().limitThreshold === 90 && wdb.getBuilderSettings().maxParallelBuilds === 2 && wdb.getBuilderSettings().chatSteps === 0 && wdb.getBuilderSettings().planSteps === 250 && wdb.getBuilderSettings().buildSteps === 400);
     const p4 = await postForm('/builder-settings', 'model=not-a-model-ref');
     check('route: POST /builder-settings error flag keeps the anchor', p4.status === 302 && /^\/dashboard\/settings\?builderError=.+#builder$/.test(p4.headers.get('location') ?? ''), p4.headers.get('location') ?? '');
     const p5 = await postForm('/weekly/send-now', '');
@@ -1323,7 +1324,7 @@ rmSync(dir, { recursive: true, force: true });
     free: { settings: { guildId: G, channelId: 'c1', pingRoleId: 'r1', stores: ['steam'], includeDlc: false, includeBeta: true, includeMobile: false }, roles: [{ id: 'r1', name: 'Gamers' }], webhookEnabled: false, postedCount: 3, flash: null },
     color: { channelId: 'c2', roles: [{ id: 'r1', name: 'Gamers' }, { id: 'cr1', name: 'Red <x>' }], selected: ['cr1'], posted: 1, canManage: true, flash: null },
     builder: {
-      settings: { enabled: true, model: 'opencode-go/m"1', chatEnabled: false, chatModel: 'opencode-go/c', chatDecisionModel: 'opencode-go/d', chatLanguages: ['Slovenian', 'English'], maxParallelBuilds: 2, limitThreshold: 90 },
+      settings: { enabled: true, model: 'opencode-go/m"1', chatEnabled: false, chatModel: 'opencode-go/c', chatDecisionModel: 'opencode-go/d', chatLanguages: ['Slovenian', 'English'], maxParallelBuilds: 2, limitThreshold: 90, chatSteps: 25, planSteps: 50, buildSteps: 0 },
       passwordSet: true,
       agent: { reachable: true, version: '2.4.1', error: null, limits: { rolling: { percent: 12.4, limited: false, resetsAt: T }, weekly: { percent: 80, limited: false, resetsAt: T }, monthly: { percent: 97, limited: true, resetsAt: T } } },
       flash: null,
@@ -1386,6 +1387,8 @@ rmSync(dir, { recursive: true, force: true });
       aiForm.includes('name="chatLanguages" value="Slovenian, English"') && aiForm.includes('name="model" value="opencode-go/m&quot;1"') &&
       aiForm.includes('<input type="number" id="maxParallelBuilds" name="maxParallelBuilds" min="1" max="5" step="1"') && aiForm.includes('value="2"') &&
       aiForm.includes('<input type="number" id="limitThreshold" name="limitThreshold" min="50" max="100" step="1"') && aiForm.includes('value="90"') &&
+      aiForm.includes('<input type="number" id="chatSteps" name="chatSteps" min="0" max="1000" step="1" inputmode="numeric" value="25"') &&
+      aiForm.includes('id="planSteps" name="planSteps" min="0" max="1000" step="1" inputmode="numeric" value="50"') && aiForm.includes('id="buildSteps" name="buildSteps" min="0" max="1000" step="1" inputmode="numeric" value="0"') &&
       (aiForm.match(/class="meter"/g) ?? []).length === 3 && aiForm.includes('97% (limited)') && aiForm.includes('style="width:12%"') && aiForm.includes('left:90%') &&
       setHtmlV.includes('Agent server reachable (v2.4.1)') && setHtmlV.includes('OPENCODE_PASSWORD set'),
   );
@@ -1393,7 +1396,7 @@ rmSync(dir, { recursive: true, force: true });
     'settingsPage: section nav, labels tied to inputs, flash, no live polling without Dokploy',
     setHtmlV.includes('<nav class="secnav" aria-label="Settings sections">') &&
       ['weekly', 'embeds', 'leveling', 'challenge-posting', 'colors', 'free', 'builder'].every((id) => setHtmlV.includes(`<a href="#${id}">`) && setHtmlV.includes(` id="${id}"`)) &&
-      ['statsChannel', 'timezone', 'levelupChannel', 'challengeChannel', 'freeChannel', 'freeRole', 'chatModel', 'chatDecisionModel', 'chatLanguages', 'builderModel', 'maxParallelBuilds', 'limitThreshold'].every((id) => setHtmlV.includes(`<label for="${id}">`) && setHtmlV.includes(` id="${id}"`)) &&
+      ['statsChannel', 'timezone', 'levelupChannel', 'challengeChannel', 'freeChannel', 'freeRole', 'chatModel', 'chatDecisionModel', 'chatLanguages', 'chatSteps', 'builderModel', 'maxParallelBuilds', 'limitThreshold', 'planSteps', 'buildSteps'].every((id) => setHtmlV.includes(`<label for="${id}">`) && setHtmlV.includes(` id="${id}"`)) &&
       setHtmlV.includes('<div class="flash" role="status">Settings saved.</div>') && setHtmlV.includes("searchParams.delete('saved')") &&
       setHtmlV.includes('<a href="/dashboard/settings" aria-current="page">') && (setHtmlV.match(/<h1/g) ?? []).length === 1 &&
       !setHtmlV.includes('data-live=') && !setHtmlV.includes(LIVE_SCRIPT) && !setHtmlV.includes('id="livestat"'),
@@ -1730,19 +1733,23 @@ rmSync(dir, { recursive: true, force: true });
   // DB: build_jobs + settings
   const bdb = new BotDatabase(join(mkdtempSync(join(tmpdir(), 'bojan-builder-')), 'b.db'));
   check('builder settings defaults', !bdb.getBuilderSettings().enabled && bdb.getBuilderSettings().model === 'opencode-go/glm-5.3' && !bdb.getBuilderSettings().chatEnabled && bdb.getBuilderSettings().chatModel === 'opencode-go/glm-5.3-flash' && bdb.getBuilderSettings().chatLanguages.length === 0);
-  bdb.setBuilderSettings({ enabled: true, model: ' prov/model ', chatEnabled: true, chatModel: ' p/chat ', chatDecisionModel: ' p/decide ', chatLanguages: ['Slovenian', 'English'], maxParallelBuilds: 3, limitThreshold: 95 });
+  bdb.setBuilderSettings({ enabled: true, model: ' prov/model ', chatEnabled: true, chatModel: ' p/chat ', chatDecisionModel: ' p/decide ', chatLanguages: ['Slovenian', 'English'], maxParallelBuilds: 3, limitThreshold: 95, chatSteps: 0, planSteps: 250, buildSteps: 1200 });
   check('decision model setting: default, roundtrip', new BotDatabase(join(mkdtempSync(join(tmpdir(), 'bojan-dm-')), 'd.db')).getBuilderSettings().chatDecisionModel === 'opencode-go/jev-1.14' && bdb.getBuilderSettings().chatDecisionModel === 'p/decide');
   check('builder settings roundtrip', bdb.getBuilderSettings().enabled && bdb.getBuilderSettings().model === 'prov/model' && bdb.getBuilderSettings().chatEnabled && bdb.getBuilderSettings().chatModel === 'p/chat' && JSON.stringify(bdb.getBuilderSettings().chatLanguages) === JSON.stringify(['Slovenian', 'English']));
-  bdb.setBuilderSettings({ enabled: false, model: '', chatEnabled: false, chatModel: '', chatDecisionModel: '', chatLanguages: [], maxParallelBuilds: 99, limitThreshold: 95 });
+  bdb.setBuilderSettings({ enabled: false, model: '', chatEnabled: false, chatModel: '', chatDecisionModel: '', chatLanguages: [], maxParallelBuilds: 99, limitThreshold: 95, chatSteps: 60, planSteps: 120, buildSteps: 300 });
   check('builder settings: empty decision model falls back to default', bdb.getBuilderSettings().chatDecisionModel === 'opencode-go/jev-1.14');
   check('builder settings: empty models fall back to defaults', !bdb.getBuilderSettings().enabled && bdb.getBuilderSettings().model === 'opencode-go/glm-5.3' && bdb.getBuilderSettings().chatModel === 'opencode-go/glm-5.3-flash' && bdb.getBuilderSettings().chatLanguages.length === 0);
   bdb.setState('chat:languages', 'not json');
   check('chat languages: invalid state means no constraint', bdb.getBuilderSettings().chatLanguages.length === 0);
   bdb.setState('chat:languages', '["ok", 7, " "]');
   check('chat languages: only valid strings survive the state roundtrip', JSON.stringify(bdb.getBuilderSettings().chatLanguages) === JSON.stringify(['ok']));
-  bdb.setBuilderSettings({ enabled: false, model: '', chatEnabled: false, chatModel: '', chatDecisionModel: '', chatLanguages: ['Slovenian', 'English'], maxParallelBuilds: 99, limitThreshold: 95 });
+  bdb.setBuilderSettings({ enabled: false, model: '', chatEnabled: false, chatModel: '', chatDecisionModel: '', chatLanguages: ['Slovenian', 'English'], maxParallelBuilds: 99, limitThreshold: 95, chatSteps: 5, planSteps: 5, buildSteps: 5 });
   check('no active job initially', bdb.activeBuildJobInThread('t1') === null && bdb.recentBuildJobs(G, 100).length === 0);
   check('builder settings: maxParallelBuilds default 1, roundtrip, clamped', new BotDatabase(join(mkdtempSync(join(tmpdir(), 'bojan-mp-')), 'm.db')).getBuilderSettings().maxParallelBuilds === 1 && bdb.getBuilderSettings().maxParallelBuilds === 5);
+  check('builder settings: step limits default 60/120/300', (() => { const s = new BotDatabase(join(mkdtempSync(join(tmpdir(), 'bojan-st-')), 's.db')).getBuilderSettings(); return s.chatSteps === 60 && s.planSteps === 120 && s.buildSteps === 300; })());
+  bdb.setBuilderSettings({ enabled: false, model: '', chatEnabled: false, chatModel: '', chatDecisionModel: '', chatLanguages: [], maxParallelBuilds: 1, limitThreshold: 95, chatSteps: 0, planSteps: 250, buildSteps: 5000 });
+  check('builder settings: step limits roundtrip, 0 means unlimited and 5000 clamps to 1000', bdb.getBuilderSettings().chatSteps === 0 && bdb.getBuilderSettings().planSteps === 250 && bdb.getBuilderSettings().buildSteps === MAX_STEPS_LIMIT && bdb.getBuilderSettings().buildSteps === 1000);
+  check('builder settings: negative step limits clamp to 0', (() => { bdb.setState('chat:steps', '-3'); return bdb.getBuilderSettings().chatSteps === 0; })());
   const j1 = bdb.createBuildJob({ guildId: G, threadId: 't1', channelId: 'c1', requesterId: 'u1', request: 'add ping' }, 1000);
   check('createBuildJob defaults', j1.id > 0 && j1.status === 'planning' && j1.tokensInput === 0 && j1.costUsd === 0 && j1.sessionId === null && j1.createdAt === 1000);
   check('getBuildJobByThread / active', bdb.getBuildJobByThread('t1')?.id === j1.id && bdb.getBuildJobByThread('nope') === null && bdb.activeBuildJobInThread('t1')?.id === j1.id);
@@ -1823,8 +1830,8 @@ rmSync(dir, { recursive: true, force: true });
   check('goPriceFor: only opencode-go/*', goPriceFor('opencode-go/glm-5.3', prices) === glm && goPriceFor('anthropic/glm-5.3', prices) === null && goPriceFor('opencode-go/none', prices) === null && goPriceFor(null, prices) === null);
 
   // Settings form
-  const cur = { enabled: false, model: 'opencode-go/glm-5.3', chatEnabled: false, chatModel: 'opencode-go/glm-5.3-flash', chatDecisionModel: 'opencode-go/jev-1.14', chatLanguages: [] as string[], maxParallelBuilds: 1, limitThreshold: 95 };
-  check('parseBuilderForm: valid', JSON.stringify(parseBuilderForm({ enabled: '1', model: ' p/m ', chatEnabled: '1', chatModel: 'q/c' }, cur)) === JSON.stringify({ settings: { enabled: true, model: 'p/m', chatEnabled: true, chatModel: 'q/c', chatDecisionModel: 'opencode-go/jev-1.14', chatLanguages: [], maxParallelBuilds: 1, limitThreshold: 95 }, modelError: null }));
+  const cur = { enabled: false, model: 'opencode-go/glm-5.3', chatEnabled: false, chatModel: 'opencode-go/glm-5.3-flash', chatDecisionModel: 'opencode-go/jev-1.14', chatLanguages: [] as string[], maxParallelBuilds: 1, limitThreshold: 95, chatSteps: 60, planSteps: 120, buildSteps: 300 };
+  check('parseBuilderForm: valid', JSON.stringify(parseBuilderForm({ enabled: '1', model: ' p/m ', chatEnabled: '1', chatModel: 'q/c' }, cur)) === JSON.stringify({ settings: { enabled: true, model: 'p/m', chatEnabled: true, chatModel: 'q/c', chatDecisionModel: 'opencode-go/jev-1.14', chatLanguages: [], maxParallelBuilds: 1, limitThreshold: 95, chatSteps: 60, planSteps: 120, buildSteps: 300 }, modelError: null }));
   check('parseBuilderForm: decision model valid / empty -> default / invalid keeps current + error', parseBuilderForm({ chatDecisionModel: ' a/b ' }, cur).settings.chatDecisionModel === 'a/b' && parseBuilderForm({ chatDecisionModel: '' }, { ...cur, chatDecisionModel: 'x/y' }).settings.chatDecisionModel === 'opencode-go/jev-1.14' && (() => { const r = parseBuilderForm({ chatDecisionModel: 'bad model' }, { ...cur, chatDecisionModel: 'x/y' }); return r.settings.chatDecisionModel === 'x/y' && r.modelError !== null && r.modelError.startsWith('Decision model'); })());
   check('parseBuilderForm: invalid model keeps current + error', (() => { const r = parseBuilderForm({ model: 'nomodel' }, { ...cur, enabled: true, model: 'x/y' }); return !r.settings.enabled && r.settings.model === 'x/y' && r.modelError !== null; })());
   check('parseBuilderForm: invalid chat model keeps current + error', (() => { const r = parseBuilderForm({ chatEnabled: '1', chatModel: 'bad model/x' }, { ...cur, chatModel: 'x/chat' }); return r.settings.chatEnabled && r.settings.chatModel === 'x/chat' && r.modelError !== null && r.modelError.startsWith('Chat model'); })());
@@ -1840,6 +1847,14 @@ rmSync(dir, { recursive: true, force: true });
   check('clampLimitThreshold: 50..100, default 95', clampLimitThreshold(95) === 95 && clampLimitThreshold(50) === 50 && clampLimitThreshold(20) === 50 && clampLimitThreshold(120) === 100 && clampLimitThreshold(94.6) === 95 && clampLimitThreshold(NaN) === 95);
   check('parseLimitThreshold: parsed, clamped, invalid keeps current', parseLimitThreshold('90', 95) === 90 && parseLimitThreshold('20', 95) === 50 && parseLimitThreshold('200', 95) === 100 && parseLimitThreshold('abc', 80) === 80 && parseLimitThreshold(undefined, 80) === 80 && parseLimitThreshold('95.5', 80) === 80);
   check('parseBuilderForm: limitThreshold parsed', parseBuilderForm({ limitThreshold: '85' }, cur).settings.limitThreshold === 85 && parseBuilderForm({ limitThreshold: '10' }, cur).settings.limitThreshold === 50 && parseBuilderForm({}, { ...cur, limitThreshold: 90 }).settings.limitThreshold === 90);
+  check('clampSteps: 0..1000, default fallback', clampSteps(0) === 0 && clampSteps(5000) === 1000 && clampSteps(NaN) === DEFAULT_CHAT_STEPS && clampSteps(NaN, DEFAULT_BUILD_STEPS) === DEFAULT_BUILD_STEPS && clampSteps(-7) === 0 && clampSteps(120.9) === 120 && MAX_STEPS_LIMIT === 1000);
+  check('parseSteps: parsed, clamped, invalid/empty keeps current', parseSteps('0', 60) === 0 && parseSteps('250', 60) === 250 && parseSteps('5000', 60) === 1000 && parseSteps('', 60) === 60 && parseSteps('x', 60) === 60 && parseSteps(undefined, 45) === 45 && parseSteps('12.5', 45) === 45);
+  check('parseBuilderForm: step limits parsed', parseBuilderForm({ chatSteps: '0', planSteps: '250', buildSteps: '9999' }, cur).settings.chatSteps === 0 && parseBuilderForm({ chatSteps: '0', planSteps: '250', buildSteps: '9999' }, cur).settings.planSteps === 250 && parseBuilderForm({ planSteps: '250', buildSteps: '9999' }, cur).settings.buildSteps === 1000 && parseBuilderForm({}, { ...cur, chatSteps: 7 }).settings.chatSteps === 7);
+  const agentMd = '---\ndescription: Test agent\nmodel: p/m\nsteps: 40\n---\n\nBody line\n';
+  check('withSteps: replaces the steps line, keeps the rest', (() => { const out = withSteps(agentMd, 100); return out === '---\ndescription: Test agent\nmodel: p/m\nsteps: 100\n---\n\nBody line\n' && out.split('\n').length === agentMd.split('\n').length; })());
+  check('withSteps: unchanged text is returned as-is', withSteps(agentMd, 40) === agentMd && withSteps('no frontmatter\nsteps: 40\n', 100) === 'no frontmatter\nsteps: 40\n');
+  check('withSteps: inserts when missing (after other frontmatter)', withSteps('---\nmodel: p/m\n---\nbody\n', 30) === '---\nmodel: p/m\nsteps: 30\n---\nbody\n');
+  check('withSteps: 0 removes the line (unlimited)', withSteps(agentMd, 0) === '---\ndescription: Test agent\nmodel: p/m\n---\n\nBody line\n' && withSteps('---\nmodel: p/m\n---\nbody\n', 0) === '---\nmodel: p/m\n---\nbody\n');
   const meter = (percent: number, resetsAt: number, limited = false) => ({ percent, limited, resetsAt });
   const limitsAt = (rolling: number, weekly: number, monthly: number, t = now) => ({ rolling: meter(rolling, t + H), weekly: meter(weekly, t + 2 * D), monthly: meter(monthly, t + 20 * D) });
   check('blockingLimit: below threshold and missing limits allow', blockingLimit(null, 95) === null && blockingLimit({}, 95) === null && blockingLimit(limitsAt(94, 0, 0), 95) === null && blockingLimit(limitsAt(0, 0, 0), 50) === null);

@@ -1775,6 +1775,7 @@ export function builderSection(d: Pick<SettingsPageData, 'builder' | 'settings'>
         ${row({ id: 'chatModel', label: 'Chat model', help: 'provider/model, e.g. opencode-go/glm-5.3-flash. Applies to new chats.', control: textEl('chatModel', 'chatModel', b.settings.chatModel, true) })}
         ${row({ id: 'chatDecisionModel', label: 'Decision model', help: 'provider/model of an OpenCode decision model, e.g. opencode-go/jev-1.14. Detects feature requests before the chat agent runs.', control: textEl('chatDecisionModel', 'chatDecisionModel', b.settings.chatDecisionModel, true) })}
         ${row({ id: 'chatLanguages', label: 'Chat languages', help: 'Comma-separated language names, e.g. Slovenian, English. The assistant replies only in these; empty means any language.', control: textEl('chatLanguages', 'chatLanguages', b.settings.chatLanguages.join(', '), false) })}
+        ${row({ id: 'chatSteps', label: 'Chat steps', help: 'Agent iterations per turn, 0 = unlimited. Up to 1000; applies to new chats.', control: numberEl('chatSteps', 'chatSteps', b.settings.chatSteps, 0, 1000) })}
       </div>
       <h3 class="group-h">Feature requests</h3>
       <div class="rows">
@@ -1782,6 +1783,8 @@ export function builderSection(d: Pick<SettingsPageData, 'builder' | 'settings'>
         ${row({ id: 'builderModel', label: 'Build model', help: 'provider/model, e.g. opencode-go/glm-5.3. Applies to new requests.', control: textEl('builderModel', 'model', b.settings.model, true) })}
         ${row({ id: 'maxParallelBuilds', label: 'Parallel builds', help: '1–5. Requests can be planned in parallel; approved ones wait in a queue until fewer than this many are building. More than 1 risks merge conflicts between PRs (each conflicted PR gets one automatic fix attempt).', control: numberEl('maxParallelBuilds', 'maxParallelBuilds', b.settings.maxParallelBuilds, 1, 5) })}
         ${row({ id: 'limitThreshold', label: 'Refuse AI requests at (% of Go limit)', help: '50–100, default 95. While any OpenCode Go limit (5h, weekly, monthly) is at or above this percentage, chat messages, feature requests and new builds are refused with the reset time. 100 only refuses a fully exhausted limit.', control: numberEl('limitThreshold', 'limitThreshold', b.settings.limitThreshold, 50, 100) })}
+        ${row({ id: 'planSteps', label: 'Plan steps', help: 'Agent iterations per planning turn, 0 = unlimited. Up to 1000; applies to new requests.', control: numberEl('planSteps', 'planSteps', b.settings.planSteps, 0, 1000) })}
+        ${row({ id: 'buildSteps', label: 'Build steps', help: 'Agent iterations per build turn, 0 = unlimited. Up to 1000; applies to new requests.', control: numberEl('buildSteps', 'buildSteps', b.settings.buildSteps, 0, 1000) })}
       </div>
       ${limits}
       <div class="savebar"><a class="btn ghost" href="/dashboard/requests">View chats and requests</a><button type="submit">Save AI assistant settings</button></div>

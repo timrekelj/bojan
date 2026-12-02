@@ -5,8 +5,14 @@ import type { GoLimits } from './limits.js';
 import type { TokenUsage } from './pricing.js';
 import { branchName, worktreeDirFor, type ModelRef } from './parse.js';
 import type { PromptImage } from './chat-parse.js';
+import { AGENT_FILES, withSteps, type AgentName } from './agents.js';
 
 export const REPO_DIR = '/workspace/bojan';
+
+/** Single-quote a shell argument (paths and base64 payloads; portable enough for the agent container). */
+function shellQuote(value: string): string {
+  return `'${value.replace(/'/g, `'\\''`)}'`;
+}
 
 export interface AgentReply {
   /** Id of the assistant message the reply came from (null when there is none). */
@@ -163,6 +169,26 @@ export class OpenCodeAgent {
       throw new Error(`shell command failed (${status}, exit ${exit ?? '?'}): ${out.data.output.slice(-600)}`);
     }
     return out.data.output;
+  }
+
+  /** Read a UTF-8 file of the checkout (path relative to `directory`). */
+  async readTextFile(directory: string, path: string): Promise<string> {
+    const out = await this.shell(directory, `base64 -w0 -- ${shellQuote(path)}`);
+    return Buffer.from(out.trim(), 'base64').toString('utf8');
+  }
+
+  /** Overwrite a file of the checkout with UTF-8 `text` (the payload travels base64-encoded). */
+  async writeTextFile(directory: string, path: string, text: string): Promise<void> {
+    const payload = Buffer.from(text, 'utf8').toString('base64');
+    await this.shell(directory, `printf %s ${shellQuote(payload)} | base64 -d > ${shellQuote(path)}`);
+  }
+
+  /** Write the agent's `steps:` frontmatter (0 = unlimited); no write when it already matches. */
+  async applySteps(directory: string, agent: AgentName, steps: number): Promise<void> {
+    const path = AGENT_FILES[agent];
+    const before = await this.readTextFile(directory, path);
+    const after = withSteps(before, steps);
+    if (after !== before) await this.writeTextFile(directory, path, after);
   }
 
   /**
