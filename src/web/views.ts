@@ -7,6 +7,7 @@ import { ALL_STORES, STORE_LABELS, type FreeSettings } from '../freegames/types.
 import type { DeployStatus } from '../dokploy.js';
 import type { TranscriptEntry, TranscriptPart } from '../builder/transcript.js';
 import { CHALLENGE_EVENT_LABELS, challengeEventText, formatChallengeTarget, formatChallengeValue, MAX_CHALLENGE_GOALS, type ChallengeStatus, type ChallengeWizardStep, type ChallengeDraft, type ProgressRow } from '../challenges/form.js';
+import { DEFAULT_NUDGE_TEXT } from '../challenges/nudge.js';
 import { CHALLENGE_AGGREGATIONS, aggregationLabel, CHALLENGE_METRICS, goalName, isManualMetric, isTimeMetric, metricLabel, metricTargetUnit, type ChallengeAggregation, type ChallengeMetric } from '../challenges/types.js';
 import { canCancel, retryAction } from '../builder/queue.js';
 
@@ -1278,9 +1279,13 @@ function generalForm(d: SettingsPageData): string {
     <section class="card" id="challenge-posting" aria-labelledby="h-challenge-posting"><div class="card-head"><h2 id="h-challenge-posting">Challenge posts</h2></div><p class="card-sub">Every new challenge is posted here: a forum channel gets one post per challenge, a text channel one message per challenge.</p>
       <div class="rows">
         ${row({ id: 'challengeChannel', label: 'Channel', help: 'Used by every new challenge; existing ones stay where they were posted.', control: selectEl('challengeChannel', 'challengeChannel', `<option value="">— not set —</option>${challengeChanOpts}`) })}
+        ${toggleRow('challengeNudgeEnabled', s.challengeNudgeEnabled, 'Ping members who go quiet', 'Public mention in the challenge thread/channel once a joined member’s progress stalls, repeating until it moves again.')}
+        ${row({ id: 'challengeNudgeIdleHours', label: 'Hours before the first ping', help: '1–168 hours without any progress.', control: numberEl('challengeNudgeIdleHours', 'challengeNudgeIdleHours', s.challengeNudgeIdleHours, 1, 168) })}
+        ${row({ id: 'challengeNudgeRepeatHours', label: 'Hours between pings', help: '1–24 hours while progress stays flat.', control: numberEl('challengeNudgeRepeatHours', 'challengeNudgeRepeatHours', s.challengeNudgeRepeatHours, 1, 24) })}
+        ${row({ id: 'challengeNudgeText', label: 'Nudge message', help: 'Placeholders: {user} (mention), {name}, {challenge}, {goals}, {hours}, {count}. Empty uses the default text.', control: textEl('challengeNudgeText', 'challengeNudgeText', s.challengeNudgeText || DEFAULT_NUDGE_TEXT, false) })}
       </div>
     </section>
-    <div class="savebar"><span class="muted">Saves weekly &amp; monthly stats, link embeds, leveling and challenge posts together.</span><button type="submit">Save settings</button></div>
+    <div class="savebar"><span class="muted">Saves weekly &amp; monthly stats, link embeds, leveling, challenge posts and inactivity nudges together.</span><button type="submit">Save settings</button></div>
   </form><form id="send-now-form" method="post" action="/weekly/send-now"></form><form id="monthly-send-now-form" method="post" action="/monthly/send-now"></form></div>`;
 }
 

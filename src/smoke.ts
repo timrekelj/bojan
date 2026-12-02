@@ -21,6 +21,7 @@ import { buildChallengeCard } from './challenges/cards.js';
 import { createAndPostChallenge, isForumChannelType } from './challenges/actions.js';
 import { CHALLENGE_EVENT_LABELS, challengeButtonId, challengeEventText, challengeLogId, challengeStatus, challengeWindow, dayEndMs, dayStartMs, defaultEndDate, emptyDraft, formatChallengeTarget, formatChallengeValue, goalRemaining, goalShare, goalTargetValue, MAX_SET_VALUE, overallRankProgress, parseChallengeButtonId, parseChallengeLogId, parseEntryValue, parseGoal, parseWizardStep, rankProgress, shouldFlagEntry } from './challenges/form.js';
 import { CHALLENGE_AGGREGATIONS, aggregationLabel, CHALLENGE_METRICS, goalName, isChallengeAggregation, isManualMetric, isTimeMetric, metricLabel, metricTargetUnit } from './challenges/types.js';
+import { DEFAULT_NUDGE_TEXT, HOUR_MS, nextNudge, parseNudgeSettings, parseNudgeText, parseSnapshot, renderNudgeText, snapshotMoved } from './challenges/nudge.js';
 import { ALL_STORES, type FreeGame, type FreeSettings } from './freegames/types.js';
 import { parseFreeForm } from './freegames/form.js';
 import { builderSection, challengeDetailPage, challengeMetaGrid, challengesPage, challengeTabs, chromeParts, CLOUDS_URL, CLOUDS_VERSION, dashboardPage, deployPill, emojiGlyph, emojiHref, emojiList, emojiSection, errorPage, faviconSvg, fmtAgo, channelLeaderboard, healthPills, leaderboard, levelBadge, levelBar, LIVE_SCRIPT, loginPage, logsPage, logsParts, medalFor, overviewHref, overviewParts, parseExpand, pickEmoji, requestsParts, settingsPage, toggleExpand, weekTabs, youSection, type ChallengeDetailData, type ChallengesPageData, type EmojiSectionData, type OverviewData, type SettingsPageData } from './web/views.js';
@@ -109,14 +110,59 @@ check(
 const s = db.getSettings(G);
 check('default settings', s.weeklyEnabled && s.weeklyDay === 1 && s.weeklyHour === 9 && s.timezone === 'UTC' && s.embedChannels.length === 0);
 check('default challenge channel', s.challengeChannelId === null);
-db.saveSettings({ ...s, statsChannelId: 'chan9', weeklyDay: 5, weeklyHour: 18, timezone: 'Europe/Ljubljana', embedChannels: ['c1', 'c2'], challengeChannelId: 'ch9' });
+check('default challenge nudge settings', s.challengeNudgeEnabled && s.challengeNudgeIdleHours === 24 && s.challengeNudgeRepeatHours === 2 && s.challengeNudgeText === '');
+db.saveSettings({ ...s, statsChannelId: 'chan9', weeklyDay: 5, weeklyHour: 18, timezone: 'Europe/Ljubljana', embedChannels: ['c1', 'c2'], challengeChannelId: 'ch9', challengeNudgeEnabled: false, challengeNudgeIdleHours: 12, challengeNudgeRepeatHours: 3, challengeNudgeText: 'Wake up {user}' });
 const s2 = db.getSettings(G);
 check('settings roundtrip', s2.statsChannelId === 'chan9' && s2.weeklyDay === 5 && s2.weeklyHour === 18 && s2.timezone === 'Europe/Ljubljana' && s2.embedChannels.join() === 'c1,c2' && s2.challengeChannelId === 'ch9');
+check('settings roundtrip: challenge nudges', s2.challengeNudgeEnabled === false && s2.challengeNudgeIdleHours === 12 && s2.challengeNudgeRepeatHours === 3 && s2.challengeNudgeText === 'Wake up {user}');
 const rawSettings = new DatabaseSync(join(dir, 'test.db'));
 rawSettings.prepare('UPDATE settings SET embed_channels = ? WHERE guild_id = ?').run('{not json', G);
 rawSettings.close();
 check('settings tolerate invalid embed_channels JSON', db.getSettings(G).embedChannels.length === 0);
 check('default leveling settings', s.levelingEnabled && s.levelupChannelId === null);
+
+// ---- challenge inactivity nudges ---------------------------------------
+const nudgeCfg = { enabled: true, idleHours: 24, repeatHours: 2, text: '' };
+const nudgeT0 = 10_000_000;
+const nudgeBase = nextNudge(null, { 1: 0 }, nudgeT0, nudgeCfg);
+check('nudge: first check only records a baseline', nudgeBase.nudge === null && nudgeBase.state.lastActiveAt === nudgeT0 && nudgeBase.state.lastNudgeAt === null && nudgeBase.state.nudgeCount === 0);
+const nudge23 = nextNudge(nudgeBase.state, { 1: 0 }, nudgeT0 + 23 * HOUR_MS, nudgeCfg);
+check('nudge: nothing after 23 idle hours', nudge23.nudge === null && nudge23.state.lastActiveAt === nudgeT0);
+const nudge24 = nextNudge(nudgeBase.state, { 1: 0 }, nudgeT0 + 24 * HOUR_MS, nudgeCfg);
+check('nudge: first ping after 24 idle hours', nudge24.nudge?.count === 1 && nudge24.nudge?.idleMs === 24 * HOUR_MS && nudge24.state.lastNudgeAt === nudgeT0 + 24 * HOUR_MS && nudge24.state.lastActiveAt === nudgeT0);
+const nudge25 = nextNudge(nudge24.state, { 1: 0 }, nudgeT0 + 25 * HOUR_MS, nudgeCfg);
+check('nudge: no double ping before the repeat window', nudge25.nudge === null && nudge25.state.nudgeCount === 1);
+const nudge26 = nextNudge(nudge24.state, { 1: 0 }, nudgeT0 + 26 * HOUR_MS, nudgeCfg);
+check('nudge: repeats after 2 hours with an incremented count', nudge26.nudge?.count === 2 && nudge26.state.lastNudgeAt === nudgeT0 + 26 * HOUR_MS);
+const nudgeMoved = nextNudge(nudge24.state, { 1: 7 }, nudgeT0 + 27 * HOUR_MS, nudgeCfg);
+check('nudge: progress clears the idle timer and the count', nudgeMoved.nudge === null && nudgeMoved.state.lastActiveAt === nudgeT0 + 27 * HOUR_MS && nudgeMoved.state.lastNudgeAt === null && nudgeMoved.state.nudgeCount === 0 && nudgeMoved.state.snapshot[1] === 7);
+const nudgePrev = nextNudge(nudgeBase.state, { 1: 5 }, nudgeT0 + HOUR_MS, nudgeCfg);
+const nudgeDown = nextNudge(nudgePrev.state, { 1: 4 }, nudgeT0 + 24 * HOUR_MS, nudgeCfg);
+check('nudge: a decrease does not count as progress', nudgeDown.nudge === null && nudgeDown.state.lastActiveAt === nudgeT0 + HOUR_MS && nudgeDown.state.snapshot[1] === 4);
+check('snapshotMoved: increases only, per goal', snapshotMoved({ 1: 5 }, { 1: 5, 2: 0 }) === false && snapshotMoved({ 1: 5 }, { 1: 4 }) === false && snapshotMoved({ 1: 5 }, { 1: 6 }) === true && snapshotMoved({}, { 3: 1 }) === true);
+check('parseSnapshot: numbers only, malformed -> empty', JSON.stringify(parseSnapshot('{"2":5,"x":3,"1":"a","0":9}')) === '{"2":5}' && JSON.stringify(parseSnapshot('nope')) === '{}' && JSON.stringify(parseSnapshot('[1]')) === '{}' && JSON.stringify(parseSnapshot(null)) === '{}');
+check('parseNudgeText: trims, caps and falls back', parseNudgeText('  hi there  ') === 'hi there' && parseNudgeText('   ') === DEFAULT_NUDGE_TEXT && parseNudgeText(null) === DEFAULT_NUDGE_TEXT && parseNudgeText('x'.repeat(600)).length === 500);
+check('parseNudgeSettings: clamps hours, keeps booleans and text', JSON.stringify(parseNudgeSettings({ enabled: '1', idleHours: '200', repeatHours: '0', text: ' yo ' })) === JSON.stringify({ enabled: true, idleHours: 168, repeatHours: 1, text: 'yo' }) &&
+  JSON.stringify(parseNudgeSettings({ enabled: 0, idleHours: 'x', repeatHours: 99 }, nudgeCfg)) === JSON.stringify({ enabled: false, idleHours: 24, repeatHours: 24, text: '' }));
+const nudgeRendered = renderNudgeText('{user} · {name} · {challenge} · {goals} · {hours}h · #{count}', { userId: 'u1', name: 'Ann', challenge: 'Push-ups', goals: 'Push-ups 120', hours: 26, count: 2 });
+check('renderNudgeText: placeholders and mention', nudgeRendered === '<@u1> · Ann · Push-ups · Push-ups 120 · 26h · #2');
+check('renderNudgeText: empty template uses the default, output capped', renderNudgeText('', { userId: 'u1', name: 'A', challenge: 'C', goals: 'g', hours: 1, count: 1 }).includes('<@u1>') && renderNudgeText('x'.repeat(3000), { userId: 'u1', name: 'A', challenge: 'C', goals: 'g', hours: 1, count: 1 }).length === 1900);
+const nudgeChallenge = db.createChallenge({ guildId: G, name: 'Nudge test', description: '', metric: 'messages', activityName: null, target: 0, startsAt: now, endsAt: now + 86_400_000, channelId: 'c1', rewardRoleId: null, createdBy: 'alice' }, now);
+db.saveChallengeNudge({ challengeId: nudgeChallenge.id, userId: 'alice', lastActiveAt: now, lastNudgeAt: null, nudgeCount: 0, snapshot: '{"1":2}' });
+const nudgeRow = db.challengeNudges(nudgeChallenge.id).find((r) => r.userId === 'alice');
+check('nudge DB: row roundtrip', nudgeRow?.lastActiveAt === now && nudgeRow?.lastNudgeAt === null && nudgeRow?.snapshot === '{"1":2}');
+db.saveChallengeNudge({ challengeId: nudgeChallenge.id, userId: 'alice', lastActiveAt: now, lastNudgeAt: now + 1000, nudgeCount: 1, snapshot: '{}' });
+const nudgeUpsert = db.challengeNudges(nudgeChallenge.id);
+check('nudge DB: upsert keeps one row per member', nudgeUpsert.length === 1 && nudgeUpsert[0]?.lastNudgeAt === now + 1000 && nudgeUpsert[0]?.nudgeCount === 1);
+check('nudge DB: delete removes one member', db.deleteChallengeNudge(nudgeChallenge.id, 'alice') && db.challengeNudges(nudgeChallenge.id).length === 0);
+db.saveChallengeNudge({ challengeId: nudgeChallenge.id, userId: 'alice', lastActiveAt: now, lastNudgeAt: null, nudgeCount: 0, snapshot: '{}' });
+db.saveChallengeNudge({ challengeId: nudgeChallenge.id, userId: 'bob', lastActiveAt: now, lastNudgeAt: null, nudgeCount: 0, snapshot: '{}' });
+db.clearChallengeNudges(nudgeChallenge.id);
+check('nudge DB: clear empties the challenge; deleting the challenge cascades', db.challengeNudges(nudgeChallenge.id).length === 0);
+db.saveChallengeNudge({ challengeId: nudgeChallenge.id, userId: 'alice', lastActiveAt: now, lastNudgeAt: null, nudgeCount: 0, snapshot: '{}' });
+db.deleteChallenge(nudgeChallenge.id);
+check('nudge DB: deleting the challenge removes its nudge rows', db.challengeNudges(nudgeChallenge.id).length === 0);
+check('nudge event label and text', CHALLENGE_EVENT_LABELS.nudge === 'Nudged' && challengeEventText('nudge', 'Ann', '#2 · 26h idle') === 'Ann nudged · #2 · 26h idle');
 
 // ---- leveling (MEE6-style XP) ------------------------------------------
 check('level thresholds', totalXpForLevel(0) === 0 && totalXpForLevel(1) === 100 && totalXpForLevel(2) === 300 && totalXpForLevel(3) === 600);
@@ -976,13 +1022,16 @@ rmSync(dir, { recursive: true, force: true });
     const liveEmojiRes = await get('/dashboard/live?view=emojis');
     check('route: /dashboard/live?view=emojis is gone', liveEmojiRes.status === 400);
 
-    const p1 = await postForm('/settings', 'weeklyEnabled=1&monthlyEnabled=1&statsChannel=c1&weeklyDay=3&weeklyHour=18&timezone=Europe%2FLjubljana&embedChannels=c1&embedChannels=c2&levelingEnabled=1&levelupChannel=&challengeChannel=ch5');
+    const p1 = await postForm('/settings', 'weeklyEnabled=1&monthlyEnabled=1&statsChannel=c1&weeklyDay=3&weeklyHour=18&timezone=Europe%2FLjubljana&embedChannels=c1&embedChannels=c2&levelingEnabled=1&levelupChannel=&challengeChannel=ch5&challengeNudgeEnabled=1&challengeNudgeIdleHours=12&challengeNudgeRepeatHours=3&challengeNudgeText=Wake+up+%7Buser%7D');
     const saved = wdb.getSettings(cfg.guildId);
     check('route: POST /settings saves and redirects to the settings page', p1.status === 302 && p1.headers.get('location') === '/dashboard/settings?saved=1' && saved.weeklyDay === 3 && saved.weeklyHour === 18 && saved.statsChannelId === 'c1' && saved.embedChannels.join() === 'c1,c2' && saved.levelingEnabled && saved.levelupChannelId === null && saved.challengeChannelId === 'ch5');
+    check('route: POST /settings saves the challenge nudge fields', saved.challengeNudgeEnabled === true && saved.challengeNudgeIdleHours === 12 && saved.challengeNudgeRepeatHours === 3 && saved.challengeNudgeText === 'Wake up {user}');
     check('route: POST /settings stores monthlyEnabled', saved.monthlyEnabled === true && saved.weeklyEnabled === true);
-    await postForm('/settings', 'weeklyEnabled=1&statsChannel=c1&weeklyDay=3&weeklyHour=18&timezone=Europe%2FLjubljana');
-    check('route: unchecked monthly toggle saves false', wdb.getSettings(cfg.guildId).monthlyEnabled === false && wdb.getSettings(cfg.guildId).weeklyEnabled === true);
-    check('route: POST /settings without the challenge field keeps the saved channel', wdb.getSettings(cfg.guildId).challengeChannelId === 'ch5');
+    await postForm('/settings', 'weeklyEnabled=1&statsChannel=c1&weeklyDay=3&weeklyHour=18&timezone=Europe%2FLjubljana&challengeNudgeText=');
+    const partial = wdb.getSettings(cfg.guildId);
+    check('route: unchecked monthly toggle saves false', partial.monthlyEnabled === false && partial.weeklyEnabled === true);
+    check('route: POST /settings without the challenge field keeps the saved channel', partial.challengeChannelId === 'ch5');
+    check('route: POST /settings keeps nudge hours, disables the unchecked toggle and blanks back to the default text', partial.challengeNudgeIdleHours === 12 && partial.challengeNudgeRepeatHours === 3 && partial.challengeNudgeEnabled === false && partial.challengeNudgeText === DEFAULT_NUDGE_TEXT, JSON.stringify({ idle: partial.challengeNudgeIdleHours, repeat: partial.challengeNudgeRepeatHours, enabled: partial.challengeNudgeEnabled, text: partial.challengeNudgeText }));
     const p2 = await postForm('/free-settings', 'channel=&pingRole=&stores=steam&includeBeta=1');
     check('route: POST /free-settings redirects to #free', p2.status === 302 && p2.headers.get('location') === '/dashboard/settings?freeSaved=1#free' && wdb.getFreeSettings(cfg.guildId).includeBeta === true && wdb.getFreeSettings(cfg.guildId).stores.join() === 'steam');
     const p3 = await postForm('/builder-settings', 'chatEnabled=1&chatModel=opencode-go%2Fa&chatDecisionModel=opencode-go%2Fb&chatLanguages=English&model=opencode-go%2Fc&maxParallelBuilds=2&limitThreshold=90&chatSteps=0&planSteps=250&buildSteps=400');
@@ -1317,7 +1366,7 @@ rmSync(dir, { recursive: true, force: true });
   check('chromeParts: deploy chip only when configured', Object.keys(chromeParts(null, T)).length === 0 && chromeParts({ ok: false, error: 'x' }, T)['live-deploy']!.includes('Deploy status unavailable') && !dashboardPage({ ...ovData, deploy: null }, T).includes('id="live-deploy"'));
 
   const setData: SettingsPageData = {
-    settings: { guildId: G, statsChannelId: 'c2', weeklyEnabled: true, weeklyDay: 3, weeklyHour: 18, timezone: 'Europe/Ljubljana', embedChannels: ['c1'], levelingEnabled: false, levelupChannelId: null, monthlyEnabled: true, challengeChannelId: 'c1' },
+    settings: { guildId: G, statsChannelId: 'c2', weeklyEnabled: true, weeklyDay: 3, weeklyHour: 18, timezone: 'Europe/Ljubljana', embedChannels: ['c1'], levelingEnabled: false, levelupChannelId: null, monthlyEnabled: true, challengeChannelId: 'c1', challengeNudgeEnabled: false, challengeNudgeIdleHours: 12, challengeNudgeRepeatHours: 3, challengeNudgeText: '' },
     challengeChannels: [{ id: 'c1', name: 'general' }, { id: 'c2', name: 'challenges' }],
     channels: [{ id: 'c1', name: 'general' }, { id: 'c2', name: 'bots <b>' }],
     user: { username: 'Two', avatar: null },
@@ -1352,6 +1401,10 @@ rmSync(dir, { recursive: true, force: true });
       general.includes('name="levelingEnabled" value="1">') &&
       general.includes('<select id="levelupChannel" name="levelupChannel"') && general.includes('<option value="">— silent —</option>') &&
       general.includes('<select id="challengeChannel" name="challengeChannel"') && general.includes('<option value="c1" selected>#general</option>') &&
+      general.includes('name="challengeNudgeEnabled" value="1">') && !general.includes('name="challengeNudgeEnabled" value="1" checked') &&
+      general.includes('<input type="number" id="challengeNudgeIdleHours" name="challengeNudgeIdleHours" min="1" max="168" step="1" inputmode="numeric" value="12"') &&
+      general.includes('<input type="number" id="challengeNudgeRepeatHours" name="challengeNudgeRepeatHours" min="1" max="24" step="1" inputmode="numeric" value="3"') &&
+      general.includes('name="challengeNudgeText" value="Hey {user}, {challenge} called.') && general.includes('Empty uses the default text.') &&
       (general.match(/type="submit"/g) ?? []).length === 3 &&
       general.includes('form="send-now-form"') && general.includes('confirm(') &&
       setHtmlV.includes('<form id="send-now-form" method="post" action="/weekly/send-now"></form>') &&
@@ -1400,7 +1453,7 @@ rmSync(dir, { recursive: true, force: true });
     'settingsPage: section nav, labels tied to inputs, flash, no live polling without Dokploy',
     setHtmlV.includes('<nav class="secnav" aria-label="Settings sections">') &&
       ['weekly', 'embeds', 'leveling', 'challenge-posting', 'colors', 'free', 'builder'].every((id) => setHtmlV.includes(`<a href="#${id}">`) && setHtmlV.includes(` id="${id}"`)) &&
-      ['statsChannel', 'timezone', 'levelupChannel', 'challengeChannel', 'freeChannel', 'freeRole', 'chatModel', 'chatDecisionModel', 'chatLanguages', 'chatSteps', 'builderModel', 'maxParallelBuilds', 'limitThreshold', 'planSteps', 'buildSteps'].every((id) => setHtmlV.includes(`<label for="${id}">`) && setHtmlV.includes(` id="${id}"`)) &&
+      ['statsChannel', 'timezone', 'levelupChannel', 'challengeChannel', 'challengeNudgeIdleHours', 'challengeNudgeRepeatHours', 'challengeNudgeText', 'freeChannel', 'freeRole', 'chatModel', 'chatDecisionModel', 'chatLanguages', 'chatSteps', 'builderModel', 'maxParallelBuilds', 'limitThreshold', 'planSteps', 'buildSteps'].every((id) => setHtmlV.includes(`<label for="${id}">`) && setHtmlV.includes(` id="${id}"`)) &&
       setHtmlV.includes('<div class="flash" role="status">Settings saved.</div>') && setHtmlV.includes("searchParams.delete('saved')") &&
       setHtmlV.includes('<a href="/dashboard/settings" aria-current="page">') && (setHtmlV.match(/<h1/g) ?? []).length === 1 &&
       !setHtmlV.includes('data-live=') && !setHtmlV.includes(LIVE_SCRIPT) && !setHtmlV.includes('id="livestat"'),

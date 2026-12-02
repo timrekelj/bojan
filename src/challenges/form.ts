@@ -115,6 +115,7 @@ export const CHALLENGE_EVENT_LABELS: Record<string, string> = {
   entry_flagged: 'Flagged',
   entry_edited: 'Entry edited',
   entry_deleted: 'Entry deleted',
+  nudge: 'Nudged',
 };
 
 /** One-line description of a challenge event; actor and detail may be missing. Pure. */
@@ -148,6 +149,8 @@ export function challengeEventText(kind: string, actorName: string | null, detai
       return `Entry edited by ${actor}${rest}`;
     case 'entry_deleted':
       return `Entry deleted by ${actor}${rest}`;
+    case 'nudge':
+      return `${actor} nudged${rest}`;
     default:
       return kind;
   }
