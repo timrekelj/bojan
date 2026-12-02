@@ -19,6 +19,12 @@ export interface Settings {
   monthlyEnabled: boolean;
   /** Where every new challenge card is posted (forum post or message); null = not set. */
   challengeChannelId: string | null;
+  /** Ping joined members whose challenge progress stalls. */
+  challengeNudgeEnabled: boolean;
+  challengeNudgeIdleHours: number;
+  challengeNudgeRepeatHours: number;
+  /** Template for the nudge message; empty = the built-in default. */
+  challengeNudgeText: string;
 }
 
 export interface MessageActivityRow {
@@ -261,7 +267,11 @@ CREATE TABLE IF NOT EXISTS settings (
   leveling_enabled INTEGER NOT NULL DEFAULT 1,
   levelup_channel_id TEXT,
   monthly_enabled INTEGER NOT NULL DEFAULT 1,
-  challenge_channel_id TEXT
+  challenge_channel_id TEXT,
+  challenge_nudge_enabled INTEGER NOT NULL DEFAULT 1,
+  challenge_nudge_idle_hours INTEGER NOT NULL DEFAULT 24,
+  challenge_nudge_repeat_hours INTEGER NOT NULL DEFAULT 2,
+  challenge_nudge_text TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS message_edits (
@@ -515,6 +525,16 @@ CREATE TABLE IF NOT EXISTS challenge_entries (
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_challenge_entries_goal_user ON challenge_entries (goal_id, user_id);
+
+CREATE TABLE IF NOT EXISTS challenge_nudges (
+  challenge_id INTEGER NOT NULL REFERENCES challenges(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL,
+  last_active_at INTEGER NOT NULL,
+  last_nudge_at INTEGER,
+  nudge_count INTEGER NOT NULL DEFAULT 0,
+  snapshot TEXT NOT NULL DEFAULT '{}',
+  PRIMARY KEY (challenge_id, user_id)
+);
 `;
 
 export type BuildJobStatus = 'planning' | 'awaiting_input' | 'queued' | 'building' | 'pr_open' | 'merged' | 'closed' | 'failed' | 'cancelled';
@@ -718,6 +738,16 @@ export interface ChallengeEntry {
 
 export type ChallengeSort = 'newest' | 'ending' | 'name';
 
+export interface ChallengeNudgeRow {
+  challengeId: number;
+  userId: string;
+  lastActiveAt: number;
+  lastNudgeAt: number | null;
+  nudgeCount: number;
+  /** JSON of the last progress snapshot (goal id -> value). */
+  snapshot: string;
+}
+
 function challengeFromRow(r: Record<string, unknown>): Challenge {
   return {
     id: r.id as number,
@@ -794,6 +824,17 @@ function challengeEntryFromRow(r: Record<string, unknown>): ChallengeEntry {
     value: r.value as number,
     flagged: Number(r.flagged) === 1,
     createdAt: r.created_at as number,
+  };
+}
+
+function challengeNudgeFromRow(r: Record<string, unknown>): ChallengeNudgeRow {
+  return {
+    challengeId: r.challenge_id as number,
+    userId: r.user_id as string,
+    lastActiveAt: r.last_active_at as number,
+    lastNudgeAt: (r.last_nudge_at as number | null) ?? null,
+    nudgeCount: Number(r.nudge_count) || 0,
+    snapshot: (r.snapshot as string | null) ?? '{}',
   };
 }
 
@@ -918,6 +959,10 @@ const DEFAULT_SETTINGS: Omit<Settings, 'guildId'> = {
   levelupChannelId: null,
   monthlyEnabled: true,
   challengeChannelId: null,
+  challengeNudgeEnabled: true,
+  challengeNudgeIdleHours: 24,
+  challengeNudgeRepeatHours: 2,
+  challengeNudgeText: '',
 };
 
 export class BotDatabase {
@@ -953,6 +998,18 @@ export class BotDatabase {
     }
     if (!settingsCols.some((c) => c.name === 'challenge_channel_id')) {
       this.db.exec('ALTER TABLE settings ADD COLUMN challenge_channel_id TEXT');
+    }
+    if (!settingsCols.some((c) => c.name === 'challenge_nudge_enabled')) {
+      this.db.exec('ALTER TABLE settings ADD COLUMN challenge_nudge_enabled INTEGER NOT NULL DEFAULT 1');
+    }
+    if (!settingsCols.some((c) => c.name === 'challenge_nudge_idle_hours')) {
+      this.db.exec('ALTER TABLE settings ADD COLUMN challenge_nudge_idle_hours INTEGER NOT NULL DEFAULT 24');
+    }
+    if (!settingsCols.some((c) => c.name === 'challenge_nudge_repeat_hours')) {
+      this.db.exec('ALTER TABLE settings ADD COLUMN challenge_nudge_repeat_hours INTEGER NOT NULL DEFAULT 2');
+    }
+    if (!settingsCols.some((c) => c.name === 'challenge_nudge_text')) {
+      this.db.exec(`ALTER TABLE settings ADD COLUMN challenge_nudge_text TEXT NOT NULL DEFAULT ''`);
     }
     // Migration for messages recorded before word counts existed (old rows stay NULL).
     const messageCols = this.db.prepare('PRAGMA table_info(messages)').all() as { name: string }[];
@@ -1746,7 +1803,22 @@ export class BotDatabase {
 
   getSettings(guildId: string): Settings {
     const row = this.db.prepare('SELECT * FROM settings WHERE guild_id = ?').get(guildId) as
-      | { stats_channel_id: string | null; weekly_enabled: number; weekly_day: number; weekly_hour: number; timezone: string; embed_channels: string; leveling_enabled: number; levelup_channel_id: string | null; monthly_enabled: number; challenge_channel_id: string | null }
+      | {
+          stats_channel_id: string | null;
+          weekly_enabled: number;
+          weekly_day: number;
+          weekly_hour: number;
+          timezone: string;
+          embed_channels: string;
+          leveling_enabled: number;
+          levelup_channel_id: string | null;
+          monthly_enabled: number;
+          challenge_channel_id: string | null;
+          challenge_nudge_enabled: number;
+          challenge_nudge_idle_hours: number;
+          challenge_nudge_repeat_hours: number;
+          challenge_nudge_text: string;
+        }
       | undefined;
     if (!row) return { guildId, ...DEFAULT_SETTINGS };
     return {
@@ -1761,13 +1833,17 @@ export class BotDatabase {
       levelupChannelId: row.levelup_channel_id,
       monthlyEnabled: row.monthly_enabled === 1,
       challengeChannelId: row.challenge_channel_id,
+      challengeNudgeEnabled: row.challenge_nudge_enabled === 1,
+      challengeNudgeIdleHours: row.challenge_nudge_idle_hours,
+      challengeNudgeRepeatHours: row.challenge_nudge_repeat_hours,
+      challengeNudgeText: row.challenge_nudge_text ?? '',
     };
   }
 
   saveSettings(s: Settings): void {
     this.db
-      .prepare(`INSERT INTO settings (guild_id, stats_channel_id, weekly_enabled, weekly_day, weekly_hour, timezone, embed_channels, leveling_enabled, levelup_channel_id, monthly_enabled, challenge_channel_id)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      .prepare(`INSERT INTO settings (guild_id, stats_channel_id, weekly_enabled, weekly_day, weekly_hour, timezone, embed_channels, leveling_enabled, levelup_channel_id, monthly_enabled, challenge_channel_id, challenge_nudge_enabled, challenge_nudge_idle_hours, challenge_nudge_repeat_hours, challenge_nudge_text)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(guild_id) DO UPDATE SET
                   stats_channel_id = excluded.stats_channel_id,
                   weekly_enabled = excluded.weekly_enabled,
@@ -1778,8 +1854,28 @@ export class BotDatabase {
                   leveling_enabled = excluded.leveling_enabled,
                   levelup_channel_id = excluded.levelup_channel_id,
                   monthly_enabled = excluded.monthly_enabled,
-                  challenge_channel_id = excluded.challenge_channel_id`)
-      .run(s.guildId, s.statsChannelId, s.weeklyEnabled ? 1 : 0, s.weeklyDay, s.weeklyHour, s.timezone, JSON.stringify(s.embedChannels), s.levelingEnabled ? 1 : 0, s.levelupChannelId, s.monthlyEnabled ? 1 : 0, s.challengeChannelId);
+                  challenge_channel_id = excluded.challenge_channel_id,
+                  challenge_nudge_enabled = excluded.challenge_nudge_enabled,
+                  challenge_nudge_idle_hours = excluded.challenge_nudge_idle_hours,
+                  challenge_nudge_repeat_hours = excluded.challenge_nudge_repeat_hours,
+                  challenge_nudge_text = excluded.challenge_nudge_text`)
+      .run(
+        s.guildId,
+        s.statsChannelId,
+        s.weeklyEnabled ? 1 : 0,
+        s.weeklyDay,
+        s.weeklyHour,
+        s.timezone,
+        JSON.stringify(s.embedChannels),
+        s.levelingEnabled ? 1 : 0,
+        s.levelupChannelId,
+        s.monthlyEnabled ? 1 : 0,
+        s.challengeChannelId,
+        s.challengeNudgeEnabled ? 1 : 0,
+        s.challengeNudgeIdleHours,
+        s.challengeNudgeRepeatHours,
+        s.challengeNudgeText,
+      );
   }
 
   // ---- free games -----------------------------------------------------
@@ -2296,6 +2392,35 @@ export class BotDatabase {
   challengeParticipantCount(challengeId: number): number {
     const row = this.db.prepare('SELECT COUNT(*) AS c FROM challenge_participants WHERE challenge_id = ?').get(challengeId) as { c: number };
     return row.c;
+  }
+
+  /** Nudge state rows of a challenge, keyed by member when needed. */
+  challengeNudges(challengeId: number): ChallengeNudgeRow[] {
+    const rows = this.db.prepare('SELECT * FROM challenge_nudges WHERE challenge_id = ? ORDER BY user_id ASC').all(challengeId) as unknown as Record<string, unknown>[];
+    return rows.map(challengeNudgeFromRow);
+  }
+
+  saveChallengeNudge(row: ChallengeNudgeRow): void {
+    this.db
+      .prepare(
+        `INSERT INTO challenge_nudges (challenge_id, user_id, last_active_at, last_nudge_at, nudge_count, snapshot)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(challenge_id, user_id) DO UPDATE SET
+           last_active_at = excluded.last_active_at,
+           last_nudge_at = excluded.last_nudge_at,
+           nudge_count = excluded.nudge_count,
+           snapshot = excluded.snapshot`,
+      )
+      .run(row.challengeId, row.userId, row.lastActiveAt, row.lastNudgeAt, row.nudgeCount, row.snapshot);
+  }
+
+  deleteChallengeNudge(challengeId: number, userId: string): boolean {
+    const res = this.db.prepare('DELETE FROM challenge_nudges WHERE challenge_id = ? AND user_id = ?').run(challengeId, userId);
+    return Number(res.changes) > 0;
+  }
+
+  clearChallengeNudges(challengeId: number): void {
+    this.db.prepare('DELETE FROM challenge_nudges WHERE challenge_id = ?').run(challengeId);
   }
 
   /** Goals of a challenge in display order. */

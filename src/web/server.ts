@@ -21,6 +21,7 @@ import { fetchTranscript } from '../builder/transcript.js';
 import { buildColorMessage, COLOR_MARKER, sortColorRoles } from '../colors.js';
 import { challengeStatus, challengeWindow, emptyDraft, formatChallengeTarget, MAX_CHALLENGE_GOALS, MAX_SET_VALUE, parseEntryValue, parseGoal, parseWizardStep, rankProgress, shouldFlagEntry, type ChallengeDraft, type ChallengeWizardStep } from '../challenges/form.js';
 import { createAndPostChallenge, finalizeChallenge, isForumChannelType, refreshChallengeCard } from '../challenges/actions.js';
+import { parseNudgeText } from '../challenges/nudge.js';
 import { aggregationLabel, goalName, isChallengeAggregation, isManualMetric } from '../challenges/types.js';
 
 interface Session {
@@ -1165,6 +1166,10 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
       levelingEnabled: form.levelingEnabled === '1',
       levelupChannelId: str(form.levelupChannel) || null,
       challengeChannelId: 'challengeChannel' in form ? str(form.challengeChannel) || null : current.challengeChannelId,
+      challengeNudgeEnabled: form.challengeNudgeEnabled === '1',
+      challengeNudgeIdleHours: 'challengeNudgeIdleHours' in form ? num(form.challengeNudgeIdleHours, current.challengeNudgeIdleHours, 1, 168) : current.challengeNudgeIdleHours,
+      challengeNudgeRepeatHours: 'challengeNudgeRepeatHours' in form ? num(form.challengeNudgeRepeatHours, current.challengeNudgeRepeatHours, 1, 24) : current.challengeNudgeRepeatHours,
+      challengeNudgeText: 'challengeNudgeText' in form ? parseNudgeText(str(form.challengeNudgeText)) : current.challengeNudgeText,
     };
     db.saveSettings(next);
     console.log(`[web] settings updated by ${c.get('session').username}`);

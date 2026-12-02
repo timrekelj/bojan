@@ -5,7 +5,7 @@ import { buildWeeklyStatsMessage } from './weekly.js';
 import { buildMonthlyAwardsMessage, buildMonthlyRecapMessage, type MonthlyRecapData } from './monthly.js';
 import { activityHeatmap, CONVO_GAP_MS, conversationStarters, earlyBirds, influencers, longestStreaks, nightOwls, novelists, oneWorders, photographers, TYPO_MIN_MESSAGES, typoKings, voiceBuddies, voiceTotalMs, voiceTotals } from './recap.js';
 import { announceLevelUp, awardVoiceXp, voiceXpEligible } from './levels.js';
-import { beginChallenge, finalizeChallenge, refreshChallengeCard } from './challenges/actions.js';
+import { beginChallenge, checkChallengeNudges, finalizeChallenge, refreshChallengeCard } from './challenges/actions.js';
 
 const TICK_MS = 30_000;
 
@@ -396,6 +396,7 @@ export function startVoiceXpTicker(client: Client, db: BotDatabase): NodeJS.Time
 
 const CHALLENGE_TICK_MS = 60_000;
 const CHALLENGE_REFRESH_MS = 5 * 60_000;
+const CHALLENGE_NUDGE_MS = 5 * 60_000;
 
 /**
  * Once a minute: finalize every pending challenge whose deadline passed
@@ -406,6 +407,7 @@ const CHALLENGE_REFRESH_MS = 5 * 60_000;
 export function startChallengeTicker(client: Client, db: BotDatabase): NodeJS.Timeout {
   let running = false; // in-flight guard: skip a tick while the previous one is still running
   const lastRefresh = new Map<number, number>();
+  const lastNudgeCheck = new Map<number, number>();
   const tick = async (): Promise<void> => {
     if (running) return;
     running = true;
@@ -414,6 +416,7 @@ export function startChallengeTicker(client: Client, db: BotDatabase): NodeJS.Ti
       const pending = db.pendingChallenges();
       const liveIds = new Set(pending.map((c) => c.id));
       for (const id of lastRefresh.keys()) if (!liveIds.has(id)) lastRefresh.delete(id);
+      for (const id of lastNudgeCheck.keys()) if (!liveIds.has(id)) lastNudgeCheck.delete(id);
       if (pending.length === 0) return;
       for (const guild of client.guilds.cache.values()) {
         for (const challenge of pending) {
@@ -422,12 +425,18 @@ export function startChallengeTicker(client: Client, db: BotDatabase): NodeJS.Ti
             if (challenge.endsAt <= now) {
               await finalizeChallenge(client, db, challenge, now);
               lastRefresh.delete(challenge.id);
+              lastNudgeCheck.delete(challenge.id);
               continue;
             }
             if (challenge.status === 'upcoming' && challenge.startsAt <= now) {
               await beginChallenge(client, db, challenge, now);
               lastRefresh.set(challenge.id, now);
+              lastNudgeCheck.set(challenge.id, now);
               continue;
+            }
+            if (challenge.status === 'active' && now - (lastNudgeCheck.get(challenge.id) ?? 0) >= CHALLENGE_NUDGE_MS) {
+              lastNudgeCheck.set(challenge.id, now);
+              await checkChallengeNudges(client, db, challenge, now);
             }
             if (now - (lastRefresh.get(challenge.id) ?? 0) < CHALLENGE_REFRESH_MS) continue;
             lastRefresh.set(challenge.id, now);

@@ -12,7 +12,7 @@ import {
 } from 'discord.js';
 import type { BotDatabase, Challenge, ChallengeGoal } from '../db.js';
 import { buildChallengeCard, goalProgressLines, goalProgressText, manualLogRow } from './cards.js';
-import {
+import { DEFAULT_NUDGE_TEXT, HOUR_MS, NUDGE_DEFAULTS, nextNudge, parseNudgeSettings, parseSnapshot, renderNudgeText, type ProgressSnapshot } from './nudge.js';import {
   challengeStatus,
   formatChallengeTarget,
   formatChallengeValue,
@@ -136,8 +136,77 @@ export async function refreshChallengeCard(client: Client, db: BotDatabase, chal
   }
 }
 
-/** upcoming -> active: log it and refresh the card (whose header switches from Starts to Until). */
-export async function beginChallenge(client: Client, db: BotDatabase, challenge: Challenge, now = Date.now()): Promise<Challenge | null> {
+/**
+ * Passive-aggressive inactivity ping: per joined member, track goal progress
+ * and ping them in the challenge thread/channel once their progress has not
+ * increased for `idleHours`, repeating every `repeatHours` until it does.
+ * Manual goals use summed entries, so a repeated non-PB set still counts as
+ * progress. Never throws; one failing member does not stop the rest.
+ */
+export async function checkChallengeNudges(client: Client, db: BotDatabase, challenge: Challenge, now = Date.now()): Promise<void> {
+  if (challengeStatus(challenge, now) !== 'active') return;
+  const s = db.getSettings(challenge.guildId);
+  const settings = parseNudgeSettings({ enabled: s.challengeNudgeEnabled, idleHours: s.challengeNudgeIdleHours, repeatHours: s.challengeNudgeRepeatHours, text: s.challengeNudgeText }, NUDGE_DEFAULTS);
+  if (!settings.enabled) return;
+  const { goals, totalsByGoal } = challengeGoalTotals(db, challenge, now);
+  const participants = db.challengeParticipants(challenge.id);
+  if (goals.length === 0 || participants.length === 0) return;
+
+  // Per goal and member; manual goals sum every logged set regardless of aggregation.
+  const totals: Record<number, Record<string, number>> = {};
+  for (const goal of goals) {
+    totals[goal.id] = isManualMetric(goal.metric) ? db.challengeEntryTotals(goal.id, challenge.startsAt, challenge.endsAt, 'sum') : totalsByGoal[goal.id] ?? {};
+  }
+  const previous = new Map(db.challengeNudges(challenge.id).map((row) => [row.userId, row]));
+
+  for (const participant of participants) {
+    try {
+      const snapshot: ProgressSnapshot = {};
+      const parts: string[] = [];
+      for (const goal of goals) {
+        const value = totals[goal.id]?.[participant.userId] ?? 0;
+        snapshot[goal.id] = value;
+        if (value > 0) parts.push(`${goalName(goal)} ${formatChallengeValue(goal.metric, value)}`);
+      }
+      const prevRow = previous.get(participant.userId);
+      const prev = prevRow ? { lastActiveAt: prevRow.lastActiveAt, lastNudgeAt: prevRow.lastNudgeAt, nudgeCount: prevRow.nudgeCount, snapshot: parseSnapshot(prevRow.snapshot) } : null;
+      const { state, nudge } = nextNudge(prev, snapshot, now, settings);
+      db.saveChallengeNudge({
+        challengeId: challenge.id,
+        userId: participant.userId,
+        lastActiveAt: state.lastActiveAt,
+        lastNudgeAt: state.lastNudgeAt,
+        nudgeCount: state.nudgeCount,
+        snapshot: JSON.stringify(state.snapshot),
+      });
+      if (!nudge) continue;
+
+      const hours = Math.max(1, Math.round(nudge.idleMs / HOUR_MS));
+      const channel = await client.channels.fetch(challenge.threadId ?? challenge.channelId).catch(() => null);
+      if (!channel || !channel.isSendable()) {
+        console.warn(`[challenges] guild ${challenge.guildId}: cannot nudge ${participant.userId} on #${challenge.id}: channel not sendable`);
+        continue;
+      }
+      if (channel.isThread() && channel.archived) await channel.setArchived(false).catch(() => undefined);
+      const content = renderNudgeText(settings.text || DEFAULT_NUDGE_TEXT, {
+        userId: participant.userId,
+        name: participant.displayName,
+        challenge: challenge.name,
+        goals: parts.join(', ') || 'nothing logged yet',
+        hours,
+        count: nudge.count,
+      });
+      await channel.send({ content, allowedMentions: { parse: [], users: [participant.userId] } });
+      db.addChallengeEvent({ challengeId: challenge.id, ts: now, kind: 'nudge', actorId: participant.userId, actorName: participant.displayName, detail: `#${nudge.count} · ${hours}h idle` });
+      console.log(`[challenges] guild ${challenge.guildId}: nudged ${participant.userId} on challenge #${challenge.id} (${hours}h idle, #${nudge.count})`);
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      console.warn(`[challenges] guild ${challenge.guildId}: nudge for ${participant.userId} on challenge #${challenge.id} failed: ${reason}`);
+    }
+  }
+}
+
+/** upcoming -> active: log it and refresh the card (whose header switches from Starts to Until). */export async function beginChallenge(client: Client, db: BotDatabase, challenge: Challenge, now = Date.now()): Promise<Challenge | null> {
   if (!db.startChallenge(challenge.id, now)) return null;
   const started: Challenge = { ...challenge, status: 'active' };
   db.addChallengeEvent({ challengeId: challenge.id, ts: now, kind: 'started' });
@@ -153,6 +222,7 @@ export async function beginChallenge(client: Client, db: BotDatabase, challenge:
  */
 export async function finalizeChallenge(client: Client, db: BotDatabase, challenge: Challenge, now = Date.now(), actor: { id: string; name: string } | null = null): Promise<Challenge | null> {
   if (!db.endChallenge(challenge.id, now)) return null;
+  db.clearChallengeNudges(challenge.id);
   const ended: Challenge = { ...challenge, status: 'ended', endedAt: challenge.endedAt ?? now };
   const names = new Map(db.challengeParticipants(challenge.id).map((p) => [p.userId, p.displayName]));
   const { goals, totalsByGoal } = challengeGoalTotals(db, challenge, now);
@@ -275,6 +345,7 @@ export async function handleChallengeButton(interaction: ButtonInteraction, clie
   }
 
   const changed = parsed.action === 'join' ? db.joinChallenge(challenge.id, interaction.user.id, displayName, now) : db.leaveChallenge(challenge.id, interaction.user.id);
+  if (parsed.action === 'leave') db.deleteChallengeNudge(challenge.id, interaction.user.id);
   if (changed) {
     db.addChallengeEvent({ challengeId: challenge.id, ts: now, kind: parsed.action === 'join' ? 'joined' : 'left', actorId: interaction.user.id, actorName: displayName });
   }
