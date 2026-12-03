@@ -1,7 +1,7 @@
 import { PermissionFlagsBits, type Client, type Guild, type PermissionsBitField, type TextChannel } from 'discord.js';
 import type { BotDatabase, Settings } from './db.js';
-import { crowdPleasers, currentMonthBounds, currentWeekBounds, isMonthlyDue, lastMonthBounds, lastWeekBounds, silentSpectators, zonedToUtcMs, type MonthBounds } from './stats.js';
-import { buildWeeklyStatsMessage } from './weekly.js';
+import { crowdPleasers, currentMonthBounds, currentWeekBounds, isMonthlyDue, lastMonthBounds, lastWeekBounds, silentSpectators, zonedToUtcMs, type MonthBounds, type WeekBounds } from './stats.js';
+import { buildWeeklyStatsMessage, type WeeklyStatsData } from './weekly.js';
 import { buildMonthlyAwardsMessage, buildMonthlyRecapMessage, type MonthlyRecapData } from './monthly.js';
 import { activityHeatmap, CONVO_GAP_MS, conversationStarters, earlyBirds, influencers, longestStreaks, nightOwls, novelists, oneWorders, photographers, TYPO_MIN_MESSAGES, typoKings, voiceBuddies, voiceTotalMs, voiceTotals } from './recap.js';
 import { announceLevelUp, awardVoiceXp, voiceXpEligible } from './levels.js';
@@ -84,29 +84,7 @@ export async function postWeeklyStats(
     const resolved = await resolveStatsChannel(guild, settings);
     if (!resolved.ok) return resolved;
 
-    const week = lastWeekBounds(settings.timezone, now);
-    const awardRows = db.reactionMessageStats(guild.id, week.start, week.end);
-    const messageRows = db.messageActivity(guild.id, week.start, week.end);
-    const payload = buildWeeklyStatsMessage({
-      week,
-      timeZone: settings.timezone,
-      weekTotal: db.countMessages(guild.id, week.start, week.end),
-      weekReactions: db.countReactions(guild.id, week.start, week.end),
-      activeMembers: db.distinctActiveUsers(guild.id),
-      total: db.countMessages(guild.id),
-      topMessagers: db.topUsers(guild.id, 5, week.start, week.end),
-      xpByUser: db.getUserXpTotals(guild.id),
-      topChannels: db.topChannels(guild.id, week.start, week.end, 5),
-      topGiven: db.topReactionsGiven(guild.id, 3, week.start, week.end),
-      topReceived: db.topReactionsReceived(guild.id, 3, week.start, week.end),
-      perDay: db.messageCountsPerDay(guild.id, week.start, week.end, settings.timezone),
-      crowdPleasers: crowdPleasers(awardRows, 3),
-      silentSpectators: silentSpectators(awardRows, 3),
-      photographers: photographers(messageRows, 3),
-      influencers: influencers(messageRows, 3),
-      topVoice: voiceTotals(db.voiceSessionsInRange(guild.id, week.start, week.end, Date.now()), week.start, week.end, 5, guild.afkChannelId),
-      guildIconUrl: guild.iconURL({ size: 128 }),
-    });
+    const payload = buildWeeklyStatsMessage(gatherWeeklyData(guild, db, settings, lastWeekBounds(settings.timezone, now), now));
     try {
       await resolved.channel.send(payload);
     } catch (err) {
@@ -118,9 +96,38 @@ export async function postWeeklyStats(
   }
 }
 
+/** The guild fields the stats queries need (the dashboard can compute without a cached guild). */
+export type StatsGuild = { id: string; afkChannelId: string | null; iconURL(options?: { size?: number }): string | null };
+
+/** One week's data for the weekly message; pure reads from the DB, reusable by anything that wants the numbers. */
+export function gatherWeeklyData(guild: StatsGuild, db: BotDatabase, settings: Settings, week: WeekBounds, now: Date = new Date()): WeeklyStatsData {
+  const awardRows = db.reactionMessageStats(guild.id, week.start, week.end);
+  const messageRows = db.messageActivity(guild.id, week.start, week.end);
+  return {
+    week,
+    timeZone: settings.timezone,
+    weekTotal: db.countMessages(guild.id, week.start, week.end),
+    weekReactions: db.countReactions(guild.id, week.start, week.end),
+    activeMembers: db.distinctActiveUsers(guild.id),
+    total: db.countMessages(guild.id),
+    topMessagers: db.topUsers(guild.id, 5, week.start, week.end),
+    xpByUser: db.getUserXpTotals(guild.id),
+    topChannels: db.topChannels(guild.id, week.start, week.end, 5),
+    topGiven: db.topReactionsGiven(guild.id, 3, week.start, week.end),
+    topReceived: db.topReactionsReceived(guild.id, 3, week.start, week.end),
+    perDay: db.messageCountsPerDay(guild.id, week.start, week.end, settings.timezone),
+    crowdPleasers: crowdPleasers(awardRows, 3),
+    silentSpectators: silentSpectators(awardRows, 3),
+    photographers: photographers(messageRows, 3),
+    influencers: influencers(messageRows, 3),
+    topVoice: voiceTotals(db.voiceSessionsInRange(guild.id, week.start, week.end, now.getTime()), week.start, week.end, 5, guild.afkChannelId),
+    guildIconUrl: guild.iconURL({ size: 128 }),
+  };
+}
+
 /** The previous month's data for the recap; pure reads from the DB, reusable by anything that wants the numbers. */
 export function gatherMonthlyData(
-  guild: Pick<Guild, 'id' | 'afkChannelId' | 'iconURL'>,
+  guild: StatsGuild,
   db: BotDatabase,
   settings: Settings,
   month: MonthBounds,

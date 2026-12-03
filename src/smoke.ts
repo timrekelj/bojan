@@ -5,7 +5,7 @@ import { activityHeatmap, conversationStarters, earlyBirds, heatmapPeaks, influe
 import { ChannelType, GatewayIntentBits, MessageFlags, Partials } from 'discord.js';
 import { renderDailyChart, renderDailyChartSvg, renderHeatmap, renderHeatmapSvg } from './chart.js';
 import { awardsText, buildWeeklyStatsMessage } from './weekly.js';
-import { gatherMonthlyData, humansPerChannel, isWeeklyDue, monthlyAction } from './scheduler.js';
+import { gatherMonthlyData, gatherWeeklyData, humansPerChannel, isWeeklyDue, monthlyAction } from './scheduler.js';
 import { buildMonthlyAwardsMessage, buildMonthlyRecapMessage, peakHoursText, type MonthlyRecapData } from './monthly.js';
 import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
@@ -14,7 +14,7 @@ import { BotDatabase, clampLimitThreshold, clampSteps, DEFAULT_CHAT_STEPS, DEFAU
 import { buildActivityMessage, buildLeaderboardMessage } from './cards.js';
 import { awardMessageXp, awardReactionXp, awardVoiceXp, buildLevelUpMessage, levelFromXp, levelProgress, levelTag, STEAM_LEVEL_OUTLINES, STEAM_LEVEL_SHAPES, steamLevelColors, steamLevelOutline, steamLevelShape, levelUpText, reactXpAmount, REACT_XP_CHANCE, rollXp, totalXpForLevel, voiceXpBlocks, voiceXpEligible, VOICE_XP_BLOCK_MS, XP_BACKFILL_PER_MESSAGE, XP_COOLDOWN_MS } from './levels.js';
 import { consumeBotDeleted, markBotDeleted, unmarkBotDeleted } from './botdeletes.js';
-import { fmtHoursMinutes, currentMonthBounds, isMonthlyDue, lastMonthBounds, monthDaySeries, monthLabel, countImageAttachments, countSocialLinks, countWords, crowdPleasers, silentSpectators, daySeries, currentWeekBounds, lastWeekBounds, leaderboardLines, startOfDay, weekKey, weekRangeLabel, zonedToUtcMs } from './stats.js';
+import { fmtHoursMinutes, currentMonthBounds, isMonthlyDue, lastMonthBounds, monthBoundsForKey, monthDaySeries, monthLabel, shiftMonthKey, shiftWeekKey, countImageAttachments, countSocialLinks, countWords, crowdPleasers, silentSpectators, daySeries, currentWeekBounds, lastWeekBounds, leaderboardLines, startOfDay, weekBoundsForKey, weekKey, weekRangeLabel, zonedToUtcMs } from './stats.js';
 import { filterGames, isBetaTitle } from './freegames/filters.js';
 import { buildFreeGameMessage, priceLine } from './freegames/cards.js';
 import { buildChallengeCard } from './challenges/cards.js';
@@ -24,7 +24,7 @@ import { CHALLENGE_AGGREGATIONS, aggregationLabel, CHALLENGE_METRICS, goalName, 
 import { DEFAULT_NUDGE_TEXT, HOUR_MS, nextNudge, parseNudgeSettings, parseNudgeText, parseSnapshot, renderNudgeText, snapshotMoved } from './challenges/nudge.js';
 import { ALL_STORES, type FreeGame, type FreeSettings } from './freegames/types.js';
 import { parseFreeForm } from './freegames/form.js';
-import { builderSection, challengeDetailPage, challengeMetaGrid, challengesPage, challengeTabs, chromeParts, CLOUDS_URL, CLOUDS_VERSION, dashboardPage, deployPill, emojiGlyph, emojiHref, emojiList, emojiSection, errorPage, faviconSvg, fmtAgo, channelLeaderboard, healthPills, leaderboard, levelBadge, levelBar, LIVE_SCRIPT, loginPage, logsPage, logsParts, medalFor, overviewHref, overviewParts, parseExpand, pickEmoji, requestsParts, settingsPage, toggleExpand, weekTabs, youSection, type ChallengeDetailData, type ChallengesPageData, type EmojiSectionData, type OverviewData, type SettingsPageData } from './web/views.js';
+import { builderSection, challengeDetailPage, challengeMetaGrid, challengesPage, challengeTabs, chromeParts, CLOUDS_URL, CLOUDS_VERSION, dashboardPage, deployPill, emojiGlyph, emojiHref, emojiList, emojiSection, errorPage, faviconSvg, fmtAgo, channelLeaderboard, healthPills, historyPage, leaderboard, levelBadge, levelBar, LIVE_SCRIPT, loginPage, logsPage, logsParts, medalFor, overviewHref, overviewParts, parseExpand, pickEmoji, requestsParts, settingsPage, toggleExpand, weekTabs, youSection, type ChallengeDetailData, type ChallengesPageData, type EmojiSectionData, type HistoryPageData, type OverviewData, type SettingsPageData } from './web/views.js';
 import { summarizeDeployments, dokployEnabled, fetchDeployments } from './dokploy.js';
 import { createHash, createHmac } from 'node:crypto';
 import { generateKeyPairSync, sign } from 'node:crypto';
@@ -2990,6 +2990,26 @@ rmSync(dir, { recursive: true, force: true });
   // local month edge: 23:30Z on Oct 31 is already Nov 1 in Ljubljana (UTC+1)
   check('currentMonthBounds uses local time at the month edge', currentMonthBounds(LJ, new Date('2026-10-31T23:30:00Z')).key === '2026-11');
   check('monthLabel', monthLabel(currentMonthBounds(LJ, new Date('2026-11-15T12:00:00Z')), LJ) === 'November 2026' && monthLabel(decLast, LJ) === 'December 2026');
+  const novKey = monthBoundsForKey(LJ, '2026-11');
+  check(
+    'monthBoundsForKey parses a month key and rejects invalid keys',
+    novKey !== null && novKey.key === '2026-11' && novKey.start === Date.UTC(2026, 9, 31, 23) && novKey.end === Date.UTC(2026, 10, 30, 23) &&
+      monthBoundsForKey(LJ, '2026-13') === null && monthBoundsForKey(LJ, '2026-00') === null && monthBoundsForKey(LJ, '2026-1') === null && monthBoundsForKey(LJ, 'x') === null,
+  );
+  check(
+    'shiftMonthKey rolls across years and leaves invalid keys alone',
+    shiftMonthKey('2026-01', -1) === '2025-12' && shiftMonthKey('2026-12', 1) === '2027-01' && shiftMonthKey('2026-11', -3) === '2026-08' && shiftMonthKey('nope', 1) === 'nope',
+  );
+  const novWeek = weekBoundsForKey(LJ, '2026-11-02');
+  check(
+    'weekBoundsForKey parses a Monday key and rejects non-Mondays or invalid dates',
+    novWeek !== null && novWeek.key === '2026-11-02' && novWeek.start === Date.UTC(2026, 10, 1, 23) && novWeek.end === Date.UTC(2026, 10, 8, 23) &&
+      weekBoundsForKey(LJ, '2026-11-04') === null && weekBoundsForKey(LJ, '2026-02-31') === null && weekBoundsForKey(LJ, '2026-11-02x') === null,
+  );
+  // Ljubljana switches to DST on Sunday 2026-03-29: that week is one hour short.
+  const dstWeek = weekBoundsForKey(LJ, '2026-03-23');
+  check('weekBoundsForKey ends at the next Monday local midnight across DST', dstWeek !== null && dstWeek.end - dstWeek.start === 7 * 86_400_000 - 3_600_000, JSON.stringify(dstWeek));
+  check('shiftWeekKey rolls across years', shiftWeekKey('2026-12-28', 1) === '2027-01-04' && shiftWeekKey('2026-01-04', -1) === '2025-12-28' && shiftWeekKey('bad', 1) === 'bad');
   const lens = ['2026-02', '2028-02', '2026-04', '2026-01'].map((k) => {
     const [yy, mm] = k.split('-').map(Number) as [number, number];
     const b = currentMonthBounds(LJ, new Date(Date.UTC(yy, mm - 1, 15, 12)));
@@ -3406,7 +3426,83 @@ rmSync(dir, { recursive: true, force: true });
     check('gatherMonthlyData output renders through both builders', textsOf(gRecap.components)[0]!.includes('**9** messages') && textsOf(gAwards.components).join('\n').includes('[Jump](https://discord.com/channels/gather-guild/c1/g3)') && textsOf(gAwards.components).join('\n').includes('**100%** edited') && gRecap.files.length === 2);
     const emptyGather = gatherMonthlyData(guildStub, gdb, settings, lastMonthBounds(settings.timezone, new Date('2026-06-01T10:00:00Z')), now);
     check('gatherMonthlyData: a month with no data renders without throwing', emptyGather.monthTotal === 0 && emptyGather.topMessage === null && buildMonthlyRecapMessage(emptyGather).components.length === 1 && buildMonthlyAwardsMessage(emptyGather).components.length === 1);
+    check('earliestMessageTs: null for an unknown guild, the oldest tracked message otherwise', gdb.earliestMessageTs('nobody') === null && gdb.earliestMessageTs(GM) === Date.UTC(2026, 9, 31, 23, 30));
+    const wk = weekBoundsForKey(settings.timezone, '2026-11-02')!;
+    const weekly = gatherWeeklyData(guildStub, gdb, settings, wk, now);
+    check(
+      'gatherWeeklyData: fields match the direct queries for that week',
+      weekly.week.key === '2026-11-02' && weekly.weekTotal === 3 && weekly.weekTotal === gdb.countMessages(GM, wk.start, wk.end) &&
+        weekly.weekReactions === 2 && weekly.weekReactions === gdb.countReactions(GM, wk.start, wk.end) &&
+        weekly.activeMembers === gdb.distinctActiveUsers(GM) && weekly.activeMembers === 4 && weekly.total === 11 &&
+        weekly.topMessagers[0]?.userId === 'u2' && weekly.topMessagers[0]?.messages === 2 &&
+        weekly.perDay.reduce((n, p) => n + p.count, 0) === 3 && (weekly.topVoice ?? [])[0]?.ms === 2 * HR && weekly.guildIconUrl === 'https://example.com/g.png',
+      JSON.stringify({ t: weekly.weekTotal, r: weekly.weekReactions, a: weekly.activeMembers, tm: weekly.topMessagers, v: weekly.topVoice }),
+    );
   }
+}
+
+// History page: period labels, KPIs, awards, pager steps and escaping.
+{
+  const TH = 1_800_000_000_000;
+  const histData: HistoryPageData = {
+    kind: 'month',
+    label: 'November 2026',
+    prev: '/dashboard/history?kind=month&key=2026-10',
+    next: null,
+    monthHref: '/dashboard/history?kind=month',
+    weekHref: '/dashboard/history?kind=week',
+    kpis: [
+      { label: 'Messages', value: '1,234', note: '9,999 all time' },
+      { label: 'Reactions', value: '56' },
+      { label: 'Active members', value: '7', note: 'distinct authors' },
+      { label: 'Voice time', value: '12h 3m', note: 'AFK excluded' },
+    ],
+    chartSvg: '<svg data-test="chart"></svg>',
+    heatmapSvg: '<svg data-test="heat"></svg>',
+    peakHours: 'Busiest day Saturday',
+    topMessagers: [{ userId: 'u1', messages: 10 }],
+    topChannels: [{ channelId: 'c1', count: 10 }],
+    topGiven: [{ userId: 'u1', count: 4 }],
+    topReceived: [{ userId: 'u2', count: 3 }],
+    topVoice: [{ userId: 'u1', ms: 3_600_000 }],
+    total: 1234,
+    members: { u1: { name: '<img src=x onerror=alert(1)>', avatar: null }, u2: { name: 'Two', avatar: null } },
+    channelNames: { c1: 'general' },
+    awards: [{ title: '⭐ Message of the month', note: 'most reactions', rows: [{ text: 'One in #general — 3 reactions', href: 'https://discord.com/channels/g/c1/m1' }] }],
+    empty: false,
+    error: null,
+    timezone: 'UTC',
+    user: { username: 'Admin', avatar: null },
+    deploy: null,
+  };
+  const hist = historyPage(histData, TH);
+  check(
+    'historyPage: History nav active, Month/Week segments, label, KPIs, chart and heatmap',
+    hist.includes('<a href="/dashboard/history" aria-current="page">') && hist.includes('aria-label="History period type"') &&
+      hist.includes('aria-current="page">Month</span>') && hist.includes('href="/dashboard/history?kind=week"') &&
+      hist.includes('November 2026') && hist.includes('1,234') && hist.includes('12h 3m') &&
+      hist.includes('data-test="chart"') && hist.includes('data-test="heat"') && hist.includes('Busiest day Saturday'),
+  );
+  check(
+    'historyPage: prev link enabled, next step disabled',
+    hist.includes('<a class="pager-btn" href="/dashboard/history?kind=month&amp;key=2026-10">‹ Prev</a>') &&
+      hist.includes('<span class="pager-btn" aria-disabled="true">Next ›</span>'),
+  );
+  check(
+    'historyPage: awards render the jump link and hostile display names are escaped',
+    hist.includes('Message of the month') && hist.includes('https://discord.com/channels/g/c1/m1') &&
+      hist.includes('&lt;img src=x onerror=alert(1)&gt;') && !hist.includes('<img src=x'),
+  );
+  const histEmpty = historyPage({ ...histData, empty: true, prev: null, next: null }, TH);
+  check(
+    'historyPage: an empty period shows the empty state and disables both pager steps',
+    histEmpty.includes('Nothing was tracked in this period.') && !histEmpty.includes('data-test="chart"') && (histEmpty.match(/aria-disabled="true"/g) ?? []).length === 2,
+  );
+  const histWeek = historyPage({ ...histData, kind: 'week', label: 'Nov 2 – Nov 8, 2026', heatmapSvg: null, peakHours: null }, TH);
+  check(
+    'historyPage: week view hides the heatmap and marks Week',
+    histWeek.includes('aria-current="page">Week</span>') && !histWeek.includes('data-test="heat"') && !histWeek.includes('Peak hours'),
+  );
 }
 
 // Challenge route rules (pure validation used by /challenge-reward, -goal-update, -entry and the wizard).

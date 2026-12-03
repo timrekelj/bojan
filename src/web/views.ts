@@ -1,5 +1,5 @@
-import type { BuildJob, BuildUsage, BuilderSettings, ChannelRow, ChatThread, LogRow, Settings, UserRow, UserStats, EmbedLogRow, EmojiRow, EmojiUserRow, ReactionStats, VoiceStats, VoiceChannelRow, CurrentVoiceRow, ActivityAggregateRow, CurrentActivityRow, Challenge, ChallengeEntry, ChallengeEvent, ChallengeGoal, ChallengeSort } from '../db.js';
-import { activityTypeLabel, fmt, fmtDate, fmtDuration, weekRangeLabel } from '../stats.js';
+import type { BuildJob, BuildUsage, BuilderSettings, ChannelRow, ChatThread, LogRow, Settings, UserRow, UserStats, EmbedLogRow, EmojiRow, EmojiUserRow, ReactionCountRow, ReactionStats, VoiceStats, VoiceChannelRow, CurrentVoiceRow, ActivityAggregateRow, CurrentActivityRow, Challenge, ChallengeEntry, ChallengeEvent, ChallengeGoal, ChallengeSort } from '../db.js';
+import { activityTypeLabel, fmt, fmtDate, fmtDuration, fmtHoursMinutes, weekRangeLabel } from '../stats.js';
 import type { WeekBounds } from '../stats.js';
 import { levelProgress, levelTag, steamLevelColors, steamLevelOutline, steamLevelShape } from '../levels.js';
 import type { AgentStatus } from '../builder/opencode.js';
@@ -175,6 +175,7 @@ const CSS = `
   .card .kpi b { font-size: 22px; }
   .cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 20px; }
   .cols > * { min-width: 0; }
+  .chartstat svg { display: block; width: 100%; height: auto; }
 
   /* ---- your stats ---- */
   #you .kpis { margin-bottom: 18px; }
@@ -556,7 +557,7 @@ e.preventDefault();var u=new URL(a.href);history.replaceState(null,'',u.pathname
 })()`;
 
 // ---- shell ---------------------------------------------------------------------
-export type PageId = 'overview' | 'challenges' | 'settings' | 'requests' | 'logs';
+export type PageId = 'overview' | 'history' | 'challenges' | 'settings' | 'requests' | 'logs';
 
 export interface ChromeData {
   user: { username: string; avatar: string | null };
@@ -567,6 +568,7 @@ export interface ChromeData {
 const ICON = (path: string): string => `<svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${path}</svg>`;
 const NAV: { id: PageId; href: string; label: string; icon: string }[] = [
   { id: 'overview', href: '/dashboard', label: 'Overview', icon: ICON('<rect x="3" y="3" width="6" height="6" rx="1.5"/><rect x="11" y="3" width="6" height="6" rx="1.5"/><rect x="3" y="11" width="6" height="6" rx="1.5"/><rect x="11" y="11" width="6" height="6" rx="1.5"/>') },
+  { id: 'history', href: '/dashboard/history', label: 'History', icon: ICON('<path d="M3 16.5V11M7.5 16.5V7M12 16.5v-3.5M16.5 16.5V4"/><path d="M2.5 16.5h15"/>') },
   { id: 'challenges', href: '/dashboard/challenges', label: 'Challenges', icon: ICON('<path d="M6.5 3.5h7v4a3.5 3.5 0 0 1-7 0z"/><path d="M6.5 5H3.5v1.2A3 3 0 0 0 6.5 9.2M13.5 5h3v1.2a3 3 0 0 1-3 3M10 11v3.5M7 17.5h6"/>') },
   { id: 'settings', href: '/dashboard/settings', label: 'Settings', icon: ICON('<path d="M3 6h7M14 6h3M3 14h3M10 14h7"/><circle cx="12" cy="6" r="2"/><circle cx="8" cy="14" r="2"/>') },
   { id: 'requests', href: '/dashboard/requests', label: 'Requests', icon: ICON('<path d="M4 4.5h12a1.5 1.5 0 0 1 1.5 1.5v6.5A1.5 1.5 0 0 1 16 14h-5.5L7 17v-3H4a1.5 1.5 0 0 1-1.5-1.5V6A1.5 1.5 0 0 1 4 4.5z"/><path d="M6.5 8h7M6.5 10.8h4"/>') },
@@ -1535,6 +1537,94 @@ export function challengesPage(d: ChallengesPageData, now: number = Date.now()):
       active: 'challenges',
       title: 'Challenges',
       sub: '<p class="hero-sub">Time-limited goals on messages, reactions, voice, activities, logged push-ups and custom goals. Join/Leave and role rewards stay on the posted card.</p>',
+      live: 'quiet',
+      body,
+      now,
+    },
+    { user: d.user, deploy: d.deploy },
+  );
+}
+
+/** One award group on the History page. `rows` are plain text; `href` marks the linked top message. */
+export interface HistoryAward {
+  title: string;
+  note: string;
+  rows: { text: string; href?: string }[];
+}
+
+/** Everything the History page shows for one completed week or month. */
+export interface HistoryPageData {
+  kind: 'month' | 'week';
+  label: string;
+  /** Prev/next period URLs; null renders a disabled step. */
+  prev: string | null;
+  next: string | null;
+  monthHref: string;
+  weekHref: string;
+  kpis: { label: string; value: string; note?: string }[];
+  /** Server-generated chart SVG (never user input). */
+  chartSvg: string;
+  heatmapSvg: string | null;
+  peakHours: string | null;
+  topMessagers: UserRow[];
+  topChannels: ChannelRow[];
+  topGiven: ReactionCountRow[];
+  topReceived: ReactionCountRow[];
+  topVoice: { userId: string; ms: number }[];
+  total: number;
+  members: Members;
+  channelNames: Record<string, string>;
+  awards: HistoryAward[];
+  empty: boolean;
+  /** Shown when the guild is not cached yet (names and AFK filtering may be incomplete). */
+  error: string | null;
+  timezone: string;
+  user: { username: string; avatar: string | null };
+  deploy?: DeployStatus;
+}
+
+const rankedMini = (rows: { label: string; value: string }[], empty: string): string =>
+  rows.length > 0
+    ? `<ul class="mini">${rows.map((r) => `<li><span class="name" title="${escapeHtml(r.label)}">${escapeHtml(r.label)}</span><span class="val">${escapeHtml(r.value)}</span></li>`).join('')}</ul>`
+    : emptyState(empty);
+
+// Pure: one completed week or month, recomputed from the stats tables.
+export function historyPage(d: HistoryPageData, now: number = Date.now()): string {
+  const typeTab = (kind: 'month' | 'week', text: string): string =>
+    kind === d.kind
+      ? `<span class="tab" aria-current="page">${escapeHtml(text)}</span>`
+      : `<a class="tab" href="${escapeHtml(kind === 'month' ? d.monthHref : d.weekHref)}">${escapeHtml(text)}</a>`;
+  const step = (href: string | null, text: string): string =>
+    href ? `<a class="pager-btn" href="${escapeHtml(href)}">${escapeHtml(text)}</a>` : `<span class="pager-btn" aria-disabled="true">${escapeHtml(text)}</span>`;
+  const name = (userId: string): string => d.members[userId]?.name ?? userId;
+  const ranked = (rows: ReactionCountRow[], empty: string): string => rankedMini(rows.map((r) => ({ label: name(r.userId), value: fmt(r.count) })), empty);
+  const period = `<div class="pager"><nav class="pager-nav" aria-label="History period">${step(d.prev, '‹ Prev')}<span>${escapeHtml(d.label)}</span>${step(d.next, 'Next ›')}</nav></div>`;
+  const kpis = `<div class="kpis">${d.kpis.map((k) => kpi(k.value, k.label, k.note)).join('')}</div>`;
+  const chart = `<section class="card" aria-labelledby="h-history-chart"><div class="card-head"><h2 id="h-history-chart">Messages per day</h2><span class="sub">${escapeHtml(d.label)}</span></div><div class="chartstat">${d.chartSvg}</div></section>`;
+  const heatmap = d.heatmapSvg
+    ? `<section class="card" aria-labelledby="h-history-heat"><div class="card-head"><h2 id="h-history-heat">Peak hours</h2>${d.peakHours ? `<span class="sub">${escapeHtml(d.peakHours)}</span>` : ''}</div><div class="chartstat">${d.heatmapSvg}</div></section>`
+    : '';
+  const lists = `<div class="cols">
+    <section class="card" aria-labelledby="h-history-users"><div class="card-head"><h2 id="h-history-users">Top messagers</h2><span class="sub">${escapeHtml(fmt(d.total))} messages</span></div>${leaderboard(d.topMessagers, d.total, d.members, undefined, undefined, 'No messages.')}</section>
+    <section class="card" aria-labelledby="h-history-channels"><div class="card-head"><h2 id="h-history-channels">Most used channels</h2></div>${channelLeaderboard(d.topChannels, d.total, d.channelNames, 'No messages.')}</section>
+    <section class="card" aria-labelledby="h-history-reactions"><div class="card-head"><h2 id="h-history-reactions">Reactions</h2></div><h3 class="mini-h">Given</h3>${ranked(d.topGiven, 'No reactions given.')}<h3 class="mini-h">Received</h3>${ranked(d.topReceived, 'No reactions received.')}</section>
+    <section class="card" aria-labelledby="h-history-voice"><div class="card-head"><h2 id="h-history-voice">Voice time</h2></div>${rankedMini(d.topVoice.map((r) => ({ label: name(r.userId), value: fmtHoursMinutes(r.ms) })), 'No voice time.')}</section>
+  </div>`;
+  const awards = `<section class="card" aria-labelledby="h-history-awards"><div class="card-head"><h2 id="h-history-awards">Awards</h2><span class="sub">${escapeHtml(d.label)}</span></div><div class="cols">${d.awards
+    .map((a) => {
+      const rows = a.rows.map((r) => `<li><span class="name">${r.href ? `<a href="${escapeHtml(r.href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(r.text)}</a>` : escapeHtml(r.text)}</span></li>`).join('');
+      return `<div><h3 class="mini-h">${escapeHtml(a.title)}</h3><p class="muted">${escapeHtml(a.note)}</p>${rows ? `<ul class="mini">${rows}</ul>` : '<p class="muted">—</p>'}</div>`;
+    })
+    .join('')}</div></section>`;
+  const body = `${d.error ? `<div class="flash" role="alert">${escapeHtml(d.error)}</div>` : ''}
+    <div class="filters"><nav class="seg" aria-label="History period type">${typeTab('month', 'Month')}${typeTab('week', 'Week')}</nav></div>
+    ${period}
+    ${d.empty ? emptyState('Nothing was tracked in this period.') : `${kpis}${chart}${heatmap}${lists}${awards}`}`;
+  return layout(
+    {
+      active: 'history',
+      title: 'History',
+      sub: '<p class="hero-sub">Completed weeks and months, recomputed from the tracked messages, reactions and voice sessions.</p>',
       live: 'quiet',
       body,
       now,

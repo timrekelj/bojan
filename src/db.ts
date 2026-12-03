@@ -1209,6 +1209,12 @@ export class BotDatabase {
     return row.c;
   }
 
+  /** Timestamp of the oldest tracked message, or null when nothing was recorded yet. */
+  earliestMessageTs(guildId: string): number | null {
+    const row = this.db.prepare('SELECT MIN(ts) AS ts FROM messages WHERE guild_id = ?').get(guildId) as { ts: number | null };
+    return row.ts ?? null;
+  }
+
   /** Per-message rows in [fromTs, toTs), oldest first; `words`, `images` and `socialLinks` are NULL for pre-migration rows. */
   messageActivity(guildId: string, fromTs: number, toTs: number): MessageActivityRow[] {
     return this.db
