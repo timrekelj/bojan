@@ -965,6 +965,50 @@ const DEFAULT_SETTINGS: Omit<Settings, 'guildId'> = {
   challengeNudgeText: '',
 };
 
+export interface DbTableStats {
+  name: string;
+  rows: number;
+  /** Bytes from `dbstat`, null when that virtual table is unavailable. */
+  bytes: number | null;
+}
+
+export interface DbStats {
+  fileBytes: number;
+  walBytes: number;
+  pageSize: number;
+  pageCount: number;
+  freelistPages: number;
+  journalMode: string;
+  indexes: number;
+  tables: DbTableStats[];
+}
+
+export interface DbColumnInfo {
+  name: string;
+  type: string;
+  notNull: boolean;
+  pk: boolean;
+}
+
+export interface DbTableDetail {
+  name: string;
+  columns: DbColumnInfo[];
+  rows: number;
+}
+
+export type DbMaintenanceAction = 'vacuum' | 'optimize' | 'checkpoint';
+
+const DB_MAINTENANCE_SQL: Record<DbMaintenanceAction, string> = {
+  vacuum: 'VACUUM',
+  optimize: 'PRAGMA optimize',
+  checkpoint: 'PRAGMA wal_checkpoint(TRUNCATE)',
+};
+
+/** Quote a SQLite identifier; callers validate the name against sqlite_master first. */
+function quoteIdentifier(name: string): string {
+  return `"${name.replace(/"/g, '""')}"`;
+}
+
 export class BotDatabase {
   private db: DatabaseSync;
   private readonly path: string;
@@ -1126,6 +1170,89 @@ export class BotDatabase {
     } catch {
       return 0;
     }
+  }
+
+  // ---- database inspection (dashboard) ---------------------------------
+
+  /** Table names the dashboard may browse: user tables only, never SQLite internals. */
+  listDbTables(): string[] {
+    return (this.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all() as { name: string }[]).map((r) => r.name);
+  }
+
+  /** Storage / row statistics for the Database page. Row counts are computed here only. */
+  dbStats(): DbStats {
+    const pragma = (name: string): unknown => {
+      const row = this.db.prepare(`PRAGMA ${name}`).get() as Record<string, unknown> | undefined;
+      return row ? row[name] : undefined;
+    };
+    let walBytes = 0;
+    try {
+      walBytes = statSync(`${this.path}-wal`).size;
+    } catch {
+      walBytes = 0; // no WAL file while idle
+    }
+    const tables: DbTableStats[] = this.listDbTables().map((name) => {
+      let rows = 0;
+      try {
+        rows = (this.db.prepare(`SELECT COUNT(*) AS n FROM ${quoteIdentifier(name)}`).get() as { n: number }).n;
+      } catch {
+        rows = 0;
+      }
+      return { name, rows, bytes: null };
+    });
+    try {
+      const sizes = this.db.prepare('SELECT name, SUM(pgsize) AS bytes FROM dbstat GROUP BY name').all() as { name: string; bytes: number }[];
+      const byName = new Map(sizes.map((s) => [s.name, s.bytes]));
+      for (const t of tables) t.bytes = byName.get(t.name) ?? null;
+    } catch {
+      // dbstat is a compile-time option; without it every per-table size stays null.
+    }
+    const indexes = (this.db.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'index'").get() as { n: number }).n;
+    return {
+      fileBytes: this.sizeBytes,
+      walBytes,
+      pageSize: Number(pragma('page_size') ?? 0),
+      pageCount: Number(pragma('page_count') ?? 0),
+      freelistPages: Number(pragma('freelist_count') ?? 0),
+      journalMode: String(pragma('journal_mode') ?? 'unknown'),
+      indexes,
+      tables,
+    };
+  }
+
+  /** Columns and row count of one browsable table; null when the name is unknown. */
+  dbTable(name: string): DbTableDetail | null {
+    if (!this.listDbTables().includes(name)) return null;
+    const cols = this.db.prepare(`PRAGMA table_info(${quoteIdentifier(name)})`).all() as { name: string; type: string; notnull: number; pk: number }[];
+    const rows = (this.db.prepare(`SELECT COUNT(*) AS n FROM ${quoteIdentifier(name)}`).get() as { n: number }).n;
+    return { name, columns: cols.map((c) => ({ name: c.name, type: c.type, notNull: c.notnull === 1, pk: c.pk > 0 })), rows };
+  }
+
+  /** One page of rows from a browsable table, raw values (views format them). */
+  dbTableRows(name: string, limit: number, offset: number): Record<string, unknown>[] {
+    if (!this.listDbTables().includes(name)) return [];
+    const lim = Math.max(0, Math.trunc(limit));
+    const off = Math.max(0, Math.trunc(offset));
+    return this.db.prepare(`SELECT * FROM ${quoteIdentifier(name)} LIMIT ? OFFSET ?`).all(lim, off) as Record<string, unknown>[];
+  }
+
+  /** Whitelisted maintenance actions; failures (e.g. SQLITE_BUSY) are returned, not thrown. */
+  dbMaintenance(action: DbMaintenanceAction): { ok: boolean; error?: string } {
+    const sql = DB_MAINTENANCE_SQL[action];
+    if (!sql) return { ok: false, error: 'Unknown maintenance action.' };
+    try {
+      this.db.exec(sql);
+      return { ok: true };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      console.warn(`[db] maintenance ${action} failed: ${message}`);
+      return { ok: false, error: message };
+    }
+  }
+
+  /** Consistent snapshot the dashboard can download (the target file must not exist). */
+  backupTo(path: string): void {
+    this.db.exec(`VACUUM INTO '${path.replace(/'/g, "''")}'`);
   }
 
   // ---- messages -------------------------------------------------------

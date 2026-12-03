@@ -47,7 +47,7 @@ import { blockingLimit, formatLimitDenial, LimitGate } from './builder/limits.js
 import { BUILD_RESUME_PROMPT, canCancel, retryAction, isTransientAgentError, buildPrompt, CONFLICT_SETTLE_MS, FOLLOW_UP_HEADER, followUpPrompt, formatPlannerMessage, shouldHoldPlanReply, buildingActivity, reactionChannelFor, conflictAction, conflictFixPrompt, decideRecovery, freeSlots, guardPlanStatus, pickJobsToStart, planChanged, queuePosition, sortQueue } from './builder/queue.js';
 import { chatThreadNameFor, chunkMessage, FEATURE_REQUEST_QUESTION, BUILD_BUTTON_RULE, formatChatMessage, featureRequestText, formatDecisionInput, formatInitialPrompt, formatJobStatus, formatThreadContext, sinceLastBotMessage, formatTranscript, isFeatureRequest, languageDirective, parseChatReply, pickReplyTarget, replaceBotMention, shouldRunDecision, formatBuildNote, withLanguageRule, withBuildUiRule, withNotes, selectImages } from './builder/chat-parse.js';
 import { requestsPage } from './web/views.js';
-import { logsHref, pagerHtml, parsePageSize, rangeSummary } from './web/views.js';
+import { logsHref, pagerHtml, parsePageSize, rangeSummary, databaseHref, databasePage, formatDbValue, isSensitiveColumn } from './web/views.js';
 import { cachePercent, fmtMs, sessionParts, tokensCell, type SessionPageData } from './web/views.js';
 import { clipText, fetchTranscript, MAX_TEXT_CHARS, MAX_TOOL_INPUT_CHARS, MAX_TOOL_OUTPUT_CHARS, normalizeTranscript } from './builder/transcript.js';
 import { detectProvider, extractUrl, extractUrlOutsideCode, transformUrl, isShortLink } from './embeds/providers.js';
@@ -3321,6 +3321,34 @@ rmSync(dir, { recursive: true, force: true });
     const emptyGather = gatherMonthlyData(guildStub, gdb, settings, lastMonthBounds(settings.timezone, new Date('2026-06-01T10:00:00Z')), now);
     check('gatherMonthlyData: a month with no data renders without throwing', emptyGather.monthTotal === 0 && emptyGather.topMessage === null && buildMonthlyRecapMessage(emptyGather).components.length === 1 && buildMonthlyAwardsMessage(emptyGather).components.length === 1);
   }
+}
+
+// database page: stats, table browsing helpers and rendering
+{
+  const ddir = mkdtempSync(join(tmpdir(), 'bojan-dbpage-'));
+  const pdb = new BotDatabase(join(ddir, 'page.db'));
+  pdb.recordMessage('g', 'c', 'u', 1, 'm1', 1);
+  pdb.recordMessage('g', 'c', 'u', 2, 'm2', 1);
+  pdb.saveWebSession({ sid: 's1', userId: 'u', username: 'u', avatar: '', accessToken: 'secret-token', createdAt: 1, expiresAt: 2 });
+  pdb.setState('html', '<script>alert(1)</script>');
+  const stats = pdb.dbStats();
+  check(
+    'dbStats: messages count, file bytes, page size and tables',
+    stats.tables.find((t) => t.name === 'messages')?.rows === 2 && stats.fileBytes > 0 && stats.pageSize > 0 && stats.pageCount > 0 && stats.journalMode.length > 0 && stats.tables.some((t) => t.name === 'web_sessions'),
+    JSON.stringify(stats),
+  );
+  check('dbTable: unknown tables are rejected', pdb.dbTable('nope') === null);
+  check('dbTableRows: paging works, unknown names return no rows', pdb.dbTableRows('messages', 2, 0).length === 2 && pdb.dbTableRows('messages', 1, 1).length === 1 && pdb.dbTableRows('nope', 2, 0).length === 0);
+  check('dbMaintenance: optimize succeeds, unknown actions fail', pdb.dbMaintenance('optimize').ok && !pdb.dbMaintenance('drop' as never).ok);
+  check('databaseHref: table/page/size params', databaseHref('messages') === '/dashboard/database?table=messages' && databaseHref('messages', 2, 50) === '/dashboard/database?table=messages&page=2&size=50' && databaseHref(null) === '/dashboard/database');
+  check('formatDbValue: null, truncation, blob and numbers', formatDbValue(null) === '—' && formatDbValue('x'.repeat(200)).length === 121 && formatDbValue(new Uint8Array([1, 2])) === '<blob 2 bytes>' && formatDbValue(0) === '0');
+  check('isSensitiveColumn: only web_sessions.access_token', isSensitiveColumn('web_sessions', 'access_token') && !isSensitiveColumn('web_sessions', 'sid') && !isSensitiveColumn('messages', 'access_token'));
+  const web = pdb.dbTable('web_sessions')!;
+  const webHtml = databasePage({ stats, tables: stats.tables, table: 'web_sessions', columns: web.columns, rows: pdb.dbTableRows('web_sessions', 10, 0), page: 1, pages: 2, pageSize: 10, total: 11, user: { username: 'Admin', avatar: null } });
+  const state = pdb.dbTable('bot_state')!;
+  const stateHtml = databasePage({ stats, tables: stats.tables, table: 'bot_state', columns: state.columns, rows: pdb.dbTableRows('bot_state', 10, 0), page: 1, pages: 1, pageSize: 10, total: 1, user: { username: 'Admin', avatar: null } });
+  check('databasePage: masks tokens, renders the pager and escaped cells', webHtml.includes('••••') && !webHtml.includes('secret-token') && webHtml.includes('Page 1 of 2') && webHtml.includes('id="h-db-tables"') && stateHtml.includes('&lt;script&gt;alert(1)&lt;/script&gt;') && !stateHtml.includes('<script>alert(1)</script>'));
+  pdb.close();
 }
 
 console.log(failures === 0 ? '\nAll smoke tests passed.' : `\n${failures} test(s) FAILED`);
