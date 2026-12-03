@@ -15,6 +15,7 @@ import { buildActivityMessage, buildLeaderboardMessage } from './cards.js';
 import { awardMessageXp, awardReactionXp, awardVoiceXp, buildLevelUpMessage, levelFromXp, levelProgress, levelTag, STEAM_LEVEL_OUTLINES, STEAM_LEVEL_SHAPES, steamLevelColors, steamLevelOutline, steamLevelShape, levelUpText, reactXpAmount, REACT_XP_CHANCE, rollXp, totalXpForLevel, voiceXpBlocks, voiceXpEligible, VOICE_XP_BLOCK_MS, XP_BACKFILL_PER_MESSAGE, XP_COOLDOWN_MS } from './levels.js';
 import { consumeBotDeleted, markBotDeleted, unmarkBotDeleted } from './botdeletes.js';
 import { fmtHoursMinutes, currentMonthBounds, isMonthlyDue, lastMonthBounds, monthDaySeries, monthLabel, countImageAttachments, countSocialLinks, countWords, crowdPleasers, silentSpectators, daySeries, currentWeekBounds, lastWeekBounds, leaderboardLines, startOfDay, weekKey, weekRangeLabel, zonedToUtcMs } from './stats.js';
+import { deltaPercent, historyPeriod, historyPeriods } from './history.js';
 import { filterGames, isBetaTitle } from './freegames/filters.js';
 import { buildFreeGameMessage, priceLine } from './freegames/cards.js';
 import { buildChallengeCard } from './challenges/cards.js';
@@ -24,7 +25,7 @@ import { CHALLENGE_AGGREGATIONS, aggregationLabel, CHALLENGE_METRICS, goalName, 
 import { DEFAULT_NUDGE_TEXT, HOUR_MS, nextNudge, parseNudgeSettings, parseNudgeText, parseSnapshot, renderNudgeText, snapshotMoved } from './challenges/nudge.js';
 import { ALL_STORES, type FreeGame, type FreeSettings } from './freegames/types.js';
 import { parseFreeForm } from './freegames/form.js';
-import { builderSection, challengeDetailPage, challengeMetaGrid, challengesPage, challengeTabs, chromeParts, CLOUDS_URL, CLOUDS_VERSION, dashboardPage, deployPill, emojiGlyph, emojiHref, emojiList, emojiSection, errorPage, faviconSvg, fmtAgo, channelLeaderboard, healthPills, leaderboard, levelBadge, levelBar, LIVE_SCRIPT, loginPage, logsPage, logsParts, medalFor, overviewHref, overviewParts, parseExpand, pickEmoji, requestsParts, settingsPage, toggleExpand, weekTabs, youSection, type ChallengeDetailData, type ChallengesPageData, type EmojiSectionData, type OverviewData, type SettingsPageData } from './web/views.js';
+import { builderSection, challengeDetailPage, challengeMetaGrid, challengesPage, challengeTabs, chromeParts, CLOUDS_URL, CLOUDS_VERSION, dashboardPage, deployPill, emojiGlyph, emojiHref, emojiList, emojiSection, errorPage, faviconSvg, fmtAgo, channelLeaderboard, healthPills, historyHref, historyPage, leaderboard, levelBadge, levelBar, LIVE_SCRIPT, loginPage, logsPage, logsParts, medalFor, overviewHref, overviewParts, parseExpand, pickEmoji, requestsParts, settingsPage, toggleExpand, weekTabs, youSection, type ChallengeDetailData, type ChallengesPageData, type EmojiSectionData, type HistoryPageData, type OverviewData, type SettingsPageData } from './web/views.js';
 import { summarizeDeployments, dokployEnabled, fetchDeployments } from './dokploy.js';
 import { createHash, createHmac } from 'node:crypto';
 import { generateKeyPairSync, sign } from 'node:crypto';
@@ -1320,6 +1321,94 @@ rmSync(dir, { recursive: true, force: true });
     { total: 100, timezone: 'UTC', channelNames: {}, username: 'Nine' },
   );
   check('youSection: no level row without xp', !youNoXp.includes('levelrow') && !youNoXp.includes('progressbar'));
+
+  // ---- history: completed periods, deltas, page ----
+  {
+    const HN = Date.UTC(2026, 11, 3, 12); // Thursday 3 Dec 2026
+    const weeks = historyPeriods('week', 'UTC', Date.UTC(2026, 10, 4), HN); // history starts Wed 4 Nov
+    check(
+      'historyPeriods weeks: completed only, newest first, partial oldest period',
+      weeks.map((p) => p.key).join() === '2026-11-23,2026-11-16,2026-11-09,2026-11-02' &&
+        weeks[0]!.label === '23 Nov – 29 Nov 2026' && weeks[0]!.short === '23 Nov' && weeks[3]!.key === '2026-11-02',
+      JSON.stringify(weeks),
+    );
+    const months = historyPeriods('month', 'UTC', Date.UTC(2026, 8, 15), HN);
+    check(
+      'historyPeriods months: completed only, newest first, partial oldest month',
+      months.map((p) => p.key).join() === '2026-11,2026-10,2026-09' && months[0]!.label === 'November 2026' && months[0]!.short === 'Nov 26',
+      JSON.stringify(months),
+    );
+    check(
+      'historyPeriods: empty with no data or when data starts in the current period',
+      historyPeriods('week', 'UTC', null, HN).length === 0 &&
+        historyPeriods('week', 'UTC', Date.UTC(2026, 11, 1), HN).length === 0 &&
+        historyPeriods('month', 'UTC', Date.UTC(2026, 11, 1), HN).length === 0,
+    );
+    check(
+      'historyPeriod: real Monday only, completed only, valid month only',
+      historyPeriod('week', 'UTC', '2026-11-23', HN)?.label === '23 Nov – 29 Nov 2026' &&
+        historyPeriod('week', 'UTC', '2026-11-24', HN) === null &&
+        historyPeriod('week', 'UTC', '2026-13-01', HN) === null &&
+        historyPeriod('week', 'UTC', '2026-11-30', HN) === null &&
+        historyPeriod('month', 'UTC', '2026-11', HN)?.label === 'November 2026' &&
+        historyPeriod('month', 'UTC', '2026-12', HN) === null &&
+        historyPeriod('month', 'UTC', '2026-13', HN) === null,
+    );
+    check('deltaPercent: percent change, null without a baseline', deltaPercent(150, 100) === 50 && deltaPercent(50, 100) === -50 && deltaPercent(1, 0) === null && deltaPercent(0, 0) === null);
+    check('historyHref: kind, key and page', historyHref('week') === '/dashboard/history?kind=week' && historyHref('month', '2026-11', 2) === '/dashboard/history?kind=month&key=2026-11&page=2' && historyHref('week', '2026-11-23', 1) === '/dashboard/history?kind=week&key=2026-11-23');
+
+    const selected = historyPeriod('week', 'UTC', '2026-11-23', HN);
+    const histData: HistoryPageData = {
+      kind: 'week', page: 2, pages: 3, pageSize: 20, total: 41,
+      rows: [{ key: '2026-11-23', label: '23 Nov – 29 Nov 2026', messages: 120, members: 6 }],
+      selected,
+      previous: historyPeriod('week', 'UTC', '2026-11-16', HN),
+      next: null,
+      current: { messages: 120, members: 6, reactions: 30, voiceMs: 5 * 3_600_000 },
+      deltas: { messages: 20, members: null, reactions: -10, voiceMs: 0 },
+      busiestDay: { label: 'Sat 28', count: 40 },
+      topUsers: [{ userId: 'u<1>', messages: 120 }],
+      topChannels: [{ channelId: 'c1', count: 90 }],
+      members: { 'u<1>': { name: '<b>evil</b>', avatar: null } },
+      channelNames: { c1: 'gen<eral>' },
+      days: Array.from({ length: 7 }, (_, i) => ({ label: `D${i}`, count: i * 5 })),
+      heatmap: null,
+      trend: [{ key: '2026-11-23', label: '23 Nov', messages: 120 }],
+      timezone: 'UTC',
+      user: { username: 'Two', avatar: null },
+    };
+    const hHtml = historyPage(histData, HN);
+    check(
+      'historyPage: nav active, period links, pager and adjacent navigation',
+      hHtml.includes('href="/dashboard/history" aria-current="page"') &&
+        hHtml.includes('/dashboard/history?kind=week&amp;key=2026-11-23') &&
+        hHtml.includes('/dashboard/history?kind=month') &&
+        hHtml.includes('Page 2 of 3') && hHtml.includes('page=3') &&
+        hHtml.includes('href="/dashboard/history?kind=week&amp;key=2026-11-16">← Older</a>') &&
+        hHtml.includes('<span class="pager-btn" aria-disabled="true">Newer →</span>'),
+    );
+    check(
+      'historyPage: names and labels escaped, KPIs and bars rendered',
+      hHtml.includes('&lt;b&gt;evil&lt;/b&gt;') && !hHtml.includes('<b>evil</b>') && hHtml.includes('gen&lt;eral&gt;') &&
+        hHtml.includes('+20.0% vs previous') && hHtml.includes('no previous period') && hHtml.includes('Sat 28') &&
+        (hHtml.match(/class="hist-bar"/g) ?? []).length === 8,
+    );
+    const grid = Array.from({ length: 7 }, () => new Array<number>(24).fill(0));
+    grid[0]![10] = 5;
+    const monthHtml = historyPage(
+      {
+        ...histData, kind: 'month', page: 1, pages: 1, total: 1, rows: [], selected: historyPeriod('month', 'UTC', '2026-11', HN),
+        previous: null, next: null, heatmap: grid, days: Array.from({ length: 30 }, (_, i) => ({ label: String(i + 1), count: i })), trend: [],
+      },
+      HN,
+    );
+    check(
+      'historyPage: month heatmap has 168 cells and the month tab is active',
+      (monthHtml.match(/class="hist-cell/g) ?? []).length === 168 &&
+        monthHtml.includes('<span class="tab" aria-current="page">Months</span>') &&
+        monthHtml.includes('November 2026') && monthHtml.includes('weekday × hour'),
+    );
+  }
 
   // ---- dashboard shell, settings page, favicon, deployment pill ----
   const T = 1_800_000_000_000;
@@ -2847,6 +2936,7 @@ rmSync(dir, { recursive: true, force: true });
   );
   check('messageActivity: NULL words come back as null', act[2]!.words === null && act[4]!.words === null && act[1]!.words === 0);
   check('countActiveMembers: distinct authors, exclusive end, guild scoped', mdb.countActiveMembers(MG, M0, M1) === 3 && mdb.countActiveMembers(MG, M0 - 1, M1 + 1) === 4 && mdb.countActiveMembers(MG, M0, M0 + 3) === 2 && mdb.countActiveMembers('nobody', M0, M1) === 0);
+  check('firstMessageTs: oldest message per guild, null with no history', mdb.firstMessageTs(MG) === M0 - 1 && mdb.firstMessageTs('other-monthly-guild') === M0 && mdb.firstMessageTs('nobody') === null);
 
   // voice: closed inside, closed overlapping start, open, closed outside, closed ending exactly at from
   mdb.recordVoiceState(MG, 'v1', 'vc1', M0 + 100);
