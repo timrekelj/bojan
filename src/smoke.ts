@@ -22,6 +22,7 @@ import { buildChallengeCard } from './challenges/cards.js';
 import { createAndPostChallenge, isForumChannelType } from './challenges/actions.js';
 import { CHALLENGE_EVENT_LABELS, challengeButtonId, challengeEventText, challengeLogId, challengeStatus, challengeWindow, dayEndMs, entryChangeError, goalScoringError, personalBestLine, PUSHUP_FLAG_THRESHOLD, rewardRoleError, ROLE_TOO_HIGH, roleAssignable, dayStartMs, defaultEndDate, emptyDraft, formatChallengeTarget, formatChallengeValue, goalRemaining, goalShare, goalTargetValue, MAX_SET_VALUE, overallRankProgress, parseChallengeButtonId, parseChallengeLogId, parseEntryValue, parseGoal, parseWizardStep, rankProgress, shouldFlagEntry } from './challenges/form.js';
 import { CHALLENGE_AGGREGATIONS, aggregationLabel, CHALLENGE_METRICS, goalName, isChallengeAggregation, isManualMetric, isTimeMetric, metricLabel, metricTargetUnit } from './challenges/types.js';
+import { bucketPoints, challengeDays, cumulativeSeries, dayIndex, intervalsToDaily, progressChartSvg } from './challenges/series.js';
 import { DEFAULT_NUDGE_TEXT, HOUR_MS, nextNudge, parseNudgeSettings, parseNudgeText, parseSnapshot, renderNudgeText, snapshotMoved } from './challenges/nudge.js';
 import { ALL_STORES, type FreeGame, type FreeSettings } from './freegames/types.js';
 import { parseFreeForm } from './freegames/form.js';
@@ -1676,6 +1677,47 @@ rmSync(dir, { recursive: true, force: true });
     chStep3NoTarget.includes('Squats · <b>no target</b>') && chStep3NoTarget.includes('<input type="hidden" name="target" value="0">'),
   );
 
+  const serDay = 86_400_000;
+  const serStart = Date.UTC(2027, 0, 5);
+  const serD0 = dayIndex(serStart);
+  check(
+    'challengeDays: clips at now, includes the whole end day once ended, empty before the start',
+    JSON.stringify(challengeDays(serStart, serStart + 3 * serDay, serStart + serDay + 3_600_000)) === JSON.stringify([serD0, serD0 + 1]) &&
+      challengeDays(serStart, serStart + 3 * serDay, serStart - 1).length === 0 &&
+      JSON.stringify(challengeDays(serStart, serStart + 3 * serDay, serStart + 10 * serDay)) === JSON.stringify([serD0, serD0 + 1, serD0 + 2]),
+  );
+  const serPoints = [
+    { userId: 'u1', ts: serStart + 1, value: 5 },
+    { userId: 'u1', ts: serStart + 2, value: 7 },
+    { userId: 'u1', ts: serStart + serDay + 1, value: 2 },
+    { userId: 'u2', ts: serStart, value: 4 },
+  ];
+  const serSum = bucketPoints(serPoints, 'sum');
+  const serMax = bucketPoints(serPoints, 'max');
+  check('bucketPoints: sums every set per user and UTC day, or keeps the best one', serSum.u1?.[serD0] === 12 && serSum.u1?.[serD0 + 1] === 2 && serSum.u2?.[serD0] === 4 && serMax.u1?.[serD0] === 7 && serMax.u1?.[serD0 + 1] === 2);
+  const serSplit = intervalsToDaily(
+    [
+      { userId: 'u1', start: serStart + 20 * 3_600_000, end: serStart + 26 * 3_600_000 },
+      { userId: 'u2', start: serStart - 5 * 3_600_000, end: serStart + 3_600_000 },
+    ],
+    serStart,
+    serStart + 2 * serDay,
+  );
+  check('intervalsToDaily: splits sessions at UTC midnights and clips them to the window', serSplit.u1?.[serD0] === 4 * 3_600_000 && serSplit.u1?.[serD0 + 1] === 2 * 3_600_000 && serSplit.u2?.[serD0] === 3_600_000);
+  const serCum = cumulativeSeries(serSum, [serD0, serD0 + 1, serD0 + 2], 'sum');
+  const serCumMax = cumulativeSeries(serMax, [serD0, serD0 + 1, serD0 + 2], 'max');
+  check(
+    'cumulativeSeries: running totals aligned to the challenge days',
+    JSON.stringify(serCum.u1) === JSON.stringify([12, 14, 14]) && JSON.stringify(serCum.u2) === JSON.stringify([4, 4, 4]) &&
+      JSON.stringify(serCumMax.u1) === JSON.stringify([7, 7, 7]) && Object.keys(serCum).length === 2,
+  );
+  const serSvg = progressChartSvg([0, 5, 12], { title: 'Ana <x>', target: 10, startLabel: '1 <Dec>', endLabel: '3 Dec', format: (v) => String(v) });
+  check(
+    'progressChartSvg: area, line, dashed target, escaped text and an accessible label',
+    serSvg.includes('class="ch-line"') && serSvg.includes('class="ch-area"') && serSvg.includes('class="ch-target"') && serSvg.includes('stroke-dasharray') &&
+      serSvg.includes('role="img"') && serSvg.includes('Ana &lt;x&gt;') && serSvg.includes('1 &lt;Dec&gt;') && !serSvg.includes('Ana <x>') &&
+      serSvg.includes('12 / 10') && !progressChartSvg([1, 2], { title: 'No target', target: 0, startLabel: 'a', endLabel: 'b', format: (v) => String(v) }).includes('ch-target'),
+  );
   const chDetail: ChallengeDetailData = {
     challenge: { id: 7, guildId: G, name: 'Skelce <x>', description: 'Do konca leta.', metric: 'messages', activityName: null, label: null, target: 500, startsAt: T - 1000, endsAt: T + 86_400_000, channelId: 'c1', messageId: 'm', threadId: null, rewardRoleId: 'r1', status: 'active', createdBy: 'admin <a>', createdAt: T, endedAt: null },
     status: 'active',
@@ -1696,6 +1738,18 @@ rmSync(dir, { recursive: true, force: true });
       },
     ],
     progress: { page: 1, pages: 2, pageSize: 10, total: 12 },
+    charts: {
+      days: [dayIndex(T - 1000), dayIndex(T - 1000) + 1],
+      byGoal: {
+        11: { u1: [10, 120], u2: [0, 0] },
+        12: { u1: [0, 80] },
+        13: { u1: [40, 40] },
+      },
+      members: [
+        { userId: 'u2', name: 'Bojan', rank: 2, share: 0.1 },
+        { userId: 'u1', name: 'Ana <x>', rank: 1, share: 0.8 },
+      ],
+    },
     entries: {
       rows: [
         { entry: { id: 9, challengeId: 7, goalId: 12, userId: 'u1', displayName: 'Ana <x>', value: 120, flagged: true, createdAt: T }, goal: { id: 12, challengeId: 7, metric: 'pushups', activityName: null, label: null, target: 100, aggregation: 'max', position: 1, createdAt: T } },
@@ -1764,6 +1818,17 @@ rmSync(dir, { recursive: true, force: true });
       (chProg.match(/target 500/g) ?? []).length === 1 && (chProg.match(/target 100/g) ?? []).length === 1 &&
       chProg.includes('120 / 500') && chProg.includes('Page 1 of 2') && chProg.includes('Next'),
   );
+  const chCharts = challengeDetailPage({ ...chDetail, tab: 'charts' }, T);
+  check(
+    'challengeDetailPage: charts tab renders one SVG per member goal, escaped names, target line and pager',
+    chCharts.includes('<span class="tab" aria-current="page">Charts</span>') && chCharts.includes('id="h-charts"') &&
+      chCharts.includes('class="chart-card"') && chCharts.includes('Ana &lt;x&gt;') && !chCharts.includes('Ana <x>') &&
+      chCharts.includes('80% overall') && chCharts.includes('class="ch-line"') && chCharts.includes('class="ch-area"') && chCharts.includes('class="ch-target"') &&
+      chCharts.includes('stroke-dasharray="5 4"') && chCharts.includes('role="img"') && chCharts.includes('aria-label="Messages') &&
+      chCharts.includes('href="/dashboard/challenges/7?tab=charts&amp;page=2#h-charts"') && chCharts.includes('Page 1 of 2'),
+  );
+  const chChartsEmpty = challengeDetailPage({ ...chDetail, tab: 'charts', charts: { days: [dayIndex(T)], byGoal: {}, members: [] } }, T);
+  check('challengeDetailPage: charts tab empty state', chChartsEmpty.includes('id="h-charts"') && chChartsEmpty.includes('No participants yet.') && !chChartsEmpty.includes('class="chart-card"'));
   const chEntries = challengeDetailPage({ ...chDetail, tab: 'entries' }, T);
   check('challenge entries tab: flagged sets count and the threshold comes from the constant', chEntries.includes(`above ${PUSHUP_FLAG_THRESHOLD}`) && chEntries.includes('still count towards the leaderboard until an admin corrects or deletes them'));
   check('challenge overview shows the creator display name, escaped', chDet.includes('Admin &lt;a&gt;'));
@@ -2795,6 +2860,30 @@ rmSync(dir, { recursive: true, force: true });
   check('challengeTotals: reactions given by reactor', reactTotals.u1 === 2 && reactTotals.u2 === 1, JSON.stringify(reactTotals));
   check('challengeTotals: voice clips sessions to the window, open counts to now', voiceTotals.u1 === 3_600_000 && voiceTotals.u2 === TMID - (T0 + 3_600_000), JSON.stringify(voiceTotals));
   check('challengeTotals: activity is filtered by name and clipped', actTotals.u1 === 3_600_000 && actTotals.u2 === undefined, JSON.stringify(actTotals));
+  const serMsgDaily = chDb.challengeDailyCounts(CHG, 'messages', T0, T1);
+  const serReactDaily = chDb.challengeDailyCounts(CHG, 'reactions', T0, T1);
+  check(
+    'challengeDailyCounts: messages and reactions per member per UTC day, to exclusive',
+    serMsgDaily.length === 3 && serMsgDaily.some((r) => r.userId === 'u1' && r.ts === T0 && r.value === 1) &&
+      serMsgDaily.some((r) => r.userId === 'u1' && r.ts === TMID && r.value === 1) && serMsgDaily.some((r) => r.userId === 'u2' && r.ts === T1 - 86_400_000 && r.value === 1) &&
+      !serMsgDaily.some((r) => r.userId === 'u3') &&
+      serReactDaily.length === 2 && serReactDaily.some((r) => r.userId === 'u1' && r.ts === T0 && r.value === 2) && serReactDaily.some((r) => r.userId === 'u2' && r.ts === T0 && r.value === 1),
+  );
+  const serVoice = chDb.challengeSessions(CHG, 'voice', null, T0, T1, TMID);
+  const serActivity = chDb.challengeSessions(CHG, 'activity', 'Counter-Strike 2', T0, T1, TMID);
+  check(
+    'challengeSessions: clips to the window and now, filters activity by name',
+    serVoice.length === 2 && serVoice.some((s) => s.userId === 'u1' && s.start === T0 && s.end === T0 + 3_600_000) &&
+      serVoice.some((s) => s.userId === 'u2' && s.start === T0 + 3_600_000 && s.end === TMID) &&
+      serActivity.length === 1 && serActivity[0]?.userId === 'u1' && serActivity[0]?.end === T0 + 3_600_000 &&
+      chDb.challengeSessions(CHG, 'activity', 'Other game', T0, T1, TMID).some((s) => s.userId === 'u2'),
+  );
+  const serEntryGoal = chDb.challengeGoals(chChallenge.id)[1]!;
+  const serEntries = chDb.challengeEntryRows(serEntryGoal.id, 0);
+  check(
+    'challengeEntryRows: oldest first, filtered by the window',
+    serEntries.length === 2 && serEntries[0]?.value === 130 && serEntries[1]?.value === 120 && chDb.challengeEntryRows(serEntryGoal.id, chNow + 1).length === 1,
+  );
   check(
     'challenges DB: delete removes participants, events, goals and entries (cascade)',
     chDb.deleteChallenge(chChallenge.id) && chDb.getChallenge(chChallenge.id) === null && chDb.challengeParticipants(chChallenge.id).length === 0 &&

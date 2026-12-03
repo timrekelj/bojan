@@ -9,7 +9,7 @@ import { config } from '../config.js';
 import { currentWeekBounds, daySeries, lastWeekBounds, monthDaySeries, startOfDay, weekRangeLabel } from '../stats.js';
 import { deltaPercent, historyPeriod, historyPeriods, type HistoryKind } from '../history.js';
 import { activityHeatmap, voiceTotalMs } from '../recap.js';
-import { challengeDetailPage, challengesPage, chromeParts, dashboardPage, errorPage, faviconSvg, historyPage, loginPage, logsPage, logsParts, overviewParts, parsePageSize, pickEmoji, requestsPage, requestsParts, sessionPage, sessionParts, settingsPage, type ChallengeDetailData, type ChallengesPageData, type ChallengeTab, type ExpandToken, type HistoryPageData, type LogsPageData, type OverviewData, type PageFlash, type RequestsPageData, type SessionPageData, type SettingsPageData, LB_CAP, LB_LIMIT, parseExpand } from './views.js';
+import { challengeDetailPage, challengesPage, chromeParts, dashboardPage, errorPage, faviconSvg, historyPage, loginPage, logsPage, logsParts, overviewParts, parsePageSize, pickEmoji, requestsPage, requestsParts, sessionPage, sessionParts, settingsPage, type ChallengeChartsData, type ChallengeDetailData, type ChallengesPageData, type ChallengeTab, type ExpandToken, type HistoryPageData, type LogsPageData, type OverviewData, type PageFlash, type RequestsPageData, type SessionPageData, type SettingsPageData, LB_CAP, LB_LIMIT, parseExpand } from './views.js';
 import { cachedDeployments, dokployEnabled, fetchDeployments, type DeployResult, type DeployStatus, type DokployConfig } from '../dokploy.js';
 import { postMonthlyRecap, postWeeklyStats } from '../scheduler.js';
 import { announceEverywhere } from '../freegames/actions.js';
@@ -21,7 +21,8 @@ import type { BuilderRunner } from '../builder/runner.js';
 import { OpenCodeAgent, probeAgent, type AgentStatus } from '../builder/opencode.js';
 import { fetchTranscript } from '../builder/transcript.js';
 import { buildColorMessage, COLOR_MARKER, sortColorRoles } from '../colors.js';
-import { challengeStatus, challengeWindow, emptyDraft, entryChangeError, formatChallengeTarget, goalScoringError, MAX_CHALLENGE_GOALS, MAX_SET_VALUE, parseEntryValue, rewardRoleError, parseGoal, parseWizardStep, rankProgress, shouldFlagEntry, type ChallengeDraft, type ChallengeWizardStep } from '../challenges/form.js';
+import { challengeStatus, challengeWindow, emptyDraft, entryChangeError, formatChallengeTarget, goalScoringError, MAX_CHALLENGE_GOALS, MAX_SET_VALUE, parseEntryValue, rewardRoleError, parseGoal, parseWizardStep, rankProgress, overallRankProgress, shouldFlagEntry, type ChallengeDraft, type ChallengeWizardStep } from '../challenges/form.js';
+import { bucketPoints, challengeDays, cumulativeSeries, intervalsToDaily } from '../challenges/series.js';
 import { createAndPostChallenge, finalizeChallenge, isForumChannelType, refreshChallengeCard } from '../challenges/actions.js';
 import { parseNudgeText } from '../challenges/nudge.js';
 import { aggregationLabel, goalName, isChallengeAggregation, isManualMetric } from '../challenges/types.js';
@@ -835,10 +836,12 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
     const participants = db.challengeParticipants(challenge.id);
     const names = new Map(participants.map((p) => [p.userId, p.displayName]));
     const goals = db.challengeGoals(challenge.id);
+    const totalsByGoal: Record<number, Record<string, number>> = {};
     const goalsWithRows = goals.map((goal) => {
       const totals = isManualMetric(goal.metric)
         ? db.challengeEntryTotals(goal.id, challenge.startsAt, challenge.endsAt, goal.aggregation)
         : db.challengeTotals(challenge.guildId, goal.metric, goal.activityName, challenge.startsAt, challenge.endsAt, now);
+      totalsByGoal[goal.id] = totals;
       return { goal, rows: rankProgress(participants, totals).map((r) => ({ ...r, name: names.get(r.userId) ?? r.userId })) };
     });
     const pageSize = parsePageSize(q.size);
@@ -858,7 +861,31 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
     const eventTotal = db.countChallengeEvents(challenge.id);
     const eventPages = Math.max(1, Math.ceil(eventTotal / pageSize));
     const eventPage = parsePage(q.page, eventPages);
-    const tab: ChallengeTab = q.tab === 'progress' || q.tab === 'entries' || q.tab === 'activity' ? q.tab : 'overview';
+    const tab: ChallengeTab = q.tab === 'progress' || q.tab === 'charts' || q.tab === 'entries' || q.tab === 'activity' ? q.tab : 'overview';
+    let charts: ChallengeChartsData | null = null;
+    if (tab === 'charts') {
+      const days = challengeDays(challenge.startsAt, challenge.endsAt, now);
+      const byGoal: Record<number, Record<string, number[]>> = {};
+      for (const goal of goals) {
+        const aggregation = isManualMetric(goal.metric) ? goal.aggregation : 'sum';
+        let buckets;
+        if (isManualMetric(goal.metric)) {
+          buckets = bucketPoints(db.challengeEntryRows(goal.id, challenge.startsAt, challenge.endsAt), aggregation);
+        } else if (goal.metric === 'messages' || goal.metric === 'reactions') {
+          buckets = bucketPoints(db.challengeDailyCounts(challenge.guildId, goal.metric, challenge.startsAt, challenge.endsAt), 'sum');
+        } else if (goal.metric === 'voice' || goal.metric === 'activity') {
+          buckets = intervalsToDaily(db.challengeSessions(challenge.guildId, goal.metric, goal.activityName, challenge.startsAt, challenge.endsAt, now), challenge.startsAt, challenge.endsAt);
+        } else {
+          buckets = {};
+        }
+        byGoal[goal.id] = cumulativeSeries(buckets, days, aggregation);
+      }
+      charts = {
+        days,
+        byGoal,
+        members: overallRankProgress(participants, goals, totalsByGoal).map((r) => ({ ...r, name: names.get(r.userId) ?? r.userId })),
+      };
+    }
     const guild = client.guilds.cache.get(config.guildId);
     return {
       challenge,
@@ -867,6 +894,7 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
       joined: participants.length,
       goals: goalsWithRows,
       progress: { page: progressPage, pages: progressPages, pageSize, total: participants.length },
+      charts,
       entries: { rows: entryRows, page: entryPage, pages: entryPages, pageSize, total: entryTotal, flaggedOnly },
       events: { rows: db.challengeEvents(challenge.id, pageSize, (eventPage - 1) * pageSize), page: eventPage, pages: eventPages, pageSize, total: eventTotal },
       timezone: db.getSettings(config.guildId).timezone,
