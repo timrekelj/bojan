@@ -1,4 +1,4 @@
-import { PermissionFlagsBits, type ButtonInteraction, type Client } from 'discord.js';
+import { MessageFlags, PermissionFlagsBits, type ButtonInteraction, type Client } from 'discord.js';
 import { config } from '../config.js';
 import type { BotDatabase } from '../db.js';
 import { canUseBuilderButton, parseBuilderButtonId } from './buttons.js';
@@ -11,7 +11,7 @@ import type { BuilderRunner } from './runner.js';
  */
 export async function handleBuilderButton(interaction: ButtonInteraction, client: Client, db: BotDatabase, runner: BuilderRunner): Promise<void> {
   const refuse = async (content: string): Promise<void> => {
-    await interaction.reply({ content, ephemeral: true }).catch(() => undefined);
+    await interaction.reply({ content, flags: MessageFlags.Ephemeral }).catch(() => undefined);
   };
   if (interaction.guildId !== config.guildId) {
     await refuse('This button cannot be used here.');
@@ -34,7 +34,7 @@ export async function handleBuilderButton(interaction: ButtonInteraction, client
     await refuse('Only the requester or an admin can start this build.');
     return;
   }
-  await interaction.deferReply({ ephemeral: true }).catch(() => undefined);
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral }).catch(() => undefined);
   const reason = await runner.approvePlan(job.id, interaction.user.globalName ?? interaction.user.username);
   await interaction.editReply(reason ?? 'Approved — starting the build.').catch(() => undefined);
 }
