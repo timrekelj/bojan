@@ -6,8 +6,10 @@ import { serve } from '@hono/node-server';
 import { ChannelType, PermissionFlagsBits, type Client, type ForumChannel, type SendableChannels } from 'discord.js';
 import type { BotDatabase, ChallengeFilter, ChallengeSort, Settings, WebSessionRow } from '../db.js';
 import { config } from '../config.js';
-import { currentWeekBounds, lastWeekBounds, startOfDay, weekRangeLabel } from '../stats.js';
-import { challengeDetailPage, challengesPage, chromeParts, dashboardPage, errorPage, faviconSvg, loginPage, logsPage, logsParts, overviewParts, parsePageSize, pickEmoji, requestsPage, requestsParts, sessionPage, sessionParts, settingsPage, type ChallengeDetailData, type ChallengesPageData, type ChallengeTab, type ExpandToken, type LogsPageData, type OverviewData, type PageFlash, type RequestsPageData, type SessionPageData, type SettingsPageData, LB_CAP, LB_LIMIT, parseExpand } from './views.js';
+import { currentWeekBounds, daySeries, lastWeekBounds, monthDaySeries, startOfDay, weekRangeLabel } from '../stats.js';
+import { deltaPercent, historyPeriod, historyPeriods, type HistoryKind } from '../history.js';
+import { activityHeatmap, voiceTotalMs } from '../recap.js';
+import { challengeDetailPage, challengesPage, chromeParts, dashboardPage, errorPage, faviconSvg, historyPage, loginPage, logsPage, logsParts, overviewParts, parsePageSize, pickEmoji, requestsPage, requestsParts, sessionPage, sessionParts, settingsPage, type ChallengeDetailData, type ChallengesPageData, type ChallengeTab, type ExpandToken, type HistoryPageData, type LogsPageData, type OverviewData, type PageFlash, type RequestsPageData, type SessionPageData, type SettingsPageData, LB_CAP, LB_LIMIT, parseExpand } from './views.js';
 import { cachedDeployments, dokployEnabled, fetchDeployments, type DeployResult, type DeployStatus, type DokployConfig } from '../dokploy.js';
 import { postMonthlyRecap, postWeeklyStats } from '../scheduler.js';
 import { announceEverywhere } from '../freegames/actions.js';
@@ -573,6 +575,84 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
     };
   };
 
+  const HISTORY_PAGE_SIZE = 20;
+
+  // Completed weeks/months are recomputed from the message/reaction/voice tables on every load;
+  // the current period is not offered here (it lives on Overview).
+  const loadHistory = (session: Session, q: { kind: string | undefined; key: string | undefined; page: string | undefined }, deploy: DeployStatus): HistoryPageData => {
+    const guild = client.guilds.cache.get(config.guildId);
+    const timezone = db.getSettings(config.guildId).timezone;
+    const kind: HistoryKind = q.kind === 'month' ? 'month' : 'week';
+    const now = Date.now();
+    const all = historyPeriods(kind, timezone, db.firstMessageTs(config.guildId), now);
+    const total = all.length;
+    const pages = Math.max(1, Math.ceil(total / HISTORY_PAGE_SIZE));
+    const page = parsePage(q.page, pages);
+    const selected = (q.key ? historyPeriod(kind, timezone, q.key, now) : null) ?? all[0] ?? null;
+    const index = selected ? all.findIndex((p) => p.key === selected.key) : -1;
+    const previous = index >= 0 ? all[index + 1] ?? null : null;
+    const next = index > 0 ? all[index - 1] ?? null : null;
+
+    const offset = (page - 1) * HISTORY_PAGE_SIZE;
+    const rows: HistoryPageData['rows'] = all.slice(offset, offset + HISTORY_PAGE_SIZE).map((p) => ({
+      key: p.key,
+      label: p.label,
+      messages: db.countMessages(config.guildId, p.start, p.end),
+      members: db.countActiveMembers(config.guildId, p.start, p.end),
+    }));
+
+    const members: HistoryPageData['members'] = {};
+    const channelNames: Record<string, string> = {};
+    const deltas: HistoryPageData['deltas'] = { messages: null, members: null, reactions: null, voiceMs: null };
+    let current: HistoryPageData['current'] = null;
+    let busiestDay: HistoryPageData['busiestDay'] = null;
+    let topUsers: HistoryPageData['topUsers'] = [];
+    let topChannels: HistoryPageData['topChannels'] = [];
+    let days: HistoryPageData['days'] = [];
+    let heatmap: HistoryPageData['heatmap'] = null;
+    const trend: HistoryPageData['trend'] = [];
+
+    if (selected) {
+      const periodStats = (p: { start: number; end: number }): NonNullable<HistoryPageData['current']> => ({
+        messages: db.countMessages(config.guildId, p.start, p.end),
+        members: db.countActiveMembers(config.guildId, p.start, p.end),
+        reactions: db.countReactions(config.guildId, p.start, p.end),
+        voiceMs: voiceTotalMs(db.voiceSessionsInRange(config.guildId, p.start, p.end, now), p.start, p.end, guild?.afkChannelId),
+      });
+      current = periodStats(selected);
+      if (previous) {
+        const prev = periodStats(previous);
+        deltas.messages = deltaPercent(current.messages, prev.messages);
+        deltas.members = deltaPercent(current.members, prev.members);
+        deltas.reactions = deltaPercent(current.reactions, prev.reactions);
+        deltas.voiceMs = deltaPercent(current.voiceMs, prev.voiceMs);
+      }
+      const series = kind === 'week' ? daySeries({ start: selected.start, end: selected.end, key: selected.key }, timezone) : monthDaySeries({ start: selected.start, end: selected.end, key: selected.key });
+      const counts = new Map(db.messageCountsPerDay(config.guildId, selected.start, selected.end, timezone).map((d) => [d.day, d.count]));
+      days = series.map((s) => ({ label: s.label, count: counts.get(s.key) ?? 0 }));
+      for (const day of days) if (day.count > 0 && (!busiestDay || day.count > busiestDay.count)) busiestDay = day;
+      topUsers = db.topUsers(config.guildId, 5, selected.start, selected.end);
+      topChannels = db.topChannels(config.guildId, selected.start, selected.end, 5);
+      if (kind === 'month') heatmap = activityHeatmap(db.messageActivity(config.guildId, selected.start, selected.end), timezone);
+      for (const p of all.slice(0, 12).reverse()) trend.push({ key: p.key, label: p.short, messages: db.countMessages(config.guildId, p.start, p.end) });
+      for (const row of topUsers) {
+        const m = guild?.members.cache.get(row.userId);
+        const u = m?.user ?? client.users.cache.get(row.userId);
+        if (m) members[row.userId] = { name: m.displayName, avatar: m.displayAvatarURL({ size: 64 }) };
+        else if (u) members[row.userId] = { name: u.displayName, avatar: u.displayAvatarURL({ size: 64 }) };
+      }
+      for (const row of topChannels) {
+        const name = guild?.channels.cache.get(row.channelId)?.name;
+        if (name) channelNames[row.channelId] = name;
+      }
+    }
+
+    return {
+      kind, page, pages, pageSize: HISTORY_PAGE_SIZE, total, rows, selected, previous, next, current, deltas, busiestDay, topUsers, topChannels,
+      members, channelNames, days, heatmap, trend, timezone, user: { username: session.username, avatar: session.avatar }, deploy,
+    };
+  };
+
   const loadLogs = (session: Session, q: { level: string | undefined; tag: string | undefined; page: string | undefined; size?: string | undefined }, deploy: DeployStatus): LogsPageData => {
     const level = q.level === 'warn' || q.level === 'error' ? q.level : 'all';
     const tag = q.tag?.trim().slice(0, 64) || null;
@@ -651,6 +731,11 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
     return c.html(dashboardPage(loadOverview(c.get('session'), { week: c.req.query('week'), embedsPage: c.req.query('embedsPage'), embedsSize: c.req.query('embedsSize'), emoji: c.req.query('emoji'), all: c.req.query('all'), expand: c.req.query('expand'), deploy })));
   });
 
+  app.get('/dashboard/history', requireAdmin, async (c) => {
+    const deploy = await deployStatus(DEPLOY_PAGE_WAIT_MS);
+    return c.html(historyPage(loadHistory(c.get('session'), { kind: c.req.query('kind'), key: c.req.query('key'), page: c.req.query('page') }, deploy)));
+  });
+
   // Old Emojis page: the section now lives on the Overview.
   app.get('/dashboard/emojis', requireAdmin, (c) => {
     const q = new URLSearchParams();
@@ -682,9 +767,10 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
         const data = await loadSession(session, c.req.query('id') ?? '', undefined, deploy);
         return data ? c.json({ parts: sessionParts(data) }) : c.json({ error: 'not found' }, 404);
       }
+      case 'history':
       case 'settings':
       case 'challenges':
-        return c.json({ parts: chromeParts(deploy) }); // forms are never refreshed
+        return c.json({ parts: chromeParts(deploy) }); // static pages; only the shell chip refreshes
       default:
         return c.json({ error: 'unknown view' }, 400);
     }

@@ -1170,6 +1170,12 @@ export class BotDatabase {
     return row.c;
   }
 
+  /** Timestamp of the guild's oldest recorded message, or null when it has none. */
+  firstMessageTs(guildId: string): number | null {
+    const row = this.db.prepare('SELECT MIN(ts) AS ts FROM messages WHERE guild_id = ?').get(guildId) as { ts: number | null } | undefined;
+    return row?.ts ?? null;
+  }
+
   topUsers(guildId: string, limit: number, fromTs?: number, toTs?: number): UserRow[] {
     if (fromTs !== undefined && toTs !== undefined) {
       return this.db
