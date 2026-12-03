@@ -45,7 +45,7 @@ import { parseBuilderForm, parseChatLanguages, parseLimitThreshold, parseSteps }
 import { withSteps } from './builder/agents.js';
 import { blockingLimit, formatLimitDenial, LimitGate } from './builder/limits.js';
 import { BUILD_RESUME_PROMPT, canCancel, retryAction, isTransientAgentError, buildPrompt, CONFLICT_SETTLE_MS, FOLLOW_UP_HEADER, followUpPrompt, formatPlannerMessage, shouldHoldPlanReply, buildingActivity, reactionChannelFor, conflictAction, conflictFixPrompt, decideRecovery, freeSlots, guardPlanStatus, pickJobsToStart, planChanged, queuePosition, sortQueue } from './builder/queue.js';
-import { chatThreadNameFor, chunkMessage, FEATURE_REQUEST_QUESTION, BUILD_BUTTON_RULE, formatChatMessage, featureRequestText, formatDecisionInput, formatInitialPrompt, formatJobStatus, formatThreadContext, sinceLastBotMessage, formatTranscript, isFeatureRequest, languageDirective, parseChatReply, pickReplyTarget, replaceBotMention, shouldRunDecision, formatBuildNote, withLanguageRule, withBuildUiRule, withNotes, selectImages } from './builder/chat-parse.js';
+import { chatThreadNameFor, chunkMessage, FEATURE_REQUEST_QUESTION, BUILD_BUTTON_RULE, formatChatMessage, featureRequestText, formatDecisionInput, formatInitialPrompt, formatJobStatus, formatThreadContext, sinceLastBotMessage, formatTranscript, isFeatureRequest, languageDirective, parseChatReply, pickReplyTarget, replaceBotMention, shouldRunDecision, decisionSkipReason, formatDecisionNote, formatUsageLine, formatSystemStatus, formatBuildNote, withLanguageRule, withBuildUiRule, withNotes, selectImages } from './builder/chat-parse.js';
 import { requestsPage } from './web/views.js';
 import { logsHref, pagerHtml, parsePageSize, rangeSummary } from './web/views.js';
 import { cachePercent, fmtMs, sessionParts, tokensCell, type SessionPageData } from './web/views.js';
@@ -1994,6 +1994,29 @@ rmSync(dir, { recursive: true, force: true });
   check('LimitGate: allows again after the TTL once the limit reset', (await gate.check(idleLimits, 95, 'UTC')) === null && limitCalls === 2);
   check('LimitGate: read failure allows requests', (await new LimitGate(0, () => gateNow).check({ limitMeters: async () => { throw new Error('boom'); } }, 95, 'UTC')) === null);
 
+  {
+    const lg = new LimitGate(0, () => gateNow);
+    check('LimitGate: lastLimits null before any reading', lg.lastLimits === null);
+    const reading = limitsAt(42, 18, 7, gateNow);
+    await lg.check({ limitMeters: async () => reading }, 95, 'UTC');
+    check('LimitGate: remembers the last reading', lg.lastLimits === reading);
+    await lg.check({ limitMeters: async () => { throw new Error('boom'); } }, 95, 'UTC');
+    check('LimitGate: keeps the last reading on a failed read', lg.lastLimits === reading);
+    await lg.check({ limitMeters: async () => null }, 95, 'UTC');
+    check('LimitGate: keeps the last reading when none is returned', lg.lastLimits === reading);
+  }
+  const skipBase = { directed: true, admin: true, buildingEnabled: true, text: 'x' };
+  check('decisionSkipReason: null when it runs', decisionSkipReason(skipBase) === null);
+  check('decisionSkipReason: each reason', decisionSkipReason({ ...skipBase, jobActive: true }) === 'job_active' && decisionSkipReason({ ...skipBase, directed: false }) === 'not_directed' && decisionSkipReason({ ...skipBase, buildingEnabled: false }) === 'building_disabled' && decisionSkipReason({ ...skipBase, admin: false }) === 'not_admin' && decisionSkipReason({ ...skipBase, text: '  ' }) === 'empty');
+  check('formatDecisionNote: failed', formatDecisionNote({ kind: 'failed', error: 'Model not found: opencode-go/jev-1.14' }) === 'This message was not started as a feature build: the feature-request check failed (Model not found: opencode-go/jev-1.14).');
+  check('formatDecisionNote: low score', formatDecisionNote({ kind: 'not_feature', probability: 0.39 }) === 'This message was not started as a feature build: the check scored it 0.39, below 0.5.' && formatDecisionNote({ kind: 'not_feature', probability: null }).includes('no answer'));
+  check('formatDecisionNote: skip reasons', formatDecisionNote({ kind: 'skipped', reason: 'building_disabled' }).includes('building is disabled in the dashboard') && formatDecisionNote({ kind: 'skipped', reason: 'not_admin' }).includes('only admins can request builds') && formatDecisionNote({ kind: 'skipped', reason: 'job_active' }).includes('a build job is already active in this thread') && formatDecisionNote({ kind: 'skipped', reason: 'not_directed' }).includes('not addressed') && formatDecisionNote({ kind: 'skipped', reason: 'empty' }).includes('no text'));
+  check('formatDecisionNote: feature', formatDecisionNote({ kind: 'feature' }).includes('was started as a feature build'));
+  check('formatUsageLine: full limits', (() => { const u = formatUsageLine(limitsAt(42, 18, 7), 95, 'UTC', now); return u.startsWith('OpenCode Go usage: 5h 42% (resets ') && u.includes('weekly 18%') && u.includes('monthly 7%') && u.includes('in 1h') && u.endsWith('requests are refused at 95%.'); })());
+  check('formatUsageLine: partial limits', (() => { const u = formatUsageLine({ weekly: meter(18, now + 2 * D) }, 90, 'UTC', now); return u.includes('weekly 18%') && !u.includes('5h') && !u.includes('monthly') && u.includes('90%'); })());
+  check('formatUsageLine: null/empty -> unknown', formatUsageLine(null, 95, 'UTC', now) === 'OpenCode Go usage: unknown.' && formatUsageLine({}, 95, 'UTC', now) === 'OpenCode Go usage: unknown.');
+  check('formatSystemStatus: one block with usage and reason', (() => { const s = formatSystemStatus({ outcome: { kind: 'skipped', reason: 'not_admin' }, limits: null, limitThreshold: 95, timeZone: 'UTC', now }); return s.startsWith('[system status] OpenCode Go usage: unknown.') && s.includes('only admins can request builds') && !s.includes('\n'); })());
+
   // Chat assistant: pure helpers
   const cr1 = parseChatReply('Node 24 is the LTS.\nSource: https://nodejs.org\n```json\n{"reply": true, "feature_request": null}\n```');
   check('parseChatReply: reply true', cr1.reply && cr1.visible.startsWith('Node 24') && !cr1.visible.includes('```') && !cr1.missingBlock);
@@ -2006,7 +2029,7 @@ rmSync(dir, { recursive: true, force: true });
   check('parseChatReply: empty -> flagged; block with no text -> no reply', !parseChatReply('').reply && parseChatReply('').missingBlock && !parseChatReply('```json\n{"reply": true}\n```').reply);
   check('isFeatureRequest: threshold 0.5, null = no', isFeatureRequest(0.96) && isFeatureRequest(0.5) && !isFeatureRequest(0.49) && !isFeatureRequest(null) && !isFeatureRequest(NaN) && isFeatureRequest(0.7, 0.7));
   check('FEATURE_REQUEST_QUESTION: shape, stated wants count, no "ship this" needed', FEATURE_REQUEST_QUESTION.name === 'feature_request' && FEATURE_REQUEST_QUESTION.instructions.includes('stated want') && FEATURE_REQUEST_QUESTION.instructions.includes('No "build it" or "ship this" is needed') && FEATURE_REQUEST_QUESTION.instructions.includes('should be based on messages sent') && FEATURE_REQUEST_QUESTION.criteria.false.includes('question about how the bot works') && !FEATURE_REQUEST_QUESTION.criteria.false.includes('discussing'));
-  check('BUILD_BUTTON_RULE: prepended and forbids asking to spell it out', withBuildUiRule('body').startsWith(BUILD_BUTTON_RULE) && withBuildUiRule('body').endsWith('body') && BUILD_BUTTON_RULE.includes('Approve & build') && BUILD_BUTTON_RULE.includes('Never ask a member to spell out') && BUILD_BUTTON_RULE.includes('"ship this"'));
+  check('BUILD_BUTTON_RULE: prepended, never promises a plan', withBuildUiRule('body').startsWith(BUILD_BUTTON_RULE) && withBuildUiRule('body').endsWith('body') && BUILD_BUTTON_RULE.includes('Approve & build') && BUILD_BUTTON_RULE.includes('no plan is being made') && BUILD_BUTTON_RULE.includes('Never say you will make, post or start a plan') && BUILD_BUTTON_RULE.includes('@bojan build it') && !BUILD_BUTTON_RULE.includes("you'll make a plan"));
   check('formatDecisionInput: plain message only', formatDecisionInput({ text: ' add a beer reaction ' }) === 'Latest message (the one to classify):\nadd a beer reaction');
   check('formatDecisionInput: with reply line', formatDecisionInput({ text: 'do this', replyTo: { name: 'Ana', text: 'we need dark mode' } }) === 'The latest message replies to Ana: we need dark mode\n\nLatest message (the one to classify):\ndo this' && formatDecisionInput({ text: 'x', replyTo: { name: 'Ana', text: '  ' } }) === 'Latest message (the one to classify):\nx');
   const di = formatDecisionInput({ text: 'ship this', history: [{ name: 'Ana', text: 'what about a /joke command?' }, { name: 'Bob', text: 'multi\nline   idea' }, { name: 'Cy', text: '  ' }] });

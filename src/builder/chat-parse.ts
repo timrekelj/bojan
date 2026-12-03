@@ -1,4 +1,6 @@
 // Pure helpers for the chat assistant: reply parsing, message chunking and prompt formatting.
+import { fmtDate, fmtDuration } from '../stats.js';
+import { LIMIT_KINDS, LIMIT_LABELS, type GoLimits } from './limits.js';
 import { parseAgentReply } from './parse.js';
 
 export interface ChatReply {
@@ -36,13 +38,14 @@ export const FEATURE_REQUEST_QUESTION = {
 };
 
 /**
- * Standing rule for the chat assistant: a build starts from the plan card's button, so it must never
- * ask a member to spell out a request or to say "build it"/"ship this".
+ * Standing rule for the chat assistant: a build starts from the plan card's button. A chat turn only
+ * happens when no plan is being made for the message, so it must never promise one.
  */
 export const BUILD_BUTTON_RULE =
-  '[build UI rule] A build starts when someone presses the "Approve & build" button on the plan card; nobody has to say "build it" or "ship this". ' +
-  'Never ask a member to spell out, rephrase or restate a change request for the bot: the thread history already supplies what they want. ' +
-  'If they want something about the bot changed, just say you\'ll make a plan for it.';
+  '[build UI rule] A build starts when someone presses the "Approve & build" button on a plan card; nobody has to say "ship this" after a plan is posted. ' +
+  'If this turn reached you, no plan is being made for this message (see [system status] for why). Never say you will make, post or start a plan or a build. ' +
+  'If the feature-request check scored low, ask for a short go-ahead such as "@bojan build it" (the thread history already supplies the details, so do not ask them to restate the change); ' +
+  'if the check failed, ask them to try again in a moment.';
 
 /** Prepend the build UI rule to a chat prompt. */
 export function withBuildUiRule(prompt: string): string {
@@ -56,7 +59,69 @@ export function isFeatureRequest(probability: number | null, threshold = 0.5): b
 
 /** The decision model runs only for a directed message from an admin while building is enabled, with text to judge. */
 export function shouldRunDecision(opts: { directed: boolean; admin: boolean; buildingEnabled: boolean; text: string }): boolean {
-  return opts.directed && opts.admin && opts.buildingEnabled && opts.text.trim().length > 0;
+  return decisionSkipReason(opts) === null;
+}
+
+export type DecisionSkipReason = 'job_active' | 'building_disabled' | 'not_admin' | 'not_directed' | 'empty';
+
+/** Why the decision model is not asked for this message; null when it runs. */
+export function decisionSkipReason(opts: { directed: boolean; admin: boolean; buildingEnabled: boolean; text: string; jobActive?: boolean }): DecisionSkipReason | null {
+  if (opts.jobActive) return 'job_active';
+  if (!opts.directed) return 'not_directed';
+  if (!opts.buildingEnabled) return 'building_disabled';
+  if (!opts.admin) return 'not_admin';
+  if (opts.text.trim().length === 0) return 'empty';
+  return null;
+}
+
+/** What the feature-request check concluded for a message. */
+export type DecisionOutcome =
+  | { kind: 'feature' }
+  | { kind: 'not_feature'; probability: number | null }
+  | { kind: 'failed'; error: string }
+  | { kind: 'skipped'; reason: DecisionSkipReason };
+
+const SKIP_TEXT: Record<DecisionSkipReason, string> = {
+  job_active: 'a build job is already active in this thread',
+  building_disabled: 'building is disabled in the dashboard',
+  not_admin: 'only admins can request builds',
+  not_directed: 'the message was not addressed to the bot',
+  empty: 'the message had no text to judge',
+};
+
+/** One plain sentence telling the chat agent why this message did not start a feature build. */
+export function formatDecisionNote(outcome: DecisionOutcome, threshold = 0.5): string {
+  const prefix = 'This message was not started as a feature build:';
+  switch (outcome.kind) {
+    case 'feature':
+      return 'This message was started as a feature build.';
+    case 'failed':
+      return `${prefix} the feature-request check failed (${outcome.error}).`;
+    case 'not_feature':
+      return outcome.probability === null
+        ? `${prefix} the check gave no answer.`
+        : `${prefix} the check scored it ${outcome.probability.toFixed(2)}, below ${threshold}.`;
+    case 'skipped':
+      return `${prefix} ${SKIP_TEXT[outcome.reason]}.`;
+  }
+}
+
+/** One line with the OpenCode Go meters; says so when no reading is available. */
+export function formatUsageLine(limits: Partial<GoLimits> | null | undefined, threshold: number, timeZone: string, now = Date.now()): string {
+  const parts: string[] = [];
+  for (const kind of LIMIT_KINDS) {
+    const meter = limits?.[kind];
+    if (!meter) continue;
+    const reset = meter.resetsAt > 0 ? ` (resets ${fmtDate(meter.resetsAt, timeZone)}${meter.resetsAt > now ? `, in ${fmtDuration(meter.resetsAt - now)}` : ''})` : '';
+    parts.push(`${LIMIT_LABELS[kind]} ${Math.round(meter.percent)}%${reset}`);
+  }
+  if (parts.length === 0) return 'OpenCode Go usage: unknown.';
+  return `OpenCode Go usage: ${parts.join(', ')}; requests are refused at ${threshold}%.`;
+}
+
+/** The `[system status]` block prepended to chat turns. */
+export function formatSystemStatus(opts: { outcome: DecisionOutcome; limits: Partial<GoLimits> | null | undefined; limitThreshold: number; timeZone: string; now?: number }): string {
+  return `[system status] ${formatUsageLine(opts.limits, opts.limitThreshold, opts.timeZone, opts.now)} ${formatDecisionNote(opts.outcome)}`;
 }
 
 /**

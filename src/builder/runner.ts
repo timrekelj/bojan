@@ -18,7 +18,7 @@ import {
   type BuilderMessage,
 } from './cards.js';
 import { ChatRunner } from './chat.js';
-import { LimitGate } from './limits.js';
+import { LimitGate, type GoLimits } from './limits.js';
 import { addUsage, sessionUsageWithEstimate, type TokenUsage } from './pricing.js';
 import { NO_MENTIONS, withReply } from '../discord.js';
 import { AGENT_FILES } from './agents.js';
@@ -130,6 +130,11 @@ export class BuilderRunner {
   /** Refusal text when an OpenCode Go limit blocks model calls; null when a request may run. */
   limitDenial(): Promise<string | null> {
     return this.limitGate.check(this.getAgent(), this.db.getBuilderSettings().limitThreshold, this.db.getSettings(config.guildId).timezone);
+  }
+
+  /** The last OpenCode Go limits reading (from the cached gate); null when none yet. */
+  lastLimits(): Partial<GoLimits> | null {
+    return this.limitGate.lastLimits;
   }
 
   private state(jobId: number): JobState {
