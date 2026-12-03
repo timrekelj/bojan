@@ -9,8 +9,10 @@ import {
   chunkMessage,
   featureRequestText,
   FEATURE_REQUEST_QUESTION,
+  decisionSkipReason,
   formatChatMessage,
   formatDecisionInput,
+  formatSystemStatus,
   formatInitialPrompt,
   formatJobStatus,
   formatThreadContext,
@@ -25,6 +27,7 @@ import {
   withLanguageRule,
   withNotes,
   type ChatMessageInfo,
+  type DecisionOutcome,
   type PromptImage,
 } from './chat-parse.js';
 import { downloadImages } from './images.js';
@@ -411,12 +414,13 @@ export class ChatRunner {
       }
       // Feature requests never reach the chat agent; pending build notes stay for the next chat turn.
       const requester = this.requesterOf(batch);
-      if (await this.detectFeatureRequest(threadId, batch, requester)) {
+      const outcome = await this.detectFeatureRequest(threadId, batch, requester);
+      if (outcome.kind === 'feature') {
         await this.handoff(threadId, requester, featureRequestText({ text: requester.plain, replyTo: requester.replyTo }), requester.imageMessages);
         return;
       }
       const notes = this.db.pendingChatNotes(threadId);
-      const status = this.jobStatusBlock(threadId);
+      const status = [this.systemStatusBlock(outcome), this.jobStatusBlock(threadId)].filter((s) => s.length > 0).join('\n');
       const ctxBlock = formatThreadContext(await this.fetchContext(threadId, batch));
       const body = [ctxBlock, batch.map((b) => b.text).join('\n')].filter((p) => p.length > 0).join('\n\n');
       const prompt = withNotes(status ? [status, ...notes] : notes, withBuildUiRule(withLanguageRule(body, this.chatLanguages())));
@@ -442,14 +446,15 @@ export class ChatRunner {
         await this.say(threadId, denial, pending.messageId);
         return;
       }
-      if (await this.detectFeatureRequest(threadId, [pending], pending)) {
+      const outcome = await this.detectFeatureRequest(threadId, [pending], pending);
+      if (outcome.kind === 'feature') {
         await this.handoff(threadId, pending, featureRequestText({ text: pending.plain, replyTo: pending.replyTo }), pending.imageMessages);
         return;
       }
       const { sessionId, modelRef } = await this.newSession(key);
       this.db.createChatThread({ threadId: key, guildId: config.guildId, channelId: message.channel.isThread() ? (message.channel.parentId ?? threadId) : threadId, sessionId, startedBy: message.author.id, model: modelRef, oneOff: true });
       const images = await downloadImages(pending.imageMessages, 'chat');
-      const parsed = await this.askChat(key, sessionId, modelRef, withBuildUiRule(withLanguageRule(pending.text, this.chatLanguages())), images);
+      const parsed = await this.askChat(key, sessionId, modelRef, withBuildUiRule(withLanguageRule(withNotes([this.systemStatusBlock(outcome)], pending.text), this.chatLanguages())), images);
       if (parsed.reply) await this.say(threadId, parsed.visible, pending.messageId);
     } catch (err) {
       console.error(`[chat] guild=${config.guildId} thread=${threadId} one-off failed:`, err);
@@ -491,12 +496,18 @@ export class ChatRunner {
    * Ask the decision model whether the requester's plain message is a feature request. Runs only for a
    * directed admin message while building is enabled; any failure means "no".
    */
-  private async detectFeatureRequest(threadId: string, batch: Pending[], requester: Pending): Promise<boolean> {
+  private async detectFeatureRequest(threadId: string, batch: Pending[], requester: Pending): Promise<DecisionOutcome> {
     const buildingEnabled = this.db.getBuilderSettings().enabled && this.builder.configured;
     // A job is already active in this thread: never start another; the chat agent answers (it sees the status block).
     const job = this.db.getBuildJobByThread(threadId);
-    if (job && ACTIVE_BUILD_STATUSES.includes(job.status)) return false;
-    if (!batch.some((b) => b.directed) || !shouldRunDecision({ directed: requester.directed, admin: requester.admin, buildingEnabled, text: requester.plain })) return false;
+    const reason = decisionSkipReason({
+      jobActive: !!job && ACTIVE_BUILD_STATUSES.includes(job.status),
+      directed: requester.directed && batch.some((b) => b.directed),
+      admin: requester.admin,
+      buildingEnabled,
+      text: requester.plain,
+    });
+    if (reason) return { kind: 'skipped', reason };
     try {
       const modelRef = this.db.getBuilderSettings().chatDecisionModel;
       const model = parseModelRef(modelRef);
@@ -506,11 +517,21 @@ export class ChatRunner {
       const probability = await this.getAgent().decide(model, input, FEATURE_REQUEST_QUESTION, DECISION_TIMEOUT_MS);
       const yes = isFeatureRequest(probability);
       console.log(`[chat] guild=${config.guildId} thread=${threadId} decision feature_request=${probability ?? 'none'} -> ${yes}`);
-      return yes;
+      return yes ? { kind: 'feature' } : { kind: 'not_feature', probability };
     } catch (err) {
       console.warn(`[chat] guild=${config.guildId} thread=${threadId} decision failed:`, err instanceof Error ? err.message : err);
-      return false;
+      return { kind: 'failed', error: err instanceof Error ? err.message : String(err) };
     }
+  }
+
+  /** `[system status]` block: OpenCode Go usage (last cached reading) and why the message did not start a build. */
+  private systemStatusBlock(outcome: DecisionOutcome): string {
+    return formatSystemStatus({
+      outcome,
+      limits: this.builder.lastLimits(),
+      limitThreshold: this.db.getBuilderSettings().limitThreshold,
+      timeZone: this.db.getSettings(config.guildId).timezone,
+    });
   }
 
   /**

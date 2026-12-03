@@ -1,7 +1,9 @@
 import {
   ActionRowBuilder,
   ChannelType,
+  MessageFlags,
   ModalBuilder,
+  ThreadAutoArchiveDuration,
   TextInputBuilder,
   TextInputStyle,
   type ButtonInteraction,
@@ -22,6 +24,8 @@ import { DEFAULT_NUDGE_TEXT, HOUR_MS, NUDGE_DEFAULTS, nextNudge, parseNudgeSetti
   parseChallengeButtonId,
   parseChallengeLogId,
   parseEntryValue,
+  personalBestLine,
+  PUSHUP_FLAG_THRESHOLD,
   shouldFlagEntry,
 } from './form.js';
 import { goalName, isManualMetric, type ChallengeAggregation, type ChallengeMetric } from './types.js';
@@ -100,6 +104,7 @@ export async function createAndPostChallenge(
       const thread = await (channel as ForumChannel).threads.create({
         name: input.name.slice(0, 100),
         message: card,
+        autoArchiveDuration: ThreadAutoArchiveDuration.OneWeek,
       });
       messageId = thread.id;
       threadId = thread.id;
@@ -125,6 +130,8 @@ export async function refreshChallengeCard(client: Client, db: BotDatabase, chal
   try {
     const channel = await client.channels.fetch(challenge.threadId ?? challenge.channelId).catch(() => null);
     if (!channel || !channel.isSendable()) return false;
+    // Forum posts auto-archive after inactivity; archived threads reject edits.
+    if (challenge.threadId && channel.isThread() && channel.archived) await channel.setArchived(false);
     const message = await channel.messages.fetch(challenge.messageId).catch(() => null);
     if (!message) return false;
     await message.edit(buildChallengeCard(cardData(db, challenge, now)));
@@ -304,17 +311,17 @@ export async function handleChallengeButton(interaction: ButtonInteraction, clie
     const challenge = db.getChallenge(log.challengeId);
     const goal = db.getChallengeGoal(log.goalId);
     if (!challenge || !goal || goal.challengeId !== challenge.id) {
-      await interaction.reply({ content: 'This challenge no longer exists.', ephemeral: true }).catch(() => undefined);
+      await interaction.reply({ content: 'This challenge no longer exists.', flags: MessageFlags.Ephemeral }).catch(() => undefined);
       return;
     }
     const now = Date.now();
     const state = windowState(challenge, now);
     if (state !== 'active') {
-      await interaction.reply({ content: `**${challenge.name}** ${state === 'upcoming' ? 'has not started yet' : 'has ended'}.`, ephemeral: true }).catch(() => undefined);
+      await interaction.reply({ content: `**${challenge.name}** ${state === 'upcoming' ? 'has not started yet' : 'has ended'}.`, flags: MessageFlags.Ephemeral }).catch(() => undefined);
       return;
     }
     if (!isParticipant(db, challenge.id, interaction.user.id)) {
-      await interaction.reply({ content: `Join **${challenge.name}** before logging a set.`, ephemeral: true }).catch(() => undefined);
+      await interaction.reply({ content: `Join **${challenge.name}** before logging a set.`, flags: MessageFlags.Ephemeral }).catch(() => undefined);
       return;
     }
     await openLogModal(interaction, challenge, goal).catch(() => undefined);
@@ -324,13 +331,13 @@ export async function handleChallengeButton(interaction: ButtonInteraction, clie
   const parsed = parseChallengeButtonId(interaction.customId);
   const challenge = parsed ? db.getChallenge(parsed.challengeId) : null;
   if (!parsed || !challenge) {
-    await interaction.reply({ content: 'This challenge no longer exists.', ephemeral: true }).catch(() => undefined);
+    await interaction.reply({ content: 'This challenge no longer exists.', flags: MessageFlags.Ephemeral }).catch(() => undefined);
     return;
   }
   const now = Date.now();
   const status = challengeStatus(challenge, now);
   if (status === 'ended') {
-    await interaction.reply({ content: `**${challenge.name}** has ended.`, ephemeral: true }).catch(() => undefined);
+    await interaction.reply({ content: `**${challenge.name}** has ended.`, flags: MessageFlags.Ephemeral }).catch(() => undefined);
     return;
   }
   const displayName = displayNameOf(interaction);
@@ -339,7 +346,7 @@ export async function handleChallengeButton(interaction: ButtonInteraction, clie
     const { goals, totalsByGoal } = challengeGoalTotals(db, challenge, now);
     const rows = status === 'active' ? manualLogRow(challenge.id, goals) : [];
     await interaction
-      .reply({ content: goalProgressLines(challenge, goals, totalsByGoal, interaction.user.id), ephemeral: true, ...(rows.length > 0 ? { components: rows } : {}) })
+      .reply({ content: goalProgressLines(challenge, goals, totalsByGoal, interaction.user.id), flags: MessageFlags.Ephemeral, ...(rows.length > 0 ? { components: rows } : {}) })
       .catch(() => undefined);
     return;
   }
@@ -357,7 +364,7 @@ export async function handleChallengeButton(interaction: ButtonInteraction, clie
       : changed
         ? `You left **${challenge.name}**.`
         : `You were not taking part in **${challenge.name}**.`;
-  await interaction.reply({ content, ephemeral: true }).catch(() => undefined);
+  await interaction.reply({ content, flags: MessageFlags.Ephemeral }).catch(() => undefined);
   await refreshChallengeCard(client, db, challenge, now);
 }
 
@@ -371,22 +378,22 @@ export async function handleChallengeLogSubmit(interaction: ModalSubmitInteracti
   const challenge = parsed ? db.getChallenge(parsed.challengeId) : null;
   const goal = parsed ? db.getChallengeGoal(parsed.goalId) : null;
   if (!parsed || !challenge || !goal || goal.challengeId !== challenge.id || !isManualMetric(goal.metric)) {
-    await interaction.reply({ content: 'This challenge no longer exists.', ephemeral: true }).catch(() => undefined);
+    await interaction.reply({ content: 'This challenge no longer exists.', flags: MessageFlags.Ephemeral }).catch(() => undefined);
     return;
   }
   const now = Date.now();
   const state = windowState(challenge, now);
   if (state !== 'active' || now < challenge.startsAt || now >= challenge.endsAt) {
-    await interaction.reply({ content: `**${challenge.name}** ${state === 'upcoming' ? 'has not started yet' : 'has ended'}; entries are closed.`, ephemeral: true }).catch(() => undefined);
+    await interaction.reply({ content: `**${challenge.name}** ${state === 'upcoming' ? 'has not started yet' : 'has ended'}; entries are closed.`, flags: MessageFlags.Ephemeral }).catch(() => undefined);
     return;
   }
   if (!isParticipant(db, challenge.id, interaction.user.id)) {
-    await interaction.reply({ content: `Join **${challenge.name}** before logging a set.`, ephemeral: true }).catch(() => undefined);
+    await interaction.reply({ content: `Join **${challenge.name}** before logging a set.`, flags: MessageFlags.Ephemeral }).catch(() => undefined);
     return;
   }
   const value = parseEntryValue(interaction.fields.getTextInputValue('value'));
   if (value === null) {
-    await interaction.reply({ content: `Enter a whole number between 1 and ${MAX_SET_VALUE}.`, ephemeral: true }).catch(() => undefined);
+    await interaction.reply({ content: `Enter a whole number between 1 and ${MAX_SET_VALUE}.`, flags: MessageFlags.Ephemeral }).catch(() => undefined);
     return;
   }
 
@@ -409,15 +416,11 @@ export async function handleChallengeLogSubmit(interaction: ModalSubmitInteracti
   const remaining = goalRemaining(goal, total);
   const lines = [`Logged **${label}** for **${challenge.name}**.`, goalProgressText(goal, total, remaining)];
   if (goal.aggregation === 'max') {
-    lines.push(
-      value > priorBest
-        ? `🏅 New personal best: **${formatChallengeValue(goal.metric, value)}**${priorBest > 0 ? ` (was ${formatChallengeValue(goal.metric, priorBest)})` : ''}.`
-        : `Personal best stays **${formatChallengeValue(goal.metric, priorBest)}**.`,
-    );
+    lines.push(personalBestLine(goal.metric, value, priorBest));
   }
   if (goal.target > 0) lines.push(`Goal **${formatChallengeTarget(goal.metric, goal.target)}** · still ${formatChallengeValue(goal.metric, remaining)} to go.`);
-  if (flagged) lines.push(`⚠️ This set is above 99 and was flagged for admin review.`);
+  if (flagged) lines.push(`⚠️ This set is above ${PUSHUP_FLAG_THRESHOLD}: it counts towards your total but was flagged for admin review.`);
   const rows = manualLogRow(challenge.id, db.challengeGoals(challenge.id));
-  await interaction.reply({ content: lines.join('\n'), ephemeral: true, ...(rows.length > 0 ? { components: rows } : {}) }).catch(() => undefined);
+  await interaction.reply({ content: lines.join('\n'), flags: MessageFlags.Ephemeral, ...(rows.length > 0 ? { components: rows } : {}) }).catch(() => undefined);
   await refreshChallengeCard(client, db, challenge, now);
 }
