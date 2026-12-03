@@ -1591,11 +1591,11 @@ rmSync(dir, { recursive: true, force: true });
     challenge: { id: 7, guildId: G, name: 'Skelce <x>', description: 'Do konca leta.', metric: 'messages', activityName: null, label: null, target: 500, startsAt: T - 1000, endsAt: T + 86_400_000, channelId: 'c1', messageId: 'm', threadId: null, rewardRoleId: 'r1', status: 'active', createdBy: 'admin <a>', createdAt: T, endedAt: null },
     status: 'active',
     tab: 'overview',
-    joined: 2,
+    joined: 4,
     goals: [
       {
         goal: { id: 11, challengeId: 7, metric: 'messages', activityName: null, label: null, target: 500, aggregation: 'sum', position: 0, createdAt: T },
-        rows: [{ userId: 'u1', name: 'Ana <x>', value: 120, rank: 1 }, { userId: 'u2', name: 'Bojan', value: 0, rank: 2 }],
+        rows: [{ userId: 'u1', name: 'Ana <x>', value: 120, rank: 1 }, { userId: 'u2', name: 'Bojan', value: 0, rank: 2 }, { userId: 'u3', name: 'Cena', value: 5, rank: 3 }, { userId: 'u4', name: 'David <y>', value: 0, rank: 4 }],
       },
       {
         goal: { id: 12, challengeId: 7, metric: 'pushups', activityName: null, label: null, target: 100, aggregation: 'max', position: 1, createdAt: T },
@@ -1641,7 +1641,7 @@ rmSync(dir, { recursive: true, force: true });
     'challengeDetailPage: tabs with aria-current, per-goal overview, escaped names, actions, flash script',
     chDet.includes('aria-label="Challenge sections"') && chDet.includes('<span class="tab" aria-current="page">Overview</span>') &&
       chDet.includes('href="/dashboard/challenges/7?tab=progress"') && chDet.includes('href="/dashboard/challenges/7?tab=entries"') && chDet.includes('href="/dashboard/challenges/7?tab=activity"') &&
-      chDet.includes('Goal standings') && chDet.includes('Messages') && chDet.includes('Push-ups') && chDet.includes('Ana &lt;x&gt;') && chDet.includes('120 / 500') && chDet.includes('120 / 100') &&
+      chDet.includes('Goal standings') && chDet.includes('Messages') && chDet.includes('Push-ups') && chDet.includes('Ana &lt;x&gt;') && chDet.includes('David &lt;y&gt;') && chDet.includes('120 / 500') && chDet.includes('120 / 100') &&
       chDet.includes('class="ch-meta"') && (chDet.match(/<dt>/g) ?? []).length === 8 &&
       chDet.includes('@Champ') && chDet.includes('action="/challenge-reward"') && chDet.includes('id="challengeRewardRole"') &&
       chDet.includes('action="/challenge-goal-add"') && chDet.includes('id="challengeGoalMetric"') && chDet.includes('id="challengeGoalLabel"') && chDet.includes('Admin &lt;a&gt;') && chDet.includes('#general') &&

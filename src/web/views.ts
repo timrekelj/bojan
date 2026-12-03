@@ -1670,7 +1670,7 @@ export function challengeDetailPage(d: ChallengeDetailData, now: number = Date.n
   const goalCards = d.goals
     .map(
       ({ goal, rows }) =>
-        `<h3 class="group-h" id="h-goal-${goal.id}">${escapeHtml(goalHeading(goal))}</h3>${progressTable(rows.slice(0, 3), goal.metric, goal.target, 'No participants yet.')}${
+        `<h3 class="group-h" id="h-goal-${goal.id}">${escapeHtml(goalHeading(goal))}</h3>${progressTable(rows, goal.metric, goal.target, 'No participants yet.')}${
           d.status !== 'ended' && isManualMetric(goal.metric) ? goalScoringForm(c, goal) : ''
         }`,
     )
