@@ -7,7 +7,8 @@ import type { AgentStatus } from '../builder/opencode.js';
 import { ALL_STORES, STORE_LABELS, type FreeSettings } from '../freegames/types.js';
 import type { DeployStatus } from '../dokploy.js';
 import type { TranscriptEntry, TranscriptPart } from '../builder/transcript.js';
-import { CHALLENGE_EVENT_LABELS, challengeEventText, formatChallengeTarget, formatChallengeValue, MAX_CHALLENGE_GOALS, PUSHUP_FLAG_THRESHOLD, type ChallengeStatus, type ChallengeWizardStep, type ChallengeDraft, type ProgressRow } from '../challenges/form.js';
+import { CHALLENGE_EVENT_LABELS, challengeEventText, formatChallengeTarget, formatChallengeValue, goalTargetValue, MAX_CHALLENGE_GOALS, PUSHUP_FLAG_THRESHOLD, type ChallengeStatus, type ChallengeWizardStep, type ChallengeDraft, type ProgressRow } from '../challenges/form.js';
+import { dayLabel, progressChartSvg } from '../challenges/series.js';
 import { DEFAULT_NUDGE_TEXT } from '../challenges/nudge.js';
 import { CHALLENGE_AGGREGATIONS, aggregationLabel, CHALLENGE_METRICS, goalName, isManualMetric, isTimeMetric, metricLabel, metricTargetUnit, type ChallengeAggregation, type ChallengeMetric } from '../challenges/types.js';
 import { canCancel, retryAction } from '../builder/queue.js';
@@ -156,6 +157,18 @@ const CSS = `
   .ch-meta { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px 20px; margin: 0 0 16px; padding: 12px 0 0; border-top: 1px solid var(--line); }
   .ch-meta dt { color: var(--muted); font-size: 12px; font-weight: 500; }
   .ch-meta dd { margin: 2px 0 0; font-size: 13.5px; overflow-wrap: anywhere; }
+  .chart-card { border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; background: var(--card-2); min-width: 0; }
+  .chart-card-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 10px; margin-bottom: 8px; }
+  .chart-card-head b { overflow-wrap: anywhere; }
+  .chart-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+  .chart { margin: 0; min-width: 0; }
+  .chart svg { display: block; width: 100%; height: auto; }
+  .chart .ch-area { fill: var(--accent-soft); }
+  .chart .ch-line { stroke: var(--accent); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; vector-effect: non-scaling-stroke; }
+  .chart .ch-target { stroke: var(--muted); stroke-width: 1.5; vector-effect: non-scaling-stroke; }
+  .chart .ch-base { stroke: var(--line); }
+  .chart .ch-axis { fill: var(--muted); font-size: 9px; font-variant-numeric: tabular-nums; }
+  .chart figcaption { margin-top: 2px; color: var(--muted); font-size: 11px; text-align: right; font-variant-numeric: tabular-nums; }
   h2 { font-size: 15.5px; line-height: 1.3; font-weight: 600; letter-spacing: -.01em; }
   h3 { font-size: 13px; font-weight: 600; }
   .sub, .muted { color: var(--muted); font-size: 13px; }
@@ -799,7 +812,7 @@ export interface ChallengesPageData {
   deploy?: DeployStatus;
 }
 
-export type ChallengeTab = 'overview' | 'progress' | 'entries' | 'activity';
+export type ChallengeTab = 'overview' | 'progress' | 'charts' | 'entries' | 'activity';
 
 /** Ranked rows of one goal. */
 export interface ChallengeGoalStanding {
@@ -812,6 +825,22 @@ export interface ChallengeEntryView {
   goal: ChallengeGoal;
 }
 
+/** One participant card on the Charts tab. */
+export interface ChallengeChartsMember {
+  userId: string;
+  name: string;
+  rank: number;
+  /** Mean share across goals, 0..1. */
+  share: number;
+}
+
+/** Daily cumulative series of every participant, one array per goal aligned to `days`. */
+export interface ChallengeChartsData {
+  days: number[];
+  byGoal: Record<number, Record<string, number[]>>;
+  members: ChallengeChartsMember[];
+}
+
 export interface ChallengeDetailData {
   challenge: Challenge;
   status: ChallengeStatus;
@@ -820,6 +849,8 @@ export interface ChallengeDetailData {
   /** Every goal with its full ranked leaderboard. */
   goals: ChallengeGoalStanding[];
   progress: { page: number; pages: number; pageSize: number; total: number };
+  /** Daily cumulative progress for the Charts tab; null on every other tab. */
+  charts: ChallengeChartsData | null;
   entries: { rows: ChallengeEntryView[]; page: number; pages: number; pageSize: number; total: number; flaggedOnly: boolean };
   events: { rows: ChallengeEvent[]; page: number; pages: number; pageSize: number; total: number };
   timezone: string;
@@ -1529,6 +1560,7 @@ export function challengeTabs(id: number, tab: ChallengeTab): string {
   const labels: [ChallengeTab, string][] = [
     ['overview', 'Overview'],
     ['progress', 'Progress'],
+    ['charts', 'Charts'],
     ['entries', 'Entries'],
     ['activity', 'Activity'],
   ];
@@ -1871,6 +1903,49 @@ export function challengeDetailPage(d: ChallengeDetailData, now: number = Date.n
     .join('');
   const progress = `<h2 id="h-progress">Progress</h2>${progressGoals || emptyState('No goals yet.')}${progressPager}`;
 
+  const chartsPager = pagerHtml({
+    page: d.progress.page,
+    pages: d.progress.pages,
+    summary: `Showing ${rangeSummary(d.progress.page, d.progress.pageSize, Math.min(d.progress.pageSize, Math.max(0, d.progress.total - (d.progress.page - 1) * d.progress.pageSize)), d.progress.total)}`,
+    href: (p) => `${challengeHref(c.id, 'charts', p)}#h-charts`,
+    label: 'Charts pages',
+    showSingle: d.progress.total > 0,
+  });
+  const chartDays = d.charts?.days ?? [];
+  const startLabel = chartDays.length > 0 ? dayLabel(chartDays[0]!) : '';
+  const endLabel = chartDays.length > 0 ? dayLabel(chartDays[chartDays.length - 1]!) : '';
+  const chartMembers = d.charts ? d.charts.members.slice((d.progress.page - 1) * d.progress.pageSize, d.progress.page * d.progress.pageSize) : [];
+  const chartCards = chartMembers
+    .map((m) => {
+      const goalCharts = d.goals
+        .map(({ goal }) => {
+          const values = d.charts?.byGoal[goal.id]?.[m.userId] ?? chartDays.map(() => 0);
+          return progressChartSvg(values, {
+            title: goalName(goal),
+            target: goalTargetValue(goal),
+            startLabel,
+            endLabel,
+            format: (value) => formatChallengeValue(goal.metric, value),
+          });
+        })
+        .join('');
+      return `<section class="chart-card" aria-label="Chart for ${escapeHtml(m.name)}"><div class="chart-card-head"><b>#${m.rank} ${escapeHtml(m.name)}</b><span class="muted">${escapeHtml(`${Math.round(m.share * 100)}% overall`)}</span></div>${
+        goalCharts || '<p class="muted">No goals yet.</p>'
+      }</section>`;
+    })
+    .join('');
+  const chartsEmpty = !d.charts
+    ? 'Charts are not available.'
+    : chartDays.length === 0
+      ? 'Charts appear once the challenge starts.'
+      : d.charts.members.length === 0
+        ? 'No participants yet.'
+        : 'No goals yet.';
+  const charts = `<h2 id="h-charts">Charts</h2>
+    <p class="card-sub">Cumulative progress for each participant over the UTC challenge days. A dashed line marks each goal's target.</p>
+    ${chartCards ? `<div class="chart-grid">${chartCards}</div>` : emptyState(chartsEmpty)}
+    ${chartsPager}`;
+
   const entryRows = d.entries.rows
     .map(
       ({ entry, goal }) =>
@@ -1900,7 +1975,7 @@ export function challengeDetailPage(d: ChallengeDetailData, now: number = Date.n
       <p class="muted"><a href="/dashboard/challenges">← All challenges</a></p>
       ${challengeTabs(c.id, d.tab)}
       ${d.flash ? `<div class="flash" role="${d.flash.kind === 'error' ? 'alert' : 'status'}">${escapeHtml(d.flash.message)}</div>` : ''}
-      ${d.tab === 'progress' ? progress : d.tab === 'entries' ? entries : d.tab === 'activity' ? activity : overview}
+      ${d.tab === 'progress' ? progress : d.tab === 'charts' ? charts : d.tab === 'entries' ? entries : d.tab === 'activity' ? activity : overview}
     </section>
     ${d.flash ? CLEAR_CHALLENGE_FLASH_SCRIPT : ''}`;
   return layout(
