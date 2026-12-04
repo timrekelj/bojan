@@ -1,7 +1,7 @@
 import { PermissionFlagsBits, type Client, type Guild, type PermissionsBitField, type TextChannel } from 'discord.js';
 import type { BotDatabase, Settings } from './db.js';
-import { crowdPleasers, currentMonthBounds, currentWeekBounds, isMonthlyDue, lastMonthBounds, lastWeekBounds, silentSpectators, zonedToUtcMs, type MonthBounds } from './stats.js';
-import { buildWeeklyStatsMessage } from './weekly.js';
+import { crowdPleasers, currentMonthBounds, currentWeekBounds, isMonthlyDue, lastMonthBounds, lastWeekBounds, silentSpectators, zonedToUtcMs, type MonthBounds, type WeekBounds } from './stats.js';
+import { buildWeeklyStatsMessage, type WeeklyStatsData } from './weekly.js';
 import { buildMonthlyAwardsMessage, buildMonthlyRecapMessage, type MonthlyRecapData } from './monthly.js';
 import { activityHeatmap, CONVO_GAP_MS, conversationStarters, earlyBirds, influencers, longestStreaks, nightOwls, novelists, oneWorders, photographers, TYPO_MIN_MESSAGES, typoKings, voiceBuddies, voiceTotalMs, voiceTotals } from './recap.js';
 import { announceLevelUp, awardVoiceXp, voiceXpEligible } from './levels.js';
@@ -45,6 +45,40 @@ export function missingChannelPermissions(
   return required.filter(([, bit]) => !perms.has(bit)).map(([name]) => name);
 }
 
+/** The previous week's data for the stats message; pure reads from the DB, reusable by anything that wants the numbers. */
+export function gatherWeeklyData(
+  guild: Pick<Guild, 'id' | 'afkChannelId' | 'iconURL'>,
+  db: BotDatabase,
+  settings: Settings,
+  week: WeekBounds,
+  now: Date = new Date(),
+): WeeklyStatsData {
+  const g = guild.id;
+  const tz = settings.timezone;
+  const awardRows = db.reactionMessageStats(g, week.start, week.end);
+  const messageRows = db.messageActivity(g, week.start, week.end);
+  return {
+    week,
+    timeZone: tz,
+    weekTotal: db.countMessages(g, week.start, week.end),
+    weekReactions: db.countReactions(g, week.start, week.end),
+    activeMembers: db.countActiveMembers(g, week.start, week.end),
+    total: db.countMessages(g),
+    topMessagers: db.topUsers(g, 5, week.start, week.end),
+    xpByUser: db.getUserXpTotals(g),
+    topChannels: db.topChannels(g, week.start, week.end, 5),
+    topGiven: db.topReactionsGiven(g, 3, week.start, week.end),
+    topReceived: db.topReactionsReceived(g, 3, week.start, week.end),
+    perDay: db.messageCountsPerDay(g, week.start, week.end, tz),
+    crowdPleasers: crowdPleasers(awardRows, 3),
+    silentSpectators: silentSpectators(awardRows, 3),
+    photographers: photographers(messageRows, 3),
+    influencers: influencers(messageRows, 3),
+    topVoice: voiceTotals(db.voiceSessionsInRange(g, week.start, week.end, now.getTime()), week.start, week.end, 5, guild.afkChannelId),
+    guildIconUrl: guild.iconURL({ size: 128 }),
+  };
+}
+
 export type PostWeeklyResult = { ok: true; channelId: string } | { ok: false; reason: string };
 
 export const NO_CHANNEL_REASON = 'no stats channel configured';
@@ -85,28 +119,7 @@ export async function postWeeklyStats(
     if (!resolved.ok) return resolved;
 
     const week = lastWeekBounds(settings.timezone, now);
-    const awardRows = db.reactionMessageStats(guild.id, week.start, week.end);
-    const messageRows = db.messageActivity(guild.id, week.start, week.end);
-    const payload = buildWeeklyStatsMessage({
-      week,
-      timeZone: settings.timezone,
-      weekTotal: db.countMessages(guild.id, week.start, week.end),
-      weekReactions: db.countReactions(guild.id, week.start, week.end),
-      activeMembers: db.distinctActiveUsers(guild.id),
-      total: db.countMessages(guild.id),
-      topMessagers: db.topUsers(guild.id, 5, week.start, week.end),
-      xpByUser: db.getUserXpTotals(guild.id),
-      topChannels: db.topChannels(guild.id, week.start, week.end, 5),
-      topGiven: db.topReactionsGiven(guild.id, 3, week.start, week.end),
-      topReceived: db.topReactionsReceived(guild.id, 3, week.start, week.end),
-      perDay: db.messageCountsPerDay(guild.id, week.start, week.end, settings.timezone),
-      crowdPleasers: crowdPleasers(awardRows, 3),
-      silentSpectators: silentSpectators(awardRows, 3),
-      photographers: photographers(messageRows, 3),
-      influencers: influencers(messageRows, 3),
-      topVoice: voiceTotals(db.voiceSessionsInRange(guild.id, week.start, week.end, Date.now()), week.start, week.end, 5, guild.afkChannelId),
-      guildIconUrl: guild.iconURL({ size: 128 }),
-    });
+    const payload = buildWeeklyStatsMessage(gatherWeeklyData(guild, db, settings, week, now));
     try {
       await resolved.channel.send(payload);
     } catch (err) {
