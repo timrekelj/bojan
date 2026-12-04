@@ -1,15 +1,17 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { readFileSync, unlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { Hono, type Context, type Next } from 'hono';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { serve } from '@hono/node-server';
 import { ChannelType, PermissionFlagsBits, type Client, type ForumChannel, type SendableChannels } from 'discord.js';
-import type { BotDatabase, ChallengeFilter, ChallengeSort, Settings, WebSessionRow } from '../db.js';
+import type { BotDatabase, ChallengeFilter, ChallengeSort, DbMaintenanceAction, Settings, WebSessionRow } from '../db.js';
 import { config } from '../config.js';
 import { currentWeekBounds, daySeries, lastWeekBounds, monthDaySeries, startOfDay, weekRangeLabel } from '../stats.js';
 import { deltaPercent, historyPeriod, historyPeriods, type HistoryKind } from '../history.js';
 import { voiceTotalMs } from '../recap.js';
-import { challengeDetailPage, challengesPage, chromeParts, dashboardPage, errorPage, faviconSvg, historyPage, loginPage, logsPage, logsParts, overviewParts, parsePageSize, pickEmoji, requestsPage, requestsParts, sessionPage, sessionParts, settingsPage, type ChallengeChartsData, type ChallengeDetailData, type ChallengesPageData, type ChallengeTab, type ExpandToken, type HistoryPageData, type LogsPageData, type OverviewData, type PageFlash, type RequestsPageData, type SessionPageData, type SettingsPageData, LB_CAP, LB_LIMIT, parseExpand } from './views.js';
+import { challengeDetailPage, challengesPage, chromeParts, dashboardPage, databasePage, errorPage, faviconSvg, historyPage, loginPage, logsPage, logsParts, overviewParts, parsePageSize, pickEmoji, requestsPage, requestsParts, sessionPage, sessionParts, settingsPage, type ChallengeChartsData, type ChallengeDetailData, type ChallengesPageData, type ChallengeTab, type DatabasePageData, type ExpandToken, type HistoryPageData, type LogsPageData, type OverviewData, type PageFlash, type RequestsPageData, type SessionPageData, type SettingsPageData, LB_CAP, LB_LIMIT, parseExpand } from './views.js';
 import { cachedDeployments, dokployEnabled, fetchDeployments, type DeployResult, type DeployStatus, type DokployConfig } from '../dokploy.js';
 import { gatherMonthlyData, gatherWeeklyData, postMonthlyRecap, postWeeklyStats } from '../scheduler.js';
 import { announceEverywhere } from '../freegames/actions.js';
@@ -712,6 +714,30 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
     };
   };
 
+  const loadDatabase = (session: Session, q: { table?: string | undefined; page?: string | undefined; size?: string | undefined }, deploy: DeployStatus): DatabasePageData => {
+    const stats = db.dbStats();
+    const wanted = q.table?.slice(0, 128) ?? null;
+    const table = wanted && stats.tables.some((t) => t.name === wanted) ? wanted : null;
+    const detail = table ? db.dbTable(table) : null;
+    const total = detail?.rows ?? 0;
+    const pageSize = parsePageSize(q.size);
+    const pages = Math.max(1, Math.ceil(total / pageSize));
+    const page = parsePage(q.page, pages);
+    return {
+      stats,
+      tables: stats.tables,
+      table,
+      columns: detail?.columns ?? [],
+      rows: table ? db.dbTableRows(table, pageSize, (page - 1) * pageSize) : [],
+      page,
+      pages,
+      pageSize,
+      total,
+      user: { username: session.username, avatar: session.avatar },
+      deploy,
+    };
+  };
+
   const loadRequests = (session: Session, pageQ: string | undefined, chatPageQ: string | undefined, sizeQ: string | undefined, chatSizeQ: string | undefined, deploy: DeployStatus): RequestsPageData => {
     const guild = client.guilds.cache.get(config.guildId);
     const totals = db.buildUsageTotals(config.guildId);
@@ -807,6 +833,7 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
       case 'history':
       case 'settings':
       case 'challenges':
+      case 'database':
         return c.json({ parts: chromeParts(deploy) }); // static pages; only the shell chip refreshes
       default:
         return c.json({ error: 'unknown view' }, 400);
@@ -1258,6 +1285,60 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
 
   app.get('/dashboard/logs', requireAdmin, async (c) => {
     return c.html(logsPage(loadLogs(c.get('session'), { level: c.req.query('level'), tag: c.req.query('tag'), page: c.req.query('page'), size: c.req.query('size') }, await deployStatus(DEPLOY_PAGE_WAIT_MS))));
+  });
+
+  // Database: read-only table browser, whitelisted maintenance actions and a snapshot
+  // download. Flash messages ride on ?done= / ?error= like the other pages.
+  const databaseFlash = (c: Context): PageFlash | undefined => {
+    const error = c.req.query('error');
+    if (error) return { kind: 'error', text: error.slice(0, 300) };
+    const done = c.req.query('done');
+    if (done === 'vacuum' || done === 'optimize' || done === 'checkpoint') return { kind: 'ok', text: `Database maintenance finished: ${done}.` };
+    return undefined;
+  };
+  const databaseBack = (table: string | null, qs: string): string => `/dashboard/database?${qs}${table ? `&table=${encodeURIComponent(table)}` : ''}#h-database`;
+
+  app.get('/dashboard/database', requireAdmin, async (c) => {
+    const deploy = await deployStatus(DEPLOY_PAGE_WAIT_MS);
+    return c.html(databasePage({ ...loadDatabase(c.get('session'), { table: c.req.query('table'), page: c.req.query('page'), size: c.req.query('size') }, deploy), flash: databaseFlash(c) }));
+  });
+
+  app.get('/dashboard/database/backup', requireAdmin, (c) => {
+    const file = join(tmpdir(), `bojan-backup-${randomBytes(8).toString('hex')}.db`);
+    try {
+      db.backupTo(file);
+      const bytes = readFileSync(file);
+      const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
+      return c.body(new Uint8Array(bytes).buffer as ArrayBuffer, 200, {
+        'content-type': 'application/vnd.sqlite3',
+        'content-disposition': `attachment; filename="bojan-${stamp}.db"`,
+        'cache-control': 'no-store',
+      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      console.warn(`[web] database backup failed: ${message}`);
+      return c.redirect(databaseBack(null, `error=${encodeURIComponent(`Backup failed: ${message}`.slice(0, 200))}`), 302);
+    } finally {
+      try {
+        unlinkSync(file);
+      } catch {
+        // VACUUM INTO never wrote it, or it is already gone
+      }
+    }
+  });
+
+  app.post('/database-maintenance', requireAdmin, async (c) => {
+    const form = await c.req.parseBody();
+    const action = typeof form.action === 'string' ? form.action : '';
+    const table = typeof form.table === 'string' && form.table.length <= 128 ? form.table : null;
+    if (action !== 'vacuum' && action !== 'optimize' && action !== 'checkpoint') return c.redirect(databaseBack(table, `error=${encodeURIComponent('Unknown maintenance action.')}`), 302);
+    const result = db.dbMaintenance(action as DbMaintenanceAction);
+    if (!result.ok) {
+      console.warn(`[web] database ${action} failed: ${result.error ?? 'unknown error'}`);
+      return c.redirect(databaseBack(table, `error=${encodeURIComponent(`Maintenance failed: ${result.error ?? 'unknown error'}`.slice(0, 300))}`), 302);
+    }
+    console.log(`[web] database ${action} run by ${c.get('session').username}`);
+    return c.redirect(databaseBack(table, `done=${action}`), 302);
   });
 
   // One-shot toast after a cancel/retry redirect: `done` is a fixed code, `error` a short message.

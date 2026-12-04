@@ -1,4 +1,4 @@
-import type { BuildJob, BuildUsage, BuilderSettings, ChannelRow, ChatThread, LogRow, Settings, UserRow, UserStats, EmbedLogRow, EmojiRow, EmojiUserRow, ReactionStats, VoiceStats, VoiceChannelRow, CurrentVoiceRow, ActivityAggregateRow, CurrentActivityRow, Challenge, ChallengeEntry, ChallengeEvent, ChallengeGoal, ChallengeSort } from '../db.js';
+import type { BuildJob, BuildUsage, BuilderSettings, ChannelRow, ChatThread, LogRow, Settings, UserRow, UserStats, EmbedLogRow, EmojiRow, EmojiUserRow, ReactionStats, VoiceStats, VoiceChannelRow, CurrentVoiceRow, ActivityAggregateRow, CurrentActivityRow, Challenge, ChallengeEntry, ChallengeEvent, ChallengeGoal, ChallengeSort, DbColumnInfo, DbStats, DbTableStats } from '../db.js';
 import { activityTypeLabel, fmt, fmtDate, fmtDuration, fmtHoursMinutes, weekRangeLabel } from '../stats.js';
 import type { HistoryKind, HistoryPeriod } from '../history.js';
 import type { WeekBounds } from '../stats.js';
@@ -590,7 +590,7 @@ e.preventDefault();var u=new URL(a.href);history.replaceState(null,'',u.pathname
 })()`;
 
 // ---- shell ---------------------------------------------------------------------
-export type PageId = 'overview' | 'history' | 'challenges' | 'settings' | 'requests' | 'logs';
+export type PageId = 'overview' | 'history' | 'challenges' | 'settings' | 'requests' | 'logs' | 'database';
 
 export interface ChromeData {
   user: { username: string; avatar: string | null };
@@ -606,6 +606,7 @@ const NAV: { id: PageId; href: string; label: string; icon: string }[] = [
   { id: 'settings', href: '/dashboard/settings', label: 'Settings', icon: ICON('<path d="M3 6h7M14 6h3M3 14h3M10 14h7"/><circle cx="12" cy="6" r="2"/><circle cx="8" cy="14" r="2"/>') },
   { id: 'requests', href: '/dashboard/requests', label: 'Requests', icon: ICON('<path d="M4 4.5h12a1.5 1.5 0 0 1 1.5 1.5v6.5A1.5 1.5 0 0 1 16 14h-5.5L7 17v-3H4a1.5 1.5 0 0 1-1.5-1.5V6A1.5 1.5 0 0 1 4 4.5z"/><path d="M6.5 8h7M6.5 10.8h4"/>') },
   { id: 'logs', href: '/dashboard/logs', label: 'Logs', icon: ICON('<rect x="2.5" y="3.5" width="15" height="13" rx="2"/><path d="m6 8 2.5 2L6 12M10.5 12.5h3.5"/>') },
+  { id: 'database', href: '/dashboard/database', label: 'Database', icon: ICON('<ellipse cx="10" cy="4.5" rx="6" ry="2.5"/><path d="M4 4.5v11c0 1.4 2.7 2.5 6 2.5s6-1.1 6-2.5v-11M4 10c0 1.4 2.7 2.5 6 2.5s6-1.1 6-2.5"/>') },
 ];
 const LOGOUT_ICON = ICON('<path d="M8 3.5H5A1.5 1.5 0 0 0 3.5 5v10A1.5 1.5 0 0 0 5 16.5h3M12.5 13.5 16 10l-3.5-3.5M16 10H7.5"/>');
 
@@ -2215,6 +2216,110 @@ export function logsPage(d: LogsPageData, now: number = Date.now()): string {
     ${region('live-logs', parts)}
   </section>`;
   return layout({ active: 'logs', title: 'Logs', sub: '<p class="hero-sub">What the bot printed to its console, newest first.</p>', live: 'status', body, now }, { user: d.user, deploy: d.deploy });
+}
+
+// ---- database ---------------------------------------------------------------------
+export interface DatabasePageData {
+  stats: DbStats;
+  tables: DbTableStats[];
+  /** Selected table, null when none is chosen. */
+  table: string | null;
+  columns: DbColumnInfo[];
+  rows: Record<string, unknown>[];
+  page: number;
+  pages: number;
+  pageSize: number;
+  /** Rows in the selected table, all pages. */
+  total: number;
+  user: { username: string; avatar: string | null };
+  deploy?: DeployStatus;
+  flash?: PageFlash;
+}
+
+/** Link to the Database page for a table; page 1 and the default size are omitted. */
+export function databaseHref(table: string | null, page = 1, size = DEFAULT_PAGE_SIZE): string {
+  const q = new URLSearchParams();
+  if (table) q.set('table', table);
+  if (page > 1) q.set('page', String(page));
+  if (size !== DEFAULT_PAGE_SIZE) q.set('size', String(size));
+  const qs = q.toString();
+  return `/dashboard/database${qs ? '?' + qs : ''}`;
+}
+
+/** "1.20 MB" for a byte count; null (size unavailable) is a dash. */
+function dbSizeLabel(bytes: number | null): string {
+  if (bytes === null) return '—';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / 1024 / 1024).toFixed(2)} MB`;
+}
+
+/** How a raw SQLite value is shown in the table browser. Pure. */
+export function formatDbValue(v: unknown): string {
+  if (v === null || v === undefined) return '—';
+  if (typeof v === 'string') return v.length > 120 ? `${v.slice(0, 120)}…` : v;
+  if (v instanceof Uint8Array) return `<blob ${v.byteLength} bytes>`;
+  return String(v);
+}
+
+/** Columns whose values are masked in the browser (`web_sessions.access_token`). */
+export function isSensitiveColumn(table: string | null, column: string): boolean {
+  return table === 'web_sessions' && column === 'access_token';
+}
+
+/** Regions of the Database page, keyed by element id. Pure. */
+export function databaseParts(d: DatabasePageData): Record<string, string> {
+  const s = d.stats;
+  const stats = `<div class="kpis six">${[
+    kpi(dbSizeLabel(s.fileBytes), 'Database file', `${fmt(s.fileBytes)} bytes`),
+    kpi(dbSizeLabel(s.walBytes), 'WAL file', s.walBytes > 0 ? 'Write-ahead log' : 'Idle / checkpointed'),
+    kpi(fmt(s.pageCount), 'Pages', `${dbSizeLabel(s.pageSize)} each`),
+    kpi(fmt(s.freelistPages), 'Free pages', s.pageCount > 0 ? `${((s.freelistPages / s.pageCount) * 100).toFixed(1)}% of pages` : '—'),
+    kpi(fmt(s.tables.length), 'Tables', `${fmt(s.indexes)} indexes`),
+    kpi(s.journalMode, 'Journal mode', 'SQLite'),
+  ].join('')}</div>`;
+  const tableRows = d.tables.map(
+    (t) => `<tr><td><a href="${escapeHtml(databaseHref(t.name))}"${t.name === d.table ? ' aria-current="page"' : ''}>${escapeHtml(t.name)}</a></td><td class="r">${fmt(t.rows)}</td><td class="r dim">${dbSizeLabel(t.bytes)}</td></tr>`,
+  );
+  const tables = `<div class="tbl"><table><thead><tr><th scope="col">Table</th><th scope="col" class="r">Rows</th><th scope="col" class="r">Size</th></tr></thead><tbody>${tableRows.join('')}</tbody></table></div>`;
+  const schema =
+    d.table && d.columns.length > 0
+      ? `<div class="tbl"><table><thead><tr><th scope="col">Column</th><th scope="col">Type</th><th scope="col">Not null</th><th scope="col">Primary key</th></tr></thead><tbody>${d.columns
+          .map((c) => `<tr><td>${escapeHtml(c.name)}</td><td class="dim">${escapeHtml(c.type || '—')}</td><td class="dim">${c.notNull ? 'yes' : '—'}</td><td class="dim">${c.pk ? 'yes' : '—'}</td></tr>`)
+          .join('')}</tbody></table></div>`
+      : emptyState('Select a table to see its schema.');
+  const pager = pagerHtml({
+    page: d.page,
+    pages: d.pages,
+    summary: `Showing ${rangeSummary(d.page, d.pageSize, d.rows.length, d.total)}`,
+    href: (p) => databaseHref(d.table, p, d.pageSize) + '#h-db-rows',
+    label: 'Table row pages',
+    showSingle: true,
+    size: { current: d.pageSize, href: (size) => databaseHref(d.table, 1, size) + '#h-db-rows' },
+  });
+  const rows =
+    d.table && d.columns.length > 0
+      ? `<div class="tbl"><table><thead><tr>${d.columns.map((c) => `<th scope="col">${escapeHtml(c.name)}</th>`).join('')}</tr></thead><tbody>${d.rows
+          .map((row) => `<tr>${d.columns.map((c) => `<td>${isSensitiveColumn(d.table, c.name) ? '••••' : escapeHtml(formatDbValue(row[c.name]))}</td>`).join('')}</tr>`)
+          .join('')}</tbody></table></div>${d.total === 0 ? '' : pager}`
+      : emptyState(d.table ? 'This table has no columns.' : 'Select a table to browse its rows.');
+  return { 'live-db-stats': stats, 'live-db-tables': tables, 'live-db-schema': schema, 'live-db-rows': rows };
+}
+
+export function databasePage(d: DatabasePageData, now: number = Date.now()): string {
+  const parts = databaseParts(d);
+  const hiddenTable = d.table ? `<input type="hidden" name="table" value="${escapeHtml(d.table)}">` : '';
+  const action = (name: 'vacuum' | 'optimize' | 'checkpoint', label: string, note: string): string =>
+    `<li><span class="name">${label}<br><small class="muted">${note}</small></span><form method="post" action="/database-maintenance">${hiddenTable}<input type="hidden" name="action" value="${name}"><button class="btn ghost" type="submit">Run</button></form></li>`;
+  const body = `${actionFlashHtml(d.flash)}
+  <section class="card" aria-labelledby="h-db-stats"><div class="card-head"><h2 id="h-db-stats">Storage</h2><span class="sub">live SQLite database</span></div>${parts['live-db-stats']}</section>
+  <section class="card" aria-labelledby="h-db-tables"><div class="card-head"><h2 id="h-db-tables">Tables</h2><span class="sub">${fmt(d.tables.length)} total</span></div>${parts['live-db-tables']}</section>
+  <section class="card" aria-labelledby="h-db-schema"><div class="card-head"><h2 id="h-db-schema">Schema${d.table ? ` · ${escapeHtml(d.table)}` : ''}</h2></div>${parts['live-db-schema']}</section>
+  <section class="card" aria-labelledby="h-db-rows"><div class="card-head"><h2 id="h-db-rows">Rows${d.table ? ` · ${escapeHtml(d.table)}` : ''}</h2><span class="sub">${d.table ? `${fmt(d.total)} rows` : 'read-only'}</span></div>${parts['live-db-rows']}</section>
+  <section class="card" aria-labelledby="h-db-maint"><div class="card-head"><h2 id="h-db-maint">Maintenance</h2><span class="sub">the browser is read-only</span></div>
+    <ul class="mini">${action('optimize', 'Optimize', 'Update query-planner statistics.')}${action('checkpoint', 'Checkpoint WAL', 'Fold the write-ahead log back into the database file.')}${action('vacuum', 'Vacuum', 'Rebuild the file and reclaim free pages.')}<li><span class="name">Backup<br><small class="muted">Download a consistent snapshot of the database.</small></span><a class="btn ghost" href="/dashboard/database/backup">Download</a></li></ul>
+  </section>`;
+  return layout({ active: 'database', title: 'Database', sub: '<p class="hero-sub">Row counts, storage use and a read-only browser for every table.</p>', live: 'quiet', body, now }, { user: d.user, deploy: d.deploy });
 }
 
 // ---- chats + feature requests -----------------------------------------------------
