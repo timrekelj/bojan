@@ -6,13 +6,12 @@ import { serve } from '@hono/node-server';
 import { ChannelType, PermissionFlagsBits, type Client, type ForumChannel, type SendableChannels } from 'discord.js';
 import type { BotDatabase, ChallengeFilter, ChallengeSort, Settings, WebSessionRow } from '../db.js';
 import { config } from '../config.js';
-import { currentWeekBounds, daySeries, fmt, fmtHoursMinutes, lastMonthBounds, lastWeekBounds, monthBoundsForKey, monthDaySeries, monthLabel, shiftMonthKey, shiftWeekKey, startOfDay, weekBoundsForKey, weekRangeLabel } from '../stats.js';
-import { challengeDetailPage, challengesPage, chromeParts, dashboardPage, errorPage, faviconSvg, historyPage, loginPage, logsPage, logsParts, overviewParts, parsePageSize, pickEmoji, requestsPage, requestsParts, sessionPage, sessionParts, settingsPage, type ChallengeDetailData, type ChallengesPageData, type ChallengeTab, type ExpandToken, type HistoryAward, type HistoryPageData, type LogsPageData, type Members, type OverviewData, type PageFlash, type RequestsPageData, type SessionPageData, type SettingsPageData, LB_CAP, LB_LIMIT, parseExpand } from './views.js';
+import { currentWeekBounds, daySeries, fmt, fmtHoursMinutes, lastWeekBounds, monthDaySeries, startOfDay, weekRangeLabel } from '../stats.js';
+import { deltaPercent, historyPeriod, historyPeriods, type HistoryKind } from '../history.js';
+import { activityHeatmap, voiceTotalMs } from '../recap.js';
+import { challengeDetailPage, challengesPage, chromeParts, dashboardPage, errorPage, faviconSvg, historyPage, loginPage, logsPage, logsParts, overviewParts, parsePageSize, pickEmoji, requestsPage, requestsParts, sessionPage, sessionParts, settingsPage, type ChallengeChartsData, type ChallengeDetailData, type ChallengesPageData, type ChallengeTab, type ExpandToken, type HistoryAward, type HistoryPageData, type LogsPageData, type OverviewData, type PageFlash, type RequestsPageData, type SessionPageData, type SettingsPageData, LB_CAP, LB_LIMIT, parseExpand } from './views.js';
 import { cachedDeployments, dokployEnabled, fetchDeployments, type DeployResult, type DeployStatus, type DokployConfig } from '../dokploy.js';
 import { postMonthlyRecap, postWeeklyStats, gatherMonthlyData, gatherWeeklyData, type StatsGuild } from '../scheduler.js';
-import { renderDailyChartSvg, renderHeatmapSvg } from '../chart.js';
-import { peakHoursText } from '../monthly.js';
-import { voiceTotalMs } from '../recap.js';
 import { announceEverywhere } from '../freegames/actions.js';
 import { createReplayGuard, FREESTUFF_COMPAT_DATE, handleFreeStuffWebhook } from '../freegames/freestuff.js';
 import { parseFreeForm } from '../freegames/form.js';
@@ -22,7 +21,8 @@ import type { BuilderRunner } from '../builder/runner.js';
 import { OpenCodeAgent, probeAgent, type AgentStatus } from '../builder/opencode.js';
 import { fetchTranscript } from '../builder/transcript.js';
 import { buildColorMessage, COLOR_MARKER, sortColorRoles } from '../colors.js';
-import { challengeStatus, challengeWindow, emptyDraft, entryChangeError, formatChallengeTarget, goalScoringError, MAX_CHALLENGE_GOALS, MAX_SET_VALUE, parseEntryValue, rewardRoleError, parseGoal, parseWizardStep, rankProgress, shouldFlagEntry, type ChallengeDraft, type ChallengeWizardStep } from '../challenges/form.js';
+import { challengeStatus, challengeWindow, emptyDraft, entryChangeError, formatChallengeTarget, goalScoringError, MAX_CHALLENGE_GOALS, MAX_SET_VALUE, parseEntryValue, rewardRoleError, parseGoal, parseWizardStep, rankProgress, overallRankProgress, shouldFlagEntry, type ChallengeDraft, type ChallengeWizardStep } from '../challenges/form.js';
+import { bucketPoints, challengeDays, cumulativeSeries, intervalsToDaily } from '../challenges/series.js';
 import { createAndPostChallenge, finalizeChallenge, isForumChannelType, refreshChallengeCard } from '../challenges/actions.js';
 import { parseNudgeText } from '../challenges/nudge.js';
 import { aggregationLabel, goalName, isChallengeAggregation, isManualMetric } from '../challenges/types.js';
@@ -576,161 +576,133 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
     };
   };
 
-  // History: one completed week or month, recomputed from the stats tables (no snapshots, so it
-  // reaches back to the first tracked message). In-progress and future keys clamp to the last
-  // completed period; prev stops at the first tracked message.
-  const loadHistory = (session: Session, q: Record<string, string | undefined>, deploy: DeployStatus): HistoryPageData => {
-    const settings = db.getSettings(config.guildId);
-    const tz = settings.timezone;
-    const now = new Date();
-    const nowMs = now.getTime();
-    const kind: 'month' | 'week' = q.kind === 'week' ? 'week' : 'month';
-    const lastMonth = lastMonthBounds(tz, now);
-    const lastWeek = lastWeekBounds(tz, now);
+  const HISTORY_PAGE_SIZE = 20;
+
+  // Completed weeks/months are recomputed from the message/reaction/voice tables on every load;
+  // the current period is not offered here (it lives on Overview).
+  const loadHistory = (session: Session, q: { kind: string | undefined; key: string | undefined; page: string | undefined }, deploy: DeployStatus): HistoryPageData => {
     const guild = client.guilds.cache.get(config.guildId);
-    const statsGuild: StatsGuild = guild ?? { id: config.guildId, afkChannelId: null, iconURL: () => null };
-    const earliest = db.earliestMessageTs(config.guildId);
+    const settings = db.getSettings(config.guildId);
+    const timezone = settings.timezone;
+    const kind: HistoryKind = q.kind === 'month' ? 'month' : 'week';
+    const now = Date.now();
+    const all = historyPeriods(kind, timezone, db.firstMessageTs(config.guildId), now);
+    const total = all.length;
+    const pages = Math.max(1, Math.ceil(total / HISTORY_PAGE_SIZE));
+    const page = parsePage(q.page, pages);
+    const selected = (q.key ? historyPeriod(kind, timezone, q.key, now) : null) ?? all[0] ?? null;
+    const index = selected ? all.findIndex((p) => p.key === selected.key) : -1;
+    const previous = index >= 0 ? all[index + 1] ?? null : null;
+    const next = index > 0 ? all[index - 1] ?? null : null;
 
-    const parsedMonth = kind === 'month' && q.key ? monthBoundsForKey(tz, q.key) : null;
-    const parsedWeek = kind === 'week' && q.key ? weekBoundsForKey(tz, q.key) : null;
-    const month = kind === 'month' ? (parsedMonth && parsedMonth.key <= lastMonth.key ? parsedMonth : lastMonth) : null;
-    const week = kind === 'week' ? (parsedWeek && parsedWeek.key <= lastWeek.key ? parsedWeek : lastWeek) : null;
-    const key = month?.key ?? week!.key;
-    const monthly = month ? gatherMonthlyData(statsGuild, db, settings, month, now) : null;
-    const weekly = week ? gatherWeeklyData(statsGuild, db, settings, week, now) : null;
+    const offset = (page - 1) * HISTORY_PAGE_SIZE;
+    const rows: HistoryPageData['rows'] = all.slice(offset, offset + HISTORY_PAGE_SIZE).map((p) => ({
+      key: p.key,
+      label: p.label,
+      messages: db.countMessages(config.guildId, p.start, p.end),
+      members: db.countActiveMembers(config.guildId, p.start, p.end),
+    }));
 
-    const lastKey = kind === 'month' ? lastMonth.key : lastWeek.key;
-    const prevKey = kind === 'month' ? shiftMonthKey(key, -1) : shiftWeekKey(key, -1);
-    const nextKey = kind === 'month' ? shiftMonthKey(key, 1) : shiftWeekKey(key, 1);
-    const prevBounds = kind === 'month' ? monthBoundsForKey(tz, prevKey) : weekBoundsForKey(tz, prevKey);
-    const nextBounds = kind === 'month' ? monthBoundsForKey(tz, nextKey) : weekBoundsForKey(tz, nextKey);
-    const href = (periodKey: string): string => `/dashboard/history?kind=${kind}&key=${encodeURIComponent(periodKey)}`;
-    const prev = earliest !== null && prevBounds !== null && prevBounds.start >= earliest ? href(prevKey) : null;
-    const next = nextBounds !== null && nextBounds.key <= lastKey ? href(nextKey) : null;
-
-    const weekActive = week ? db.countActiveMembers(config.guildId, week.start, week.end) : 0;
-    const weekVoiceMs = week ? voiceTotalMs(db.voiceSessionsInRange(config.guildId, week.start, week.end, nowMs), week.start, week.end, statsGuild.afkChannelId) : 0;
-    const totalMessages = monthly?.monthTotal ?? weekly?.weekTotal ?? 0;
-    const reactions = monthly?.monthReactions ?? weekly?.weekReactions ?? 0;
-    const activeMembers = monthly?.activeMembers ?? weekActive;
-    const voiceMs = monthly?.voiceMs ?? weekVoiceMs;
-    const allTime = monthly?.total ?? weekly?.total ?? 0;
-    const perDay = monthly?.perDay ?? weekly?.perDay ?? [];
-    const counts = new Map(perDay.map((p) => [p.day, p.count]));
-    const series = month ? monthDaySeries(month) : week ? daySeries(week, tz) : [];
-    const chartSvg = renderDailyChartSvg(series.map((s) => ({ label: s.label, count: counts.get(s.key) ?? 0 })));
-
-    // Cache-only lookups, like the Overview: guild member -> global user -> raw id.
-    const members: Members = {};
-    const ids: (string | null | undefined)[] = [
-      ...(monthly?.topMessagers ?? weekly?.topMessagers ?? []).map((r) => r.userId),
-      ...(monthly?.topGiven ?? weekly?.topGiven ?? []).map((r) => r.userId),
-      ...(monthly?.topReceived ?? weekly?.topReceived ?? []).map((r) => r.userId),
-      ...(monthly?.topVoice ?? weekly?.topVoice ?? []).map((r) => r.userId),
-    ];
-    if (monthly) {
-      ids.push(
-        monthly.topMessage?.authorId,
-        ...monthly.crowdPleasers.map((r) => r.userId),
-        ...monthly.silentSpectators.map((r) => r.userId),
-        ...monthly.biggestFans.flatMap((r) => [r.reactorId, r.authorId]),
-        ...monthly.nightOwls.map((r) => r.userId),
-        ...monthly.earlyBirds.map((r) => r.userId),
-        ...monthly.starters.map((r) => r.userId),
-        ...monthly.streaks.map((r) => r.userId),
-        ...monthly.buddies.flatMap((r) => [r.a, r.b]),
-        ...monthly.novelists.map((r) => r.userId),
-        ...monthly.oneWorders.map((r) => r.userId),
-        ...monthly.typoKings.map((r) => r.userId),
-        ...(monthly.photographers ?? []).map((r) => r.userId),
-        ...(monthly.influencers ?? []).map((r) => r.userId),
-      );
-    } else if (weekly) {
-      ids.push(
-        ...(weekly.crowdPleasers ?? []).map((r) => r.userId),
-        ...(weekly.silentSpectators ?? []).map((r) => r.userId),
-        ...(weekly.photographers ?? []).map((r) => r.userId),
-        ...(weekly.influencers ?? []).map((r) => r.userId),
-      );
-    }
-    for (const userId of ids) {
-      if (!userId || members[userId]) continue;
-      const m = guild?.members.cache.get(userId);
-      const u = m?.user ?? client.users.cache.get(userId);
-      if (m) members[userId] = { name: m.displayName, avatar: m.displayAvatarURL({ size: 64 }) };
-      else if (u) members[userId] = { name: u.displayName, avatar: u.displayAvatarURL({ size: 64 }) };
-    }
-    const nameOf = (userId: string): string => members[userId]?.name ?? userId;
+    const members: HistoryPageData['members'] = {};
     const channelNames: Record<string, string> = {};
-    for (const { channelId } of monthly?.topChannels ?? weekly?.topChannels ?? []) {
-      const name = guild?.channels.cache.get(channelId)?.name;
-      if (name) channelNames[channelId] = name;
-    }
-    if (monthly?.topMessage) {
-      const name = guild?.channels.cache.get(monthly.topMessage.channelId)?.name;
-      if (name) channelNames[monthly.topMessage.channelId] = name;
-    }
-    const channelName = (channelId: string): string => channelNames[channelId] ?? channelId;
-
-    const counted = (n: number, one: string, many: string): string => `${fmt(n)} ${n === 1 ? one : many}`;
+    const deltas: HistoryPageData['deltas'] = { messages: null, members: null, reactions: null, voiceMs: null };
+    let current: HistoryPageData['current'] = null;
+    let busiestDay: HistoryPageData['busiestDay'] = null;
+    let topUsers: HistoryPageData['topUsers'] = [];
+    let topChannels: HistoryPageData['topChannels'] = [];
+    let days: HistoryPageData['days'] = [];
+    let heatmap: HistoryPageData['heatmap'] = null;
+    const trend: HistoryPageData['trend'] = [];
     const awards: HistoryAward[] = [];
-    if (monthly) {
-      const top = monthly.topMessage;
-      awards.push(
-        { title: '⭐ Message of the month', note: 'most reactions on one message', rows: top ? [{ text: `${nameOf(top.authorId)} in #${channelName(top.channelId)} — ${counted(top.count, 'reaction', 'reactions')}`, href: `https://discord.com/channels/${config.guildId}/${top.channelId}/${top.messageId}` }] : [] },
-        { title: '🎭 Crowd pleaser', note: 'most reactions per message', rows: monthly.crowdPleasers.map((r) => ({ text: `${nameOf(r.userId)} — ${r.ratio.toFixed(1)} per msg` })) },
-        { title: '👀 Silent spectator', note: 'reacts a lot, barely talks', rows: monthly.silentSpectators.map((r) => ({ text: `${nameOf(r.userId)} — ${counted(r.given, 'reaction', 'reactions')}` })) },
-        { title: '💞 Biggest fan', note: 'reacted most to one person', rows: monthly.biggestFans.map((r) => ({ text: `${nameOf(r.reactorId)} → ${nameOf(r.authorId)} — ${fmt(r.count)}` })) },
-        { title: '🦉 Night owl', note: 'midnight–5am', rows: monthly.nightOwls.map((r) => ({ text: `${nameOf(r.userId)} — ${counted(r.count, 'msg', 'msgs')}` })) },
-        { title: '🐓 Early bird', note: '5–8am', rows: monthly.earlyBirds.map((r) => ({ text: `${nameOf(r.userId)} — ${counted(r.count, 'msg', 'msgs')}` })) },
-        { title: '🗣️ Conversation starter', note: 'first message after 1h+ of silence', rows: monthly.starters.map((r) => ({ text: `${nameOf(r.userId)} — ${counted(r.count, 'start', 'starts')}` })) },
-        { title: '🔥 Streak', note: 'most days in a row', rows: monthly.streaks.map((r) => ({ text: `${nameOf(r.userId)} — ${counted(r.days, 'day', 'days')}` })) },
-        { title: '🤝 Voice buddies', note: 'most time in a call together', rows: monthly.buddies.map((r) => ({ text: `${nameOf(r.a)} & ${nameOf(r.b)} — ${fmtHoursMinutes(r.ms)}` })) },
-        { title: '✍️ Novelist', note: 'longest messages', rows: monthly.novelists.map((r) => ({ text: `${nameOf(r.userId)} — ${r.avgWords.toFixed(1)} words/msg` })) },
-        { title: '🤏 One-word replier', note: 'shortest replies', rows: monthly.oneWorders.map((r) => ({ text: `${nameOf(r.userId)} — ${Math.round(r.share * 100)}% one-word` })) },
-        { title: '✏️ Typo king', note: 'edits & deletes per message', rows: monthly.typoKings.map((r) => ({ text: `${nameOf(r.userId)} — ${Math.round(r.rate * 100)}% edited · ${counted(r.edits, 'edit', 'edits')} · ${counted(r.deletes, 'delete', 'deletes')}` })) },
-        { title: '📸 Photographer', note: 'most images sent', rows: (monthly.photographers ?? []).map((r) => ({ text: `${nameOf(r.userId)} — ${counted(r.count, 'image', 'images')}` })) },
-        { title: '📣 Influencer', note: 'most social links', rows: (monthly.influencers ?? []).map((r) => ({ text: `${nameOf(r.userId)} — ${counted(r.count, 'link', 'links')}` })) },
-      );
-    } else if (weekly) {
-      awards.push(
-        { title: '🎭 Crowd pleaser', note: 'most reactions per message', rows: (weekly.crowdPleasers ?? []).map((r) => ({ text: `${nameOf(r.userId)} — ${r.ratio.toFixed(1)} per msg` })) },
-        { title: '👀 Silent spectator', note: 'reacts a lot, barely talks', rows: (weekly.silentSpectators ?? []).map((r) => ({ text: `${nameOf(r.userId)} — ${counted(r.given, 'reaction', 'reactions')}` })) },
-        { title: '📸 Photographer', note: 'most images sent', rows: (weekly.photographers ?? []).map((r) => ({ text: `${nameOf(r.userId)} — ${counted(r.count, 'image', 'images')}` })) },
-        { title: '📣 Influencer', note: 'most social links', rows: (weekly.influencers ?? []).map((r) => ({ text: `${nameOf(r.userId)} — ${counted(r.count, 'link', 'links')}` })) },
-      );
+
+    if (selected) {
+      const periodStats = (p: { start: number; end: number }): NonNullable<HistoryPageData['current']> => ({
+        messages: db.countMessages(config.guildId, p.start, p.end),
+        members: db.countActiveMembers(config.guildId, p.start, p.end),
+        reactions: db.countReactions(config.guildId, p.start, p.end),
+        voiceMs: voiceTotalMs(db.voiceSessionsInRange(config.guildId, p.start, p.end, now), p.start, p.end, guild?.afkChannelId),
+      });
+      current = periodStats(selected);
+      if (previous) {
+        const prev = periodStats(previous);
+        deltas.messages = deltaPercent(current.messages, prev.messages);
+        deltas.members = deltaPercent(current.members, prev.members);
+        deltas.reactions = deltaPercent(current.reactions, prev.reactions);
+        deltas.voiceMs = deltaPercent(current.voiceMs, prev.voiceMs);
+      }
+      const series = kind === 'week' ? daySeries({ start: selected.start, end: selected.end, key: selected.key }, timezone) : monthDaySeries({ start: selected.start, end: selected.end, key: selected.key });
+      const counts = new Map(db.messageCountsPerDay(config.guildId, selected.start, selected.end, timezone).map((d) => [d.day, d.count]));
+      days = series.map((s) => ({ label: s.label, count: counts.get(s.key) ?? 0 }));
+      for (const day of days) if (day.count > 0 && (!busiestDay || day.count > busiestDay.count)) busiestDay = day;
+      topUsers = db.topUsers(config.guildId, 5, selected.start, selected.end);
+      topChannels = db.topChannels(config.guildId, selected.start, selected.end, 5);
+      if (kind === 'month') heatmap = activityHeatmap(db.messageActivity(config.guildId, selected.start, selected.end), timezone);
+      for (const p of all.slice(0, 12).reverse()) trend.push({ key: p.key, label: p.short, messages: db.countMessages(config.guildId, p.start, p.end) });
+      for (const row of topUsers) {
+        const m = guild?.members.cache.get(row.userId);
+        const u = m?.user ?? client.users.cache.get(row.userId);
+        if (m) members[row.userId] = { name: m.displayName, avatar: m.displayAvatarURL({ size: 64 }) };
+        else if (u) members[row.userId] = { name: u.displayName, avatar: u.displayAvatarURL({ size: 64 }) };
+      }
+      for (const row of topChannels) {
+        const name = guild?.channels.cache.get(row.channelId)?.name;
+        if (name) channelNames[row.channelId] = name;
+      }
+
+      // Awards for the selected period: all 14 monthly ones, the 4 weekly ones. Names and channels
+      // are resolved lazily from the caches, adding entries the top lists did not need.
+      const nameOf = (userId: string): string => {
+        if (!members[userId]) {
+          const m = guild?.members.cache.get(userId);
+          const u = m?.user ?? client.users.cache.get(userId);
+          if (m) members[userId] = { name: m.displayName, avatar: m.displayAvatarURL({ size: 64 }) };
+          else if (u) members[userId] = { name: u.displayName, avatar: u.displayAvatarURL({ size: 64 }) };
+        }
+        return members[userId]?.name ?? userId;
+      };
+      const channelName = (channelId: string): string => {
+        if (!channelNames[channelId]) {
+          const name = guild?.channels.cache.get(channelId)?.name;
+          if (name) channelNames[channelId] = name;
+        }
+        return channelNames[channelId] ?? channelId;
+      };
+      const counted = (n: number, one: string, many: string): string => `${fmt(n)} ${n === 1 ? one : many}`;
+      const statsGuild: StatsGuild = guild ?? { id: config.guildId, afkChannelId: null, iconURL: () => null };
+      const bounds = { start: selected.start, end: selected.end, key: selected.key };
+      if (kind === 'month') {
+        const m = gatherMonthlyData(statsGuild, db, settings, bounds, new Date(now));
+        const top = m.topMessage;
+        awards.push(
+          { title: '⭐ Message of the month', note: 'most reactions on one message', rows: top ? [{ text: `${nameOf(top.authorId)} in #${channelName(top.channelId)} — ${counted(top.count, 'reaction', 'reactions')}`, href: `https://discord.com/channels/${config.guildId}/${top.channelId}/${top.messageId}` }] : [] },
+          { title: '🎭 Crowd pleaser', note: 'most reactions per message', rows: m.crowdPleasers.map((r) => ({ text: `${nameOf(r.userId)} — ${r.ratio.toFixed(1)} per msg` })) },
+          { title: '👀 Silent spectator', note: 'reacts a lot, barely talks', rows: m.silentSpectators.map((r) => ({ text: `${nameOf(r.userId)} — ${counted(r.given, 'reaction', 'reactions')}` })) },
+          { title: '💞 Biggest fan', note: 'reacted most to one person', rows: m.biggestFans.map((r) => ({ text: `${nameOf(r.reactorId)} → ${nameOf(r.authorId)} — ${fmt(r.count)}` })) },
+          { title: '🦉 Night owl', note: 'midnight–5am', rows: m.nightOwls.map((r) => ({ text: `${nameOf(r.userId)} — ${counted(r.count, 'msg', 'msgs')}` })) },
+          { title: '🐓 Early bird', note: '5–8am', rows: m.earlyBirds.map((r) => ({ text: `${nameOf(r.userId)} — ${counted(r.count, 'msg', 'msgs')}` })) },
+          { title: '🗣️ Conversation starter', note: 'first message after 1h+ of silence', rows: m.starters.map((r) => ({ text: `${nameOf(r.userId)} — ${counted(r.count, 'start', 'starts')}` })) },
+          { title: '🔥 Streak', note: 'most days in a row', rows: m.streaks.map((r) => ({ text: `${nameOf(r.userId)} — ${counted(r.days, 'day', 'days')}` })) },
+          { title: '🤝 Voice buddies', note: 'most time in a call together', rows: m.buddies.map((r) => ({ text: `${nameOf(r.a)} & ${nameOf(r.b)} — ${fmtHoursMinutes(r.ms)}` })) },
+          { title: '✍️ Novelist', note: 'longest messages', rows: m.novelists.map((r) => ({ text: `${nameOf(r.userId)} — ${r.avgWords.toFixed(1)} words/msg` })) },
+          { title: '🤏 One-word replier', note: 'shortest replies', rows: m.oneWorders.map((r) => ({ text: `${nameOf(r.userId)} — ${Math.round(r.share * 100)}% one-word` })) },
+          { title: '✏️ Typo king', note: 'edits & deletes per message', rows: m.typoKings.map((r) => ({ text: `${nameOf(r.userId)} — ${Math.round(r.rate * 100)}% edited · ${counted(r.edits, 'edit', 'edits')} · ${counted(r.deletes, 'delete', 'deletes')}` })) },
+          { title: '📸 Photographer', note: 'most images sent', rows: (m.photographers ?? []).map((r) => ({ text: `${nameOf(r.userId)} — ${counted(r.count, 'image', 'images')}` })) },
+          { title: '📣 Influencer', note: 'most social links', rows: (m.influencers ?? []).map((r) => ({ text: `${nameOf(r.userId)} — ${counted(r.count, 'link', 'links')}` })) },
+        );
+      } else {
+        const w = gatherWeeklyData(statsGuild, db, settings, bounds, new Date(now));
+        awards.push(
+          { title: '🎭 Crowd pleaser', note: 'most reactions per message', rows: (w.crowdPleasers ?? []).map((r) => ({ text: `${nameOf(r.userId)} — ${r.ratio.toFixed(1)} per msg` })) },
+          { title: '👀 Silent spectator', note: 'reacts a lot, barely talks', rows: (w.silentSpectators ?? []).map((r) => ({ text: `${nameOf(r.userId)} — ${counted(r.given, 'reaction', 'reactions')}` })) },
+          { title: '📸 Photographer', note: 'most images sent', rows: (w.photographers ?? []).map((r) => ({ text: `${nameOf(r.userId)} — ${counted(r.count, 'image', 'images')}` })) },
+          { title: '📣 Influencer', note: 'most social links', rows: (w.influencers ?? []).map((r) => ({ text: `${nameOf(r.userId)} — ${counted(r.count, 'link', 'links')}` })) },
+        );
+      }
     }
 
     return {
-      kind,
-      label: month ? monthLabel(month, tz) : weekRangeLabel(week!, tz),
-      prev,
-      next,
-      monthHref: '/dashboard/history?kind=month',
-      weekHref: '/dashboard/history?kind=week',
-      kpis: [
-        { label: 'Messages', value: fmt(totalMessages), note: `${fmt(allTime)} all time` },
-        { label: 'Reactions', value: fmt(reactions) },
-        { label: 'Active members', value: fmt(activeMembers), note: 'distinct authors' },
-        { label: 'Voice time', value: fmtHoursMinutes(voiceMs), note: 'AFK excluded' },
-      ],
-      chartSvg,
-      heatmapSvg: monthly ? renderHeatmapSvg(monthly.heatmap) : null,
-      peakHours: monthly ? peakHoursText(monthly.heatmap).replace(/\*\*/g, '') : null,
-      topMessagers: monthly?.topMessagers ?? weekly?.topMessagers ?? [],
-      topChannels: monthly?.topChannels ?? weekly?.topChannels ?? [],
-      topGiven: monthly?.topGiven ?? weekly?.topGiven ?? [],
-      topReceived: monthly?.topReceived ?? weekly?.topReceived ?? [],
-      topVoice: monthly?.topVoice ?? weekly?.topVoice ?? [],
-      total: totalMessages,
-      members,
-      channelNames,
-      awards,
-      empty: totalMessages === 0 && reactions === 0 && activeMembers === 0 && voiceMs === 0,
-      error: guild ? null : 'The guild is not cached yet; display names, channel names and AFK filtering may be incomplete.',
-      timezone: tz,
-      user: { username: session.username, avatar: session.avatar },
-      deploy,
+      kind, page, pages, pageSize: HISTORY_PAGE_SIZE, total, rows, selected, previous, next, current, deltas, busiestDay, topUsers, topChannels,
+      members, channelNames, days, heatmap, trend, awards, timezone, user: { username: session.username, avatar: session.avatar }, deploy,
     };
   };
 
@@ -812,6 +784,11 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
     return c.html(dashboardPage(loadOverview(c.get('session'), { week: c.req.query('week'), embedsPage: c.req.query('embedsPage'), embedsSize: c.req.query('embedsSize'), emoji: c.req.query('emoji'), all: c.req.query('all'), expand: c.req.query('expand'), deploy })));
   });
 
+  app.get('/dashboard/history', requireAdmin, async (c) => {
+    const deploy = await deployStatus(DEPLOY_PAGE_WAIT_MS);
+    return c.html(historyPage(loadHistory(c.get('session'), { kind: c.req.query('kind'), key: c.req.query('key'), page: c.req.query('page') }, deploy)));
+  });
+
   // Old Emojis page: the section now lives on the Overview.
   app.get('/dashboard/emojis', requireAdmin, (c) => {
     const q = new URLSearchParams();
@@ -843,10 +820,10 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
         const data = await loadSession(session, c.req.query('id') ?? '', undefined, deploy);
         return data ? c.json({ parts: sessionParts(data) }) : c.json({ error: 'not found' }, 404);
       }
+      case 'history':
       case 'settings':
       case 'challenges':
-      case 'history':
-        return c.json({ parts: chromeParts(deploy) }); // forms are never refreshed
+        return c.json({ parts: chromeParts(deploy) }); // static pages; only the shell chip refreshes
       default:
         return c.json({ error: 'unknown view' }, 400);
     }
@@ -911,10 +888,12 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
     const participants = db.challengeParticipants(challenge.id);
     const names = new Map(participants.map((p) => [p.userId, p.displayName]));
     const goals = db.challengeGoals(challenge.id);
+    const totalsByGoal: Record<number, Record<string, number>> = {};
     const goalsWithRows = goals.map((goal) => {
       const totals = isManualMetric(goal.metric)
         ? db.challengeEntryTotals(goal.id, challenge.startsAt, challenge.endsAt, goal.aggregation)
         : db.challengeTotals(challenge.guildId, goal.metric, goal.activityName, challenge.startsAt, challenge.endsAt, now);
+      totalsByGoal[goal.id] = totals;
       return { goal, rows: rankProgress(participants, totals).map((r) => ({ ...r, name: names.get(r.userId) ?? r.userId })) };
     });
     const pageSize = parsePageSize(q.size);
@@ -934,7 +913,31 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
     const eventTotal = db.countChallengeEvents(challenge.id);
     const eventPages = Math.max(1, Math.ceil(eventTotal / pageSize));
     const eventPage = parsePage(q.page, eventPages);
-    const tab: ChallengeTab = q.tab === 'progress' || q.tab === 'entries' || q.tab === 'activity' ? q.tab : 'overview';
+    const tab: ChallengeTab = q.tab === 'progress' || q.tab === 'charts' || q.tab === 'entries' || q.tab === 'activity' ? q.tab : 'overview';
+    let charts: ChallengeChartsData | null = null;
+    if (tab === 'charts') {
+      const days = challengeDays(challenge.startsAt, challenge.endsAt, now);
+      const byGoal: Record<number, Record<string, number[]>> = {};
+      for (const goal of goals) {
+        const aggregation = isManualMetric(goal.metric) ? goal.aggregation : 'sum';
+        let buckets;
+        if (isManualMetric(goal.metric)) {
+          buckets = bucketPoints(db.challengeEntryRows(goal.id, challenge.startsAt, challenge.endsAt), aggregation);
+        } else if (goal.metric === 'messages' || goal.metric === 'reactions') {
+          buckets = bucketPoints(db.challengeDailyCounts(challenge.guildId, goal.metric, challenge.startsAt, challenge.endsAt), 'sum');
+        } else if (goal.metric === 'voice' || goal.metric === 'activity') {
+          buckets = intervalsToDaily(db.challengeSessions(challenge.guildId, goal.metric, goal.activityName, challenge.startsAt, challenge.endsAt, now), challenge.startsAt, challenge.endsAt);
+        } else {
+          buckets = {};
+        }
+        byGoal[goal.id] = cumulativeSeries(buckets, days, aggregation);
+      }
+      charts = {
+        days,
+        byGoal,
+        members: overallRankProgress(participants, goals, totalsByGoal).map((r) => ({ ...r, name: names.get(r.userId) ?? r.userId })),
+      };
+    }
     const guild = client.guilds.cache.get(config.guildId);
     return {
       challenge,
@@ -943,6 +946,7 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
       joined: participants.length,
       goals: goalsWithRows,
       progress: { page: progressPage, pages: progressPages, pageSize, total: participants.length },
+      charts,
       entries: { rows: entryRows, page: entryPage, pages: entryPages, pageSize, total: entryTotal, flaggedOnly },
       events: { rows: db.challengeEvents(challenge.id, pageSize, (eventPage - 1) * pageSize), page: eventPage, pages: eventPages, pageSize, total: eventTotal },
       timezone: db.getSettings(config.guildId).timezone,
@@ -1017,10 +1021,6 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
     const session = c.get('session');
     const [agent, deploy] = await Promise.all([config.opencodePassword ? probeAgent(config.opencodeUrl, config.opencodePassword, 3000) : null, deployStatus(DEPLOY_PAGE_WAIT_MS)]);
     return c.html(settingsPage(settingsPageData(session, c.req.query(), { agent, deploy })));
-  });
-
-  app.get('/dashboard/history', requireAdmin, async (c) => {
-    return c.html(historyPage(loadHistory(c.get('session'), c.req.query(), await deployStatus(DEPLOY_PAGE_WAIT_MS))));
   });
 
   app.get('/dashboard/challenges', requireAdmin, async (c) => {

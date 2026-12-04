@@ -1,12 +1,14 @@
-import type { BuildJob, BuildUsage, BuilderSettings, ChannelRow, ChatThread, LogRow, Settings, UserRow, UserStats, EmbedLogRow, EmojiRow, EmojiUserRow, ReactionCountRow, ReactionStats, VoiceStats, VoiceChannelRow, CurrentVoiceRow, ActivityAggregateRow, CurrentActivityRow, Challenge, ChallengeEntry, ChallengeEvent, ChallengeGoal, ChallengeSort } from '../db.js';
-import { activityTypeLabel, fmt, fmtDate, fmtDuration, fmtHoursMinutes, weekRangeLabel } from '../stats.js';
+import type { BuildJob, BuildUsage, BuilderSettings, ChannelRow, ChatThread, LogRow, Settings, UserRow, UserStats, EmbedLogRow, EmojiRow, EmojiUserRow, ReactionStats, VoiceStats, VoiceChannelRow, CurrentVoiceRow, ActivityAggregateRow, CurrentActivityRow, Challenge, ChallengeEntry, ChallengeEvent, ChallengeGoal, ChallengeSort } from '../db.js';
+import { activityTypeLabel, fmt, fmtDate, fmtDuration, weekRangeLabel } from '../stats.js';
+import type { HistoryKind, HistoryPeriod } from '../history.js';
 import type { WeekBounds } from '../stats.js';
 import { levelProgress, levelTag, steamLevelColors, steamLevelOutline, steamLevelShape } from '../levels.js';
 import type { AgentStatus } from '../builder/opencode.js';
 import { ALL_STORES, STORE_LABELS, type FreeSettings } from '../freegames/types.js';
 import type { DeployStatus } from '../dokploy.js';
 import type { TranscriptEntry, TranscriptPart } from '../builder/transcript.js';
-import { CHALLENGE_EVENT_LABELS, challengeEventText, formatChallengeTarget, formatChallengeValue, MAX_CHALLENGE_GOALS, PUSHUP_FLAG_THRESHOLD, type ChallengeStatus, type ChallengeWizardStep, type ChallengeDraft, type ProgressRow } from '../challenges/form.js';
+import { CHALLENGE_EVENT_LABELS, challengeEventText, formatChallengeTarget, formatChallengeValue, goalTargetValue, MAX_CHALLENGE_GOALS, PUSHUP_FLAG_THRESHOLD, type ChallengeStatus, type ChallengeWizardStep, type ChallengeDraft, type ProgressRow } from '../challenges/form.js';
+import { dayLabel, progressChartSvg } from '../challenges/series.js';
 import { DEFAULT_NUDGE_TEXT } from '../challenges/nudge.js';
 import { CHALLENGE_AGGREGATIONS, aggregationLabel, CHALLENGE_METRICS, goalName, isManualMetric, isTimeMetric, metricLabel, metricTargetUnit, type ChallengeAggregation, type ChallengeMetric } from '../challenges/types.js';
 import { canCancel, retryAction } from '../builder/queue.js';
@@ -155,6 +157,18 @@ const CSS = `
   .ch-meta { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px 20px; margin: 0 0 16px; padding: 12px 0 0; border-top: 1px solid var(--line); }
   .ch-meta dt { color: var(--muted); font-size: 12px; font-weight: 500; }
   .ch-meta dd { margin: 2px 0 0; font-size: 13.5px; overflow-wrap: anywhere; }
+  .chart-card { border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; background: var(--card-2); min-width: 0; }
+  .chart-card-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 10px; margin-bottom: 8px; }
+  .chart-card-head b { overflow-wrap: anywhere; }
+  .chart-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+  .chart { margin: 0; min-width: 0; }
+  .chart svg { display: block; width: 100%; height: auto; }
+  .chart .ch-area { fill: var(--accent-soft); }
+  .chart .ch-line { stroke: var(--accent); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; vector-effect: non-scaling-stroke; }
+  .chart .ch-target { stroke: var(--muted); stroke-width: 1.5; vector-effect: non-scaling-stroke; }
+  .chart .ch-base { stroke: var(--line); }
+  .chart .ch-axis { fill: var(--muted); font-size: 9px; font-variant-numeric: tabular-nums; }
+  .chart figcaption { margin-top: 2px; color: var(--muted); font-size: 11px; text-align: right; font-variant-numeric: tabular-nums; }
   h2 { font-size: 15.5px; line-height: 1.3; font-weight: 600; letter-spacing: -.01em; }
   h3 { font-size: 13px; font-weight: 600; }
   .sub, .muted { color: var(--muted); font-size: 13px; }
@@ -175,7 +189,6 @@ const CSS = `
   .card .kpi b { font-size: 22px; }
   .cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 20px; }
   .cols > * { min-width: 0; }
-  .chartstat svg { display: block; width: 100%; height: auto; }
 
   /* ---- your stats ---- */
   #you .kpis { margin-bottom: 18px; }
@@ -248,6 +261,20 @@ const CSS = `
   .emojilb .num { color: var(--text-2); font-size: 13px; font-variant-numeric: tabular-nums; }
   .emojilb img { width: 20px; height: 20px; vertical-align: middle; }
   .emojitoggle, .lbtoggle { margin: 10px 0 0; font-size: 13px; }
+
+  /* ---- history ---- */
+  .hist-nav { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .hist-nav .sub { min-width: 0; }
+  .hist-h { margin: 20px 0 0; color: var(--muted); font-size: 11.5px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; }
+  .hist-bars { display: flex; align-items: stretch; gap: 4px; height: 180px; margin-top: 10px; }
+  .hist-bar { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+  .hist-track { flex: 1; display: flex; align-items: flex-end; min-height: 0; border-radius: 4px; background: var(--card-2); }
+  .hist-track i { display: block; width: 100%; min-height: 2px; border-radius: 4px 4px 0 0; background: var(--accent); }
+  .hist-bar b { overflow: hidden; color: var(--muted); font-size: 10.5px; font-weight: 500; line-height: 1.2; text-align: center; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .hist-heat { display: grid; grid-template-columns: repeat(24, minmax(0, 1fr)); gap: 2px; margin-top: 4px; overflow-x: auto; }
+  .hist-cell { display: block; aspect-ratio: 1; min-width: 6px; border-radius: 2px; background: var(--accent); opacity: calc(.07 + var(--v) * .93); }
+  .hist-cell.zero { background: var(--card-2); opacity: 1; }
+  tr.sel td { background: var(--accent-soft); }
 
   /* ---- forms ---- */
   .stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
@@ -568,7 +595,7 @@ export interface ChromeData {
 const ICON = (path: string): string => `<svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${path}</svg>`;
 const NAV: { id: PageId; href: string; label: string; icon: string }[] = [
   { id: 'overview', href: '/dashboard', label: 'Overview', icon: ICON('<rect x="3" y="3" width="6" height="6" rx="1.5"/><rect x="11" y="3" width="6" height="6" rx="1.5"/><rect x="3" y="11" width="6" height="6" rx="1.5"/><rect x="11" y="11" width="6" height="6" rx="1.5"/>') },
-  { id: 'history', href: '/dashboard/history', label: 'History', icon: ICON('<path d="M3 16.5V11M7.5 16.5V7M12 16.5v-3.5M16.5 16.5V4"/><path d="M2.5 16.5h15"/>') },
+  { id: 'history', href: '/dashboard/history', label: 'History', icon: ICON('<circle cx="10" cy="10" r="7"/><path d="M10 6v4.2l2.6 1.6"/>') },
   { id: 'challenges', href: '/dashboard/challenges', label: 'Challenges', icon: ICON('<path d="M6.5 3.5h7v4a3.5 3.5 0 0 1-7 0z"/><path d="M6.5 5H3.5v1.2A3 3 0 0 0 6.5 9.2M13.5 5h3v1.2a3 3 0 0 1-3 3M10 11v3.5M7 17.5h6"/>') },
   { id: 'settings', href: '/dashboard/settings', label: 'Settings', icon: ICON('<path d="M3 6h7M14 6h3M3 14h3M10 14h7"/><circle cx="12" cy="6" r="2"/><circle cx="8" cy="14" r="2"/>') },
   { id: 'requests', href: '/dashboard/requests', label: 'Requests', icon: ICON('<path d="M4 4.5h12a1.5 1.5 0 0 1 1.5 1.5v6.5A1.5 1.5 0 0 1 16 14h-5.5L7 17v-3H4a1.5 1.5 0 0 1-1.5-1.5V6A1.5 1.5 0 0 1 4 4.5z"/><path d="M6.5 8h7M6.5 10.8h4"/>') },
@@ -785,7 +812,7 @@ export interface ChallengesPageData {
   deploy?: DeployStatus;
 }
 
-export type ChallengeTab = 'overview' | 'progress' | 'entries' | 'activity';
+export type ChallengeTab = 'overview' | 'progress' | 'charts' | 'entries' | 'activity';
 
 /** Ranked rows of one goal. */
 export interface ChallengeGoalStanding {
@@ -798,6 +825,22 @@ export interface ChallengeEntryView {
   goal: ChallengeGoal;
 }
 
+/** One participant card on the Charts tab. */
+export interface ChallengeChartsMember {
+  userId: string;
+  name: string;
+  rank: number;
+  /** Mean share across goals, 0..1. */
+  share: number;
+}
+
+/** Daily cumulative series of every participant, one array per goal aligned to `days`. */
+export interface ChallengeChartsData {
+  days: number[];
+  byGoal: Record<number, Record<string, number[]>>;
+  members: ChallengeChartsMember[];
+}
+
 export interface ChallengeDetailData {
   challenge: Challenge;
   status: ChallengeStatus;
@@ -806,6 +849,8 @@ export interface ChallengeDetailData {
   /** Every goal with its full ranked leaderboard. */
   goals: ChallengeGoalStanding[];
   progress: { page: number; pages: number; pageSize: number; total: number };
+  /** Daily cumulative progress for the Charts tab; null on every other tab. */
+  charts: ChallengeChartsData | null;
   entries: { rows: ChallengeEntryView[]; page: number; pages: number; pageSize: number; total: number; flaggedOnly: boolean };
   events: { rows: ChallengeEvent[]; page: number; pages: number; pageSize: number; total: number };
   timezone: string;
@@ -1189,6 +1234,177 @@ export function rangeSummary(page: number, pageSize: number, shown: number, tota
   return `${fmt(from)}–${fmt(from + shown - 1)} of ${fmt(total)}`;
 }
 
+// ---- history -------------------------------------------------------------------
+export interface HistoryPeriodRow {
+  key: string;
+  label: string;
+  messages: number;
+  members: number;
+}
+
+/** One award group shown on the History page; rows are plain text (escaped on render). */
+export interface HistoryAward {
+  title: string;
+  note: string;
+  rows: { text: string; href?: string }[];
+}
+
+export interface HistoryPageData {
+  kind: HistoryKind;
+  page: number;
+  pages: number;
+  pageSize: number;
+  total: number; // completed periods
+  rows: HistoryPeriodRow[]; // current page of the period list
+  selected: HistoryPeriod | null;
+  previous: HistoryPeriod | null; // older
+  next: HistoryPeriod | null; // newer
+  current: { messages: number; members: number; reactions: number; voiceMs: number } | null;
+  deltas: { messages: number | null; members: number | null; reactions: number | null; voiceMs: number | null };
+  busiestDay: { label: string; count: number } | null;
+  topUsers: UserRow[];
+  topChannels: ChannelRow[];
+  members: Members;
+  channelNames: Record<string, string>;
+  days: { label: string; count: number }[];
+  heatmap: number[][] | null;
+  trend: { key: string; label: string; messages: number }[];
+  awards: HistoryAward[];
+  timezone: string;
+  user: { username: string; avatar: string | null };
+  deploy?: DeployStatus;
+}
+
+/** History URL for a kind, optionally a period key and a page. Pure. */
+export function historyHref(kind: HistoryKind, key?: string, page?: number): string {
+  const q = new URLSearchParams({ kind });
+  if (key) q.set('key', key);
+  if (page && page > 1) q.set('page', String(page));
+  return `/dashboard/history?${q.toString()}`;
+}
+
+const deltaNote = (pct: number | null): string | undefined => (pct === null ? 'no previous period' : `${pct >= 0 ? '+' : ''}${pct.toFixed(1)}% vs previous`);
+
+/** KPI cards for the selected period, each with its change against the previous one. Pure. */
+export function historyKpis(d: HistoryPageData): string {
+  if (!d.current) return '';
+  const c = d.current;
+  return `<div class="kpis">${[
+    kpi(fmt(c.messages), 'Messages', deltaNote(d.deltas.messages)),
+    kpi(fmt(c.members), 'Active members', deltaNote(d.deltas.members)),
+    kpi(fmt(c.reactions), 'Reactions', deltaNote(d.deltas.reactions)),
+    kpi(c.voiceMs > 0 ? fmtDuration(c.voiceMs) : '—', 'Voice time', deltaNote(d.deltas.voiceMs)),
+    kpi(d.busiestDay ? d.busiestDay.label : '—', 'Busiest day', d.busiestDay ? `${fmt(d.busiestDay.count)} messages` : 'no messages'),
+  ].join('')}</div>`;
+}
+
+/** Inline CSS bars, one per day, tallest scaled to 100%. Pure. */
+export function dayBars(days: { label: string; count: number }[]): string {
+  if (days.length === 0) return '';
+  const max = Math.max(1, ...days.map((d) => d.count));
+  return `<div class="hist-bars" role="img" aria-label="Messages per day">${days
+    .map((d) => {
+      const pct = d.count === 0 ? 0 : Math.max(2, (d.count / max) * 100);
+      const title = `${d.label}: ${fmt(d.count)} message${d.count === 1 ? '' : 's'}`;
+      return `<div class="hist-bar" title="${escapeHtml(title)}"><span class="hist-track"><i style="height:${pct.toFixed(1)}%"></i></span><b>${escapeHtml(d.label)}</b></div>`;
+    })
+    .join('')}</div>`;
+}
+
+/** 7 x 24 weekday-by-hour grid as a theme-aware heatmap. Pure. */
+export function heatGrid(grid: number[][]): string {
+  const max = Math.max(1, ...grid.flat());
+  const names = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+  const cells: string[] = [];
+  for (let day = 0; day < 7; day++) {
+    for (let hour = 0; hour < 24; hour++) {
+      const count = grid[day]?.[hour] ?? 0;
+      const title = `${names[day]} ${String(hour).padStart(2, '0')}:00 — ${fmt(count)} message${count === 1 ? '' : 's'}`;
+      cells.push(`<i class="hist-cell${count === 0 ? ' zero' : ''}" style="--v:${(count / max).toFixed(3)}" title="${escapeHtml(title)}"></i>`);
+    }
+  }
+  return `<div class="hist-heat" role="img" aria-label="Messages by weekday and hour">${cells.join('')}</div>`;
+}
+
+/** Paginated list of completed periods; the selected one is highlighted. Pure. */
+export function historyPeriodTable(d: HistoryPageData): string {
+  const noun = d.kind === 'week' ? 'weeks' : 'months';
+  if (d.rows.length === 0) return emptyState(`No completed ${noun} yet.`);
+  const rows = d.rows.map((r) => {
+    const href = historyHref(d.kind, r.key);
+    const selected = r.key === d.selected?.key;
+    return `<tr data-href="${escapeHtml(href)}"${selected ? ' class="sel"' : ''}><td><a class="row-link" href="${escapeHtml(href)}"${selected ? ' aria-current="true"' : ''}>${escapeHtml(r.label)}</a></td><td class="r">${fmt(r.messages)}</td><td class="r">${fmt(r.members)}</td></tr>`;
+  });
+  const pager = pagerHtml({
+    page: d.page,
+    pages: d.pages,
+    summary: `Showing ${rangeSummary(d.page, d.pageSize, d.rows.length, d.total)}`,
+    href: (p) => historyHref(d.kind, d.selected?.key, p),
+    label: `Completed ${noun} pages`,
+    showSingle: d.total > 0,
+  });
+  return `<div class="tbl"><table><thead><tr><th scope="col">Period</th><th scope="col" class="r">Messages</th><th scope="col" class="r">Active members</th></tr></thead><tbody>${rows.join('')}</tbody></table></div>${pager}`;
+}
+
+/** History page: completed week/month list plus the selected period, recomputed from the stats tables. */
+export function historyPage(d: HistoryPageData, now: number = Date.now()): string {
+  const noun = d.kind === 'week' ? 'weeks' : 'months';
+  const tab = (kind: HistoryKind, label: string): string =>
+    kind === d.kind
+      ? `<span class="tab" aria-current="page">${escapeHtml(label)}</span>`
+      : `<a class="tab" href="${escapeHtml(historyHref(kind))}">${escapeHtml(label)}</a>`;
+  const tabs = `<nav class="tabs" aria-label="History period">${tab('week', 'Weeks')}${tab('month', 'Months')}</nav>`;
+
+  const list = `<section class="card" aria-labelledby="h-periods"><div class="card-head"><h2 id="h-periods">Completed ${noun}</h2><span class="sub">${escapeHtml(fmt(d.total))} total</span></div>
+    <p class="card-sub">Recomputed from the recorded messages, reactions and voice sessions on every load. The current, in-progress ${d.kind} stays on Overview.</p>
+    ${historyPeriodTable(d)}
+  </section>`;
+
+  let detail = '';
+  if (d.selected && d.current) {
+    const older = d.previous
+      ? `<a class="pager-btn" href="${escapeHtml(historyHref(d.kind, d.previous.key))}">← Older</a>`
+      : '<span class="pager-btn" aria-disabled="true">← Older</span>';
+    const newer = d.next
+      ? `<a class="pager-btn" href="${escapeHtml(historyHref(d.kind, d.next.key))}">Newer →</a>`
+      : '<span class="pager-btn" aria-disabled="true">Newer →</span>';
+    const trend = d.trend.length > 0 ? `<section class="card" aria-labelledby="h-trend"><div class="card-head"><h2 id="h-trend">Last 12 ${noun}</h2><span class="sub">messages</span></div>${dayBars(d.trend.map((t) => ({ label: t.label, count: t.messages })))}</section>` : '';
+    const heat = d.heatmap ? `<section class="card" aria-labelledby="h-heat"><div class="card-head"><h2 id="h-heat">When people posted</h2><span class="sub">weekday × hour</span></div>${heatGrid(d.heatmap)}</section>` : '';
+    detail = `<section class="card" aria-labelledby="h-history-detail"><div class="card-head"><div><h2 id="h-history-detail">${escapeHtml(d.selected.label)}</h2><span class="sub">Completed ${d.kind}</span></div><nav class="hist-nav" aria-label="Adjacent ${noun}">${older}${newer}</nav></div>
+      ${historyKpis(d)}
+      <h3 class="hist-h">Messages per day</h3>
+      ${dayBars(d.days)}
+    </section>
+    <div class="cols">
+      <section class="card" aria-labelledby="h-hist-users"><div class="card-head"><h2 id="h-hist-users">Top members</h2><span class="sub">messages</span></div>${leaderboard(d.topUsers, d.current.messages, d.members, undefined, undefined, 'No messages.')}</section>
+      <section class="card" aria-labelledby="h-hist-channels"><div class="card-head"><h2 id="h-hist-channels">Top channels</h2><span class="sub">messages</span></div>${channelLeaderboard(d.topChannels, d.current.messages, d.channelNames, 'No messages.')}</section>
+    </div>
+    ${heat}
+    ${trend}`;
+  }
+
+  const awards = d.selected && d.awards.length > 0
+    ? `<section class="card" aria-labelledby="h-hist-awards"><div class="card-head"><h2 id="h-hist-awards">Awards</h2><span class="sub">${escapeHtml(d.selected.label)}</span></div><div class="cols">${d.awards
+        .map((a) => {
+          const rows = a.rows.map((r) => `<li><span class="name">${r.href ? `<a href="${escapeHtml(r.href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(r.text)}</a>` : escapeHtml(r.text)}</span></li>`).join('');
+          return `<div><h3 class="mini-h">${escapeHtml(a.title)}</h3><p class="muted">${escapeHtml(a.note)}</p>${rows ? `<ul class="mini">${rows}</ul>` : '<p class="muted">—</p>'}</div>`;
+        })
+        .join('')}</div></section>`
+    : '';
+
+  return layout(
+    {
+      active: 'history',
+      title: 'History',
+      sub: '<p class="hero-sub">Every completed week and month, rebuilt on demand from the recorded stats. Nothing is snapshotted.</p>',
+      live: 'quiet',
+      body: `${tabs}${list}${detail}${awards}`,
+      now,
+    },
+    { user: d.user, deploy: d.deploy },
+  );
+}
+
 function embedPager(d: OverviewData): string {
   const { page, pages, total, pageSize } = d.embedPage;
   const href = (p: number, size: number): string => {
@@ -1361,6 +1577,7 @@ export function challengeTabs(id: number, tab: ChallengeTab): string {
   const labels: [ChallengeTab, string][] = [
     ['overview', 'Overview'],
     ['progress', 'Progress'],
+    ['charts', 'Charts'],
     ['entries', 'Entries'],
     ['activity', 'Activity'],
   ];
@@ -1545,94 +1762,6 @@ export function challengesPage(d: ChallengesPageData, now: number = Date.now()):
   );
 }
 
-/** One award group on the History page. `rows` are plain text; `href` marks the linked top message. */
-export interface HistoryAward {
-  title: string;
-  note: string;
-  rows: { text: string; href?: string }[];
-}
-
-/** Everything the History page shows for one completed week or month. */
-export interface HistoryPageData {
-  kind: 'month' | 'week';
-  label: string;
-  /** Prev/next period URLs; null renders a disabled step. */
-  prev: string | null;
-  next: string | null;
-  monthHref: string;
-  weekHref: string;
-  kpis: { label: string; value: string; note?: string }[];
-  /** Server-generated chart SVG (never user input). */
-  chartSvg: string;
-  heatmapSvg: string | null;
-  peakHours: string | null;
-  topMessagers: UserRow[];
-  topChannels: ChannelRow[];
-  topGiven: ReactionCountRow[];
-  topReceived: ReactionCountRow[];
-  topVoice: { userId: string; ms: number }[];
-  total: number;
-  members: Members;
-  channelNames: Record<string, string>;
-  awards: HistoryAward[];
-  empty: boolean;
-  /** Shown when the guild is not cached yet (names and AFK filtering may be incomplete). */
-  error: string | null;
-  timezone: string;
-  user: { username: string; avatar: string | null };
-  deploy?: DeployStatus;
-}
-
-const rankedMini = (rows: { label: string; value: string }[], empty: string): string =>
-  rows.length > 0
-    ? `<ul class="mini">${rows.map((r) => `<li><span class="name" title="${escapeHtml(r.label)}">${escapeHtml(r.label)}</span><span class="val">${escapeHtml(r.value)}</span></li>`).join('')}</ul>`
-    : emptyState(empty);
-
-// Pure: one completed week or month, recomputed from the stats tables.
-export function historyPage(d: HistoryPageData, now: number = Date.now()): string {
-  const typeTab = (kind: 'month' | 'week', text: string): string =>
-    kind === d.kind
-      ? `<span class="tab" aria-current="page">${escapeHtml(text)}</span>`
-      : `<a class="tab" href="${escapeHtml(kind === 'month' ? d.monthHref : d.weekHref)}">${escapeHtml(text)}</a>`;
-  const step = (href: string | null, text: string): string =>
-    href ? `<a class="pager-btn" href="${escapeHtml(href)}">${escapeHtml(text)}</a>` : `<span class="pager-btn" aria-disabled="true">${escapeHtml(text)}</span>`;
-  const name = (userId: string): string => d.members[userId]?.name ?? userId;
-  const ranked = (rows: ReactionCountRow[], empty: string): string => rankedMini(rows.map((r) => ({ label: name(r.userId), value: fmt(r.count) })), empty);
-  const period = `<div class="pager"><nav class="pager-nav" aria-label="History period">${step(d.prev, '‹ Prev')}<span>${escapeHtml(d.label)}</span>${step(d.next, 'Next ›')}</nav></div>`;
-  const kpis = `<div class="kpis">${d.kpis.map((k) => kpi(k.value, k.label, k.note)).join('')}</div>`;
-  const chart = `<section class="card" aria-labelledby="h-history-chart"><div class="card-head"><h2 id="h-history-chart">Messages per day</h2><span class="sub">${escapeHtml(d.label)}</span></div><div class="chartstat">${d.chartSvg}</div></section>`;
-  const heatmap = d.heatmapSvg
-    ? `<section class="card" aria-labelledby="h-history-heat"><div class="card-head"><h2 id="h-history-heat">Peak hours</h2>${d.peakHours ? `<span class="sub">${escapeHtml(d.peakHours)}</span>` : ''}</div><div class="chartstat">${d.heatmapSvg}</div></section>`
-    : '';
-  const lists = `<div class="cols">
-    <section class="card" aria-labelledby="h-history-users"><div class="card-head"><h2 id="h-history-users">Top messagers</h2><span class="sub">${escapeHtml(fmt(d.total))} messages</span></div>${leaderboard(d.topMessagers, d.total, d.members, undefined, undefined, 'No messages.')}</section>
-    <section class="card" aria-labelledby="h-history-channels"><div class="card-head"><h2 id="h-history-channels">Most used channels</h2></div>${channelLeaderboard(d.topChannels, d.total, d.channelNames, 'No messages.')}</section>
-    <section class="card" aria-labelledby="h-history-reactions"><div class="card-head"><h2 id="h-history-reactions">Reactions</h2></div><h3 class="mini-h">Given</h3>${ranked(d.topGiven, 'No reactions given.')}<h3 class="mini-h">Received</h3>${ranked(d.topReceived, 'No reactions received.')}</section>
-    <section class="card" aria-labelledby="h-history-voice"><div class="card-head"><h2 id="h-history-voice">Voice time</h2></div>${rankedMini(d.topVoice.map((r) => ({ label: name(r.userId), value: fmtHoursMinutes(r.ms) })), 'No voice time.')}</section>
-  </div>`;
-  const awards = `<section class="card" aria-labelledby="h-history-awards"><div class="card-head"><h2 id="h-history-awards">Awards</h2><span class="sub">${escapeHtml(d.label)}</span></div><div class="cols">${d.awards
-    .map((a) => {
-      const rows = a.rows.map((r) => `<li><span class="name">${r.href ? `<a href="${escapeHtml(r.href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(r.text)}</a>` : escapeHtml(r.text)}</span></li>`).join('');
-      return `<div><h3 class="mini-h">${escapeHtml(a.title)}</h3><p class="muted">${escapeHtml(a.note)}</p>${rows ? `<ul class="mini">${rows}</ul>` : '<p class="muted">—</p>'}</div>`;
-    })
-    .join('')}</div></section>`;
-  const body = `${d.error ? `<div class="flash" role="alert">${escapeHtml(d.error)}</div>` : ''}
-    <div class="filters"><nav class="seg" aria-label="History period type">${typeTab('month', 'Month')}${typeTab('week', 'Week')}</nav></div>
-    ${period}
-    ${d.empty ? emptyState('Nothing was tracked in this period.') : `${kpis}${chart}${heatmap}${lists}${awards}`}`;
-  return layout(
-    {
-      active: 'history',
-      title: 'History',
-      sub: '<p class="hero-sub">Completed weeks and months, recomputed from the tracked messages, reactions and voice sessions.</p>',
-      live: 'quiet',
-      body,
-      now,
-    },
-    { user: d.user, deploy: d.deploy },
-  );
-}
-
 function progressTable(rows: ChallengeProgressRow[], metric: ChallengeMetric, target: number, empty: string): string {
   if (rows.length === 0) return emptyState(empty);
   const hasTarget = target > 0;
@@ -1791,6 +1920,49 @@ export function challengeDetailPage(d: ChallengeDetailData, now: number = Date.n
     .join('');
   const progress = `<h2 id="h-progress">Progress</h2>${progressGoals || emptyState('No goals yet.')}${progressPager}`;
 
+  const chartsPager = pagerHtml({
+    page: d.progress.page,
+    pages: d.progress.pages,
+    summary: `Showing ${rangeSummary(d.progress.page, d.progress.pageSize, Math.min(d.progress.pageSize, Math.max(0, d.progress.total - (d.progress.page - 1) * d.progress.pageSize)), d.progress.total)}`,
+    href: (p) => `${challengeHref(c.id, 'charts', p)}#h-charts`,
+    label: 'Charts pages',
+    showSingle: d.progress.total > 0,
+  });
+  const chartDays = d.charts?.days ?? [];
+  const startLabel = chartDays.length > 0 ? dayLabel(chartDays[0]!) : '';
+  const endLabel = chartDays.length > 0 ? dayLabel(chartDays[chartDays.length - 1]!) : '';
+  const chartMembers = d.charts ? d.charts.members.slice((d.progress.page - 1) * d.progress.pageSize, d.progress.page * d.progress.pageSize) : [];
+  const chartCards = chartMembers
+    .map((m) => {
+      const goalCharts = d.goals
+        .map(({ goal }) => {
+          const values = d.charts?.byGoal[goal.id]?.[m.userId] ?? chartDays.map(() => 0);
+          return progressChartSvg(values, {
+            title: goalName(goal),
+            target: goalTargetValue(goal),
+            startLabel,
+            endLabel,
+            format: (value) => formatChallengeValue(goal.metric, value),
+          });
+        })
+        .join('');
+      return `<section class="chart-card" aria-label="Chart for ${escapeHtml(m.name)}"><div class="chart-card-head"><b>#${m.rank} ${escapeHtml(m.name)}</b><span class="muted">${escapeHtml(`${Math.round(m.share * 100)}% overall`)}</span></div>${
+        goalCharts || '<p class="muted">No goals yet.</p>'
+      }</section>`;
+    })
+    .join('');
+  const chartsEmpty = !d.charts
+    ? 'Charts are not available.'
+    : chartDays.length === 0
+      ? 'Charts appear once the challenge starts.'
+      : d.charts.members.length === 0
+        ? 'No participants yet.'
+        : 'No goals yet.';
+  const charts = `<h2 id="h-charts">Charts</h2>
+    <p class="card-sub">Cumulative progress for each participant over the UTC challenge days. A dashed line marks each goal's target.</p>
+    ${chartCards ? `<div class="chart-grid">${chartCards}</div>` : emptyState(chartsEmpty)}
+    ${chartsPager}`;
+
   const entryRows = d.entries.rows
     .map(
       ({ entry, goal }) =>
@@ -1820,7 +1992,7 @@ export function challengeDetailPage(d: ChallengeDetailData, now: number = Date.n
       <p class="muted"><a href="/dashboard/challenges">← All challenges</a></p>
       ${challengeTabs(c.id, d.tab)}
       ${d.flash ? `<div class="flash" role="${d.flash.kind === 'error' ? 'alert' : 'status'}">${escapeHtml(d.flash.message)}</div>` : ''}
-      ${d.tab === 'progress' ? progress : d.tab === 'entries' ? entries : d.tab === 'activity' ? activity : overview}
+      ${d.tab === 'progress' ? progress : d.tab === 'charts' ? charts : d.tab === 'entries' ? entries : d.tab === 'activity' ? activity : overview}
     </section>
     ${d.flash ? CLEAR_CHALLENGE_FLASH_SCRIPT : ''}`;
   return layout(

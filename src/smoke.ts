@@ -14,17 +14,19 @@ import { BotDatabase, clampLimitThreshold, clampSteps, DEFAULT_CHAT_STEPS, DEFAU
 import { buildActivityMessage, buildLeaderboardMessage } from './cards.js';
 import { awardMessageXp, awardReactionXp, awardVoiceXp, buildLevelUpMessage, levelFromXp, levelProgress, levelTag, STEAM_LEVEL_OUTLINES, STEAM_LEVEL_SHAPES, steamLevelColors, steamLevelOutline, steamLevelShape, levelUpText, reactXpAmount, REACT_XP_CHANCE, rollXp, totalXpForLevel, voiceXpBlocks, voiceXpEligible, VOICE_XP_BLOCK_MS, XP_BACKFILL_PER_MESSAGE, XP_COOLDOWN_MS } from './levels.js';
 import { consumeBotDeleted, markBotDeleted, unmarkBotDeleted } from './botdeletes.js';
-import { fmtHoursMinutes, currentMonthBounds, isMonthlyDue, lastMonthBounds, monthBoundsForKey, monthDaySeries, monthLabel, shiftMonthKey, shiftWeekKey, countImageAttachments, countSocialLinks, countWords, crowdPleasers, silentSpectators, daySeries, currentWeekBounds, lastWeekBounds, leaderboardLines, startOfDay, weekBoundsForKey, weekKey, weekRangeLabel, zonedToUtcMs } from './stats.js';
+import { fmtHoursMinutes, currentMonthBounds, isMonthlyDue, lastMonthBounds, monthDaySeries, monthLabel, countImageAttachments, countSocialLinks, countWords, crowdPleasers, silentSpectators, daySeries, currentWeekBounds, lastWeekBounds, leaderboardLines, startOfDay, weekKey, weekRangeLabel, zonedToUtcMs } from './stats.js';
+import { deltaPercent, historyPeriod, historyPeriods } from './history.js';
 import { filterGames, isBetaTitle } from './freegames/filters.js';
 import { buildFreeGameMessage, priceLine } from './freegames/cards.js';
 import { buildChallengeCard } from './challenges/cards.js';
 import { createAndPostChallenge, isForumChannelType } from './challenges/actions.js';
 import { CHALLENGE_EVENT_LABELS, challengeButtonId, challengeEventText, challengeLogId, challengeStatus, challengeWindow, dayEndMs, entryChangeError, goalScoringError, personalBestLine, PUSHUP_FLAG_THRESHOLD, rewardRoleError, ROLE_TOO_HIGH, roleAssignable, dayStartMs, defaultEndDate, emptyDraft, formatChallengeTarget, formatChallengeValue, goalRemaining, goalShare, goalTargetValue, MAX_SET_VALUE, overallRankProgress, parseChallengeButtonId, parseChallengeLogId, parseEntryValue, parseGoal, parseWizardStep, rankProgress, shouldFlagEntry } from './challenges/form.js';
 import { CHALLENGE_AGGREGATIONS, aggregationLabel, CHALLENGE_METRICS, goalName, isChallengeAggregation, isManualMetric, isTimeMetric, metricLabel, metricTargetUnit } from './challenges/types.js';
+import { bucketPoints, challengeDays, cumulativeSeries, dayIndex, intervalsToDaily, progressChartSvg } from './challenges/series.js';
 import { DEFAULT_NUDGE_TEXT, HOUR_MS, nextNudge, parseNudgeSettings, parseNudgeText, parseSnapshot, renderNudgeText, snapshotMoved } from './challenges/nudge.js';
 import { ALL_STORES, type FreeGame, type FreeSettings } from './freegames/types.js';
 import { parseFreeForm } from './freegames/form.js';
-import { builderSection, challengeDetailPage, challengeMetaGrid, challengesPage, challengeTabs, chromeParts, CLOUDS_URL, CLOUDS_VERSION, dashboardPage, deployPill, emojiGlyph, emojiHref, emojiList, emojiSection, errorPage, faviconSvg, fmtAgo, channelLeaderboard, healthPills, historyPage, leaderboard, levelBadge, levelBar, LIVE_SCRIPT, loginPage, logsPage, logsParts, medalFor, overviewHref, overviewParts, parseExpand, pickEmoji, requestsParts, settingsPage, toggleExpand, weekTabs, youSection, type ChallengeDetailData, type ChallengesPageData, type EmojiSectionData, type HistoryPageData, type OverviewData, type SettingsPageData } from './web/views.js';
+import { builderSection, challengeDetailPage, challengeMetaGrid, challengesPage, challengeTabs, chromeParts, CLOUDS_URL, CLOUDS_VERSION, dashboardPage, deployPill, emojiGlyph, emojiHref, emojiList, emojiSection, errorPage, faviconSvg, fmtAgo, channelLeaderboard, healthPills, historyHref, historyPage, leaderboard, levelBadge, levelBar, LIVE_SCRIPT, loginPage, logsPage, logsParts, medalFor, overviewHref, overviewParts, parseExpand, pickEmoji, requestsParts, settingsPage, toggleExpand, weekTabs, youSection, type ChallengeDetailData, type ChallengesPageData, type EmojiSectionData, type HistoryPageData, type OverviewData, type SettingsPageData } from './web/views.js';
 import { summarizeDeployments, dokployEnabled, fetchDeployments } from './dokploy.js';
 import { createHash, createHmac } from 'node:crypto';
 import { generateKeyPairSync, sign } from 'node:crypto';
@@ -1321,6 +1323,100 @@ rmSync(dir, { recursive: true, force: true });
   );
   check('youSection: no level row without xp', !youNoXp.includes('levelrow') && !youNoXp.includes('progressbar'));
 
+  // ---- history: completed periods, deltas, page ----
+  {
+    const HN = Date.UTC(2026, 11, 3, 12); // Thursday 3 Dec 2026
+    const weeks = historyPeriods('week', 'UTC', Date.UTC(2026, 10, 4), HN); // history starts Wed 4 Nov
+    check(
+      'historyPeriods weeks: completed only, newest first, partial oldest period',
+      weeks.map((p) => p.key).join() === '2026-11-23,2026-11-16,2026-11-09,2026-11-02' &&
+        weeks[0]!.label === '23 Nov – 29 Nov 2026' && weeks[0]!.short === '23 Nov' && weeks[3]!.key === '2026-11-02',
+      JSON.stringify(weeks),
+    );
+    const months = historyPeriods('month', 'UTC', Date.UTC(2026, 8, 15), HN);
+    check(
+      'historyPeriods months: completed only, newest first, partial oldest month',
+      months.map((p) => p.key).join() === '2026-11,2026-10,2026-09' && months[0]!.label === 'November 2026' && months[0]!.short === 'Nov 26',
+      JSON.stringify(months),
+    );
+    check(
+      'historyPeriods: empty with no data or when data starts in the current period',
+      historyPeriods('week', 'UTC', null, HN).length === 0 &&
+        historyPeriods('week', 'UTC', Date.UTC(2026, 11, 1), HN).length === 0 &&
+        historyPeriods('month', 'UTC', Date.UTC(2026, 11, 1), HN).length === 0,
+    );
+    check(
+      'historyPeriod: real Monday only, completed only, valid month only',
+      historyPeriod('week', 'UTC', '2026-11-23', HN)?.label === '23 Nov – 29 Nov 2026' &&
+        historyPeriod('week', 'UTC', '2026-11-24', HN) === null &&
+        historyPeriod('week', 'UTC', '2026-13-01', HN) === null &&
+        historyPeriod('week', 'UTC', '2026-11-30', HN) === null &&
+        historyPeriod('month', 'UTC', '2026-11', HN)?.label === 'November 2026' &&
+        historyPeriod('month', 'UTC', '2026-12', HN) === null &&
+        historyPeriod('month', 'UTC', '2026-13', HN) === null,
+    );
+    check('deltaPercent: percent change, null without a baseline', deltaPercent(150, 100) === 50 && deltaPercent(50, 100) === -50 && deltaPercent(1, 0) === null && deltaPercent(0, 0) === null);
+    check('historyHref: kind, key and page', historyHref('week') === '/dashboard/history?kind=week' && historyHref('month', '2026-11', 2) === '/dashboard/history?kind=month&key=2026-11&page=2' && historyHref('week', '2026-11-23', 1) === '/dashboard/history?kind=week&key=2026-11-23');
+
+    const selected = historyPeriod('week', 'UTC', '2026-11-23', HN);
+    const histData: HistoryPageData = {
+      kind: 'week', page: 2, pages: 3, pageSize: 20, total: 41,
+      rows: [{ key: '2026-11-23', label: '23 Nov – 29 Nov 2026', messages: 120, members: 6 }],
+      selected,
+      previous: historyPeriod('week', 'UTC', '2026-11-16', HN),
+      next: null,
+      current: { messages: 120, members: 6, reactions: 30, voiceMs: 5 * 3_600_000 },
+      deltas: { messages: 20, members: null, reactions: -10, voiceMs: 0 },
+      busiestDay: { label: 'Sat 28', count: 40 },
+      topUsers: [{ userId: 'u<1>', messages: 120 }],
+      topChannels: [{ channelId: 'c1', count: 90 }],
+      members: { 'u<1>': { name: '<b>evil</b>', avatar: null } },
+      channelNames: { c1: 'gen<eral>' },
+      days: Array.from({ length: 7 }, (_, i) => ({ label: `D${i}`, count: i * 5 })),
+      heatmap: null,
+      trend: [{ key: '2026-11-23', label: '23 Nov', messages: 120 }],
+      awards: [{ title: '⭐ Message of the month', note: 'most reactions on one message', rows: [{ text: 'One in #general — 3 reactions', href: 'https://discord.com/channels/g/c1/m1' }] }],
+      timezone: 'UTC',
+      user: { username: 'Two', avatar: null },
+    };
+    const hHtml = historyPage(histData, HN);
+    check(
+      'historyPage: nav active, period links, pager and adjacent navigation',
+      hHtml.includes('href="/dashboard/history" aria-current="page"') &&
+        hHtml.includes('/dashboard/history?kind=week&amp;key=2026-11-23') &&
+        hHtml.includes('/dashboard/history?kind=month') &&
+        hHtml.includes('Page 2 of 3') && hHtml.includes('page=3') &&
+        hHtml.includes('href="/dashboard/history?kind=week&amp;key=2026-11-16">← Older</a>') &&
+        hHtml.includes('<span class="pager-btn" aria-disabled="true">Newer →</span>'),
+    );
+    check(
+      'historyPage: names and labels escaped, KPIs and bars rendered',
+      hHtml.includes('&lt;b&gt;evil&lt;/b&gt;') && !hHtml.includes('<b>evil</b>') && hHtml.includes('gen&lt;eral&gt;') &&
+        hHtml.includes('+20.0% vs previous') && hHtml.includes('no previous period') && hHtml.includes('Sat 28') &&
+        (hHtml.match(/class="hist-bar"/g) ?? []).length === 8,
+    );
+    const grid = Array.from({ length: 7 }, () => new Array<number>(24).fill(0));
+    grid[0]![10] = 5;
+    const monthHtml = historyPage(
+      {
+        ...histData, kind: 'month', page: 1, pages: 1, total: 1, rows: [], selected: historyPeriod('month', 'UTC', '2026-11', HN),
+        previous: null, next: null, heatmap: grid, days: Array.from({ length: 30 }, (_, i) => ({ label: String(i + 1), count: i })), trend: [],
+      },
+      HN,
+    );
+    check(
+      'historyPage: month heatmap has 168 cells and the month tab is active',
+      (monthHtml.match(/class="hist-cell/g) ?? []).length === 168 &&
+        monthHtml.includes('<span class="tab" aria-current="page">Months</span>') &&
+        monthHtml.includes('November 2026') && monthHtml.includes('weekday × hour'),
+    );
+    check(
+      'historyPage: awards card lists the selected period and links the top message',
+      hHtml.includes('id="h-hist-awards"') && hHtml.includes('Message of the month') &&
+        hHtml.includes('href="https://discord.com/channels/g/c1/m1"') && hHtml.includes('One in #general'),
+    );
+  }
+
   // ---- dashboard shell, settings page, favicon, deployment pill ----
   const T = 1_800_000_000_000;
   const emptyYouData = { allRank: null, currentWeekRank: null, lastWeekRank: null, xp: null, stats: { userId: 'u2', messages: 0, firstTs: null, lastTs: null }, reactions: { given: 0, received: 0 }, voice: { totalMs: 0, sessions: 0 }, activityMs: 0, topActivities: [], topVoice: [], emojiGiven: [], emojiReceived: [], nowPlaying: [], inVoice: null };
@@ -1587,6 +1683,47 @@ rmSync(dir, { recursive: true, force: true });
     chStep3NoTarget.includes('Squats · <b>no target</b>') && chStep3NoTarget.includes('<input type="hidden" name="target" value="0">'),
   );
 
+  const serDay = 86_400_000;
+  const serStart = Date.UTC(2027, 0, 5);
+  const serD0 = dayIndex(serStart);
+  check(
+    'challengeDays: clips at now, includes the whole end day once ended, empty before the start',
+    JSON.stringify(challengeDays(serStart, serStart + 3 * serDay, serStart + serDay + 3_600_000)) === JSON.stringify([serD0, serD0 + 1]) &&
+      challengeDays(serStart, serStart + 3 * serDay, serStart - 1).length === 0 &&
+      JSON.stringify(challengeDays(serStart, serStart + 3 * serDay, serStart + 10 * serDay)) === JSON.stringify([serD0, serD0 + 1, serD0 + 2]),
+  );
+  const serPoints = [
+    { userId: 'u1', ts: serStart + 1, value: 5 },
+    { userId: 'u1', ts: serStart + 2, value: 7 },
+    { userId: 'u1', ts: serStart + serDay + 1, value: 2 },
+    { userId: 'u2', ts: serStart, value: 4 },
+  ];
+  const serSum = bucketPoints(serPoints, 'sum');
+  const serMax = bucketPoints(serPoints, 'max');
+  check('bucketPoints: sums every set per user and UTC day, or keeps the best one', serSum.u1?.[serD0] === 12 && serSum.u1?.[serD0 + 1] === 2 && serSum.u2?.[serD0] === 4 && serMax.u1?.[serD0] === 7 && serMax.u1?.[serD0 + 1] === 2);
+  const serSplit = intervalsToDaily(
+    [
+      { userId: 'u1', start: serStart + 20 * 3_600_000, end: serStart + 26 * 3_600_000 },
+      { userId: 'u2', start: serStart - 5 * 3_600_000, end: serStart + 3_600_000 },
+    ],
+    serStart,
+    serStart + 2 * serDay,
+  );
+  check('intervalsToDaily: splits sessions at UTC midnights and clips them to the window', serSplit.u1?.[serD0] === 4 * 3_600_000 && serSplit.u1?.[serD0 + 1] === 2 * 3_600_000 && serSplit.u2?.[serD0] === 3_600_000);
+  const serCum = cumulativeSeries(serSum, [serD0, serD0 + 1, serD0 + 2], 'sum');
+  const serCumMax = cumulativeSeries(serMax, [serD0, serD0 + 1, serD0 + 2], 'max');
+  check(
+    'cumulativeSeries: running totals aligned to the challenge days',
+    JSON.stringify(serCum.u1) === JSON.stringify([12, 14, 14]) && JSON.stringify(serCum.u2) === JSON.stringify([4, 4, 4]) &&
+      JSON.stringify(serCumMax.u1) === JSON.stringify([7, 7, 7]) && Object.keys(serCum).length === 2,
+  );
+  const serSvg = progressChartSvg([0, 5, 12], { title: 'Ana <x>', target: 10, startLabel: '1 <Dec>', endLabel: '3 Dec', format: (v) => String(v) });
+  check(
+    'progressChartSvg: area, line, dashed target, escaped text and an accessible label',
+    serSvg.includes('class="ch-line"') && serSvg.includes('class="ch-area"') && serSvg.includes('class="ch-target"') && serSvg.includes('stroke-dasharray') &&
+      serSvg.includes('role="img"') && serSvg.includes('Ana &lt;x&gt;') && serSvg.includes('1 &lt;Dec&gt;') && !serSvg.includes('Ana <x>') &&
+      serSvg.includes('12 / 10') && !progressChartSvg([1, 2], { title: 'No target', target: 0, startLabel: 'a', endLabel: 'b', format: (v) => String(v) }).includes('ch-target'),
+  );
   const chDetail: ChallengeDetailData = {
     challenge: { id: 7, guildId: G, name: 'Skelce <x>', description: 'Do konca leta.', metric: 'messages', activityName: null, label: null, target: 500, startsAt: T - 1000, endsAt: T + 86_400_000, channelId: 'c1', messageId: 'm', threadId: null, rewardRoleId: 'r1', status: 'active', createdBy: 'admin <a>', createdAt: T, endedAt: null },
     status: 'active',
@@ -1607,6 +1744,18 @@ rmSync(dir, { recursive: true, force: true });
       },
     ],
     progress: { page: 1, pages: 2, pageSize: 10, total: 12 },
+    charts: {
+      days: [dayIndex(T - 1000), dayIndex(T - 1000) + 1],
+      byGoal: {
+        11: { u1: [10, 120], u2: [0, 0] },
+        12: { u1: [0, 80] },
+        13: { u1: [40, 40] },
+      },
+      members: [
+        { userId: 'u2', name: 'Bojan', rank: 2, share: 0.1 },
+        { userId: 'u1', name: 'Ana <x>', rank: 1, share: 0.8 },
+      ],
+    },
     entries: {
       rows: [
         { entry: { id: 9, challengeId: 7, goalId: 12, userId: 'u1', displayName: 'Ana <x>', value: 120, flagged: true, createdAt: T }, goal: { id: 12, challengeId: 7, metric: 'pushups', activityName: null, label: null, target: 100, aggregation: 'max', position: 1, createdAt: T } },
@@ -1675,6 +1824,17 @@ rmSync(dir, { recursive: true, force: true });
       (chProg.match(/target 500/g) ?? []).length === 1 && (chProg.match(/target 100/g) ?? []).length === 1 &&
       chProg.includes('120 / 500') && chProg.includes('Page 1 of 2') && chProg.includes('Next'),
   );
+  const chCharts = challengeDetailPage({ ...chDetail, tab: 'charts' }, T);
+  check(
+    'challengeDetailPage: charts tab renders one SVG per member goal, escaped names, target line and pager',
+    chCharts.includes('<span class="tab" aria-current="page">Charts</span>') && chCharts.includes('id="h-charts"') &&
+      chCharts.includes('class="chart-card"') && chCharts.includes('Ana &lt;x&gt;') && !chCharts.includes('Ana <x>') &&
+      chCharts.includes('80% overall') && chCharts.includes('class="ch-line"') && chCharts.includes('class="ch-area"') && chCharts.includes('class="ch-target"') &&
+      chCharts.includes('stroke-dasharray="5 4"') && chCharts.includes('role="img"') && chCharts.includes('aria-label="Messages') &&
+      chCharts.includes('href="/dashboard/challenges/7?tab=charts&amp;page=2#h-charts"') && chCharts.includes('Page 1 of 2'),
+  );
+  const chChartsEmpty = challengeDetailPage({ ...chDetail, tab: 'charts', charts: { days: [dayIndex(T)], byGoal: {}, members: [] } }, T);
+  check('challengeDetailPage: charts tab empty state', chChartsEmpty.includes('id="h-charts"') && chChartsEmpty.includes('No participants yet.') && !chChartsEmpty.includes('class="chart-card"'));
   const chEntries = challengeDetailPage({ ...chDetail, tab: 'entries' }, T);
   check('challenge entries tab: flagged sets count and the threshold comes from the constant', chEntries.includes(`above ${PUSHUP_FLAG_THRESHOLD}`) && chEntries.includes('still count towards the leaderboard until an admin corrects or deletes them'));
   check('challenge overview shows the creator display name, escaped', chDet.includes('Admin &lt;a&gt;'));
@@ -2706,6 +2866,30 @@ rmSync(dir, { recursive: true, force: true });
   check('challengeTotals: reactions given by reactor', reactTotals.u1 === 2 && reactTotals.u2 === 1, JSON.stringify(reactTotals));
   check('challengeTotals: voice clips sessions to the window, open counts to now', voiceTotals.u1 === 3_600_000 && voiceTotals.u2 === TMID - (T0 + 3_600_000), JSON.stringify(voiceTotals));
   check('challengeTotals: activity is filtered by name and clipped', actTotals.u1 === 3_600_000 && actTotals.u2 === undefined, JSON.stringify(actTotals));
+  const serMsgDaily = chDb.challengeDailyCounts(CHG, 'messages', T0, T1);
+  const serReactDaily = chDb.challengeDailyCounts(CHG, 'reactions', T0, T1);
+  check(
+    'challengeDailyCounts: messages and reactions per member per UTC day, to exclusive',
+    serMsgDaily.length === 3 && serMsgDaily.some((r) => r.userId === 'u1' && r.ts === T0 && r.value === 1) &&
+      serMsgDaily.some((r) => r.userId === 'u1' && r.ts === TMID && r.value === 1) && serMsgDaily.some((r) => r.userId === 'u2' && r.ts === T1 - 86_400_000 && r.value === 1) &&
+      !serMsgDaily.some((r) => r.userId === 'u3') &&
+      serReactDaily.length === 2 && serReactDaily.some((r) => r.userId === 'u1' && r.ts === T0 && r.value === 2) && serReactDaily.some((r) => r.userId === 'u2' && r.ts === T0 && r.value === 1),
+  );
+  const serVoice = chDb.challengeSessions(CHG, 'voice', null, T0, T1, TMID);
+  const serActivity = chDb.challengeSessions(CHG, 'activity', 'Counter-Strike 2', T0, T1, TMID);
+  check(
+    'challengeSessions: clips to the window and now, filters activity by name',
+    serVoice.length === 2 && serVoice.some((s) => s.userId === 'u1' && s.start === T0 && s.end === T0 + 3_600_000) &&
+      serVoice.some((s) => s.userId === 'u2' && s.start === T0 + 3_600_000 && s.end === TMID) &&
+      serActivity.length === 1 && serActivity[0]?.userId === 'u1' && serActivity[0]?.end === T0 + 3_600_000 &&
+      chDb.challengeSessions(CHG, 'activity', 'Other game', T0, T1, TMID).some((s) => s.userId === 'u2'),
+  );
+  const serEntryGoal = chDb.challengeGoals(chChallenge.id)[1]!;
+  const serEntries = chDb.challengeEntryRows(serEntryGoal.id, 0);
+  check(
+    'challengeEntryRows: oldest first, filtered by the window',
+    serEntries.length === 2 && serEntries[0]?.value === 130 && serEntries[1]?.value === 120 && chDb.challengeEntryRows(serEntryGoal.id, chNow + 1).length === 1,
+  );
   check(
     'challenges DB: delete removes participants, events, goals and entries (cascade)',
     chDb.deleteChallenge(chChallenge.id) && chDb.getChallenge(chChallenge.id) === null && chDb.challengeParticipants(chChallenge.id).length === 0 &&
@@ -2847,6 +3031,7 @@ rmSync(dir, { recursive: true, force: true });
   );
   check('messageActivity: NULL words come back as null', act[2]!.words === null && act[4]!.words === null && act[1]!.words === 0);
   check('countActiveMembers: distinct authors, exclusive end, guild scoped', mdb.countActiveMembers(MG, M0, M1) === 3 && mdb.countActiveMembers(MG, M0 - 1, M1 + 1) === 4 && mdb.countActiveMembers(MG, M0, M0 + 3) === 2 && mdb.countActiveMembers('nobody', M0, M1) === 0);
+  check('firstMessageTs: oldest message per guild, null with no history', mdb.firstMessageTs(MG) === M0 - 1 && mdb.firstMessageTs('other-monthly-guild') === M0 && mdb.firstMessageTs('nobody') === null);
 
   // voice: closed inside, closed overlapping start, open, closed outside, closed ending exactly at from
   mdb.recordVoiceState(MG, 'v1', 'vc1', M0 + 100);
@@ -2990,26 +3175,6 @@ rmSync(dir, { recursive: true, force: true });
   // local month edge: 23:30Z on Oct 31 is already Nov 1 in Ljubljana (UTC+1)
   check('currentMonthBounds uses local time at the month edge', currentMonthBounds(LJ, new Date('2026-10-31T23:30:00Z')).key === '2026-11');
   check('monthLabel', monthLabel(currentMonthBounds(LJ, new Date('2026-11-15T12:00:00Z')), LJ) === 'November 2026' && monthLabel(decLast, LJ) === 'December 2026');
-  const novKey = monthBoundsForKey(LJ, '2026-11');
-  check(
-    'monthBoundsForKey parses a month key and rejects invalid keys',
-    novKey !== null && novKey.key === '2026-11' && novKey.start === Date.UTC(2026, 9, 31, 23) && novKey.end === Date.UTC(2026, 10, 30, 23) &&
-      monthBoundsForKey(LJ, '2026-13') === null && monthBoundsForKey(LJ, '2026-00') === null && monthBoundsForKey(LJ, '2026-1') === null && monthBoundsForKey(LJ, 'x') === null,
-  );
-  check(
-    'shiftMonthKey rolls across years and leaves invalid keys alone',
-    shiftMonthKey('2026-01', -1) === '2025-12' && shiftMonthKey('2026-12', 1) === '2027-01' && shiftMonthKey('2026-11', -3) === '2026-08' && shiftMonthKey('nope', 1) === 'nope',
-  );
-  const novWeek = weekBoundsForKey(LJ, '2026-11-02');
-  check(
-    'weekBoundsForKey parses a Monday key and rejects non-Mondays or invalid dates',
-    novWeek !== null && novWeek.key === '2026-11-02' && novWeek.start === Date.UTC(2026, 10, 1, 23) && novWeek.end === Date.UTC(2026, 10, 8, 23) &&
-      weekBoundsForKey(LJ, '2026-11-04') === null && weekBoundsForKey(LJ, '2026-02-31') === null && weekBoundsForKey(LJ, '2026-11-02x') === null,
-  );
-  // Ljubljana switches to DST on Sunday 2026-03-29: that week is one hour short.
-  const dstWeek = weekBoundsForKey(LJ, '2026-03-23');
-  check('weekBoundsForKey ends at the next Monday local midnight across DST', dstWeek !== null && dstWeek.end - dstWeek.start === 7 * 86_400_000 - 3_600_000, JSON.stringify(dstWeek));
-  check('shiftWeekKey rolls across years', shiftWeekKey('2026-12-28', 1) === '2027-01-04' && shiftWeekKey('2026-01-04', -1) === '2025-12-28' && shiftWeekKey('bad', 1) === 'bad');
   const lens = ['2026-02', '2028-02', '2026-04', '2026-01'].map((k) => {
     const [yy, mm] = k.split('-').map(Number) as [number, number];
     const b = currentMonthBounds(LJ, new Date(Date.UTC(yy, mm - 1, 15, 12)));
@@ -3426,9 +3591,8 @@ rmSync(dir, { recursive: true, force: true });
     check('gatherMonthlyData output renders through both builders', textsOf(gRecap.components)[0]!.includes('**9** messages') && textsOf(gAwards.components).join('\n').includes('[Jump](https://discord.com/channels/gather-guild/c1/g3)') && textsOf(gAwards.components).join('\n').includes('**100%** edited') && gRecap.files.length === 2);
     const emptyGather = gatherMonthlyData(guildStub, gdb, settings, lastMonthBounds(settings.timezone, new Date('2026-06-01T10:00:00Z')), now);
     check('gatherMonthlyData: a month with no data renders without throwing', emptyGather.monthTotal === 0 && emptyGather.topMessage === null && buildMonthlyRecapMessage(emptyGather).components.length === 1 && buildMonthlyAwardsMessage(emptyGather).components.length === 1);
-    check('earliestMessageTs: null for an unknown guild, the oldest tracked message otherwise', gdb.earliestMessageTs('nobody') === null && gdb.earliestMessageTs(GM) === Date.UTC(2026, 9, 31, 23, 30));
-    const wk = weekBoundsForKey(settings.timezone, '2026-11-02')!;
-    const weekly = gatherWeeklyData(guildStub, gdb, settings, wk, now);
+    const wk = historyPeriod('week', settings.timezone, '2026-11-02', now.getTime())!;
+    const weekly = gatherWeeklyData(guildStub, gdb, settings, { start: wk.start, end: wk.end, key: wk.key }, now);
     check(
       'gatherWeeklyData: fields match the direct queries for that week',
       weekly.week.key === '2026-11-02' && weekly.weekTotal === 3 && weekly.weekTotal === gdb.countMessages(GM, wk.start, wk.end) &&
@@ -3439,70 +3603,6 @@ rmSync(dir, { recursive: true, force: true });
       JSON.stringify({ t: weekly.weekTotal, r: weekly.weekReactions, a: weekly.activeMembers, tm: weekly.topMessagers, v: weekly.topVoice }),
     );
   }
-}
-
-// History page: period labels, KPIs, awards, pager steps and escaping.
-{
-  const TH = 1_800_000_000_000;
-  const histData: HistoryPageData = {
-    kind: 'month',
-    label: 'November 2026',
-    prev: '/dashboard/history?kind=month&key=2026-10',
-    next: null,
-    monthHref: '/dashboard/history?kind=month',
-    weekHref: '/dashboard/history?kind=week',
-    kpis: [
-      { label: 'Messages', value: '1,234', note: '9,999 all time' },
-      { label: 'Reactions', value: '56' },
-      { label: 'Active members', value: '7', note: 'distinct authors' },
-      { label: 'Voice time', value: '12h 3m', note: 'AFK excluded' },
-    ],
-    chartSvg: '<svg data-test="chart"></svg>',
-    heatmapSvg: '<svg data-test="heat"></svg>',
-    peakHours: 'Busiest day Saturday',
-    topMessagers: [{ userId: 'u1', messages: 10 }],
-    topChannels: [{ channelId: 'c1', count: 10 }],
-    topGiven: [{ userId: 'u1', count: 4 }],
-    topReceived: [{ userId: 'u2', count: 3 }],
-    topVoice: [{ userId: 'u1', ms: 3_600_000 }],
-    total: 1234,
-    members: { u1: { name: '<img src=x onerror=alert(1)>', avatar: null }, u2: { name: 'Two', avatar: null } },
-    channelNames: { c1: 'general' },
-    awards: [{ title: '⭐ Message of the month', note: 'most reactions', rows: [{ text: 'One in #general — 3 reactions', href: 'https://discord.com/channels/g/c1/m1' }] }],
-    empty: false,
-    error: null,
-    timezone: 'UTC',
-    user: { username: 'Admin', avatar: null },
-    deploy: null,
-  };
-  const hist = historyPage(histData, TH);
-  check(
-    'historyPage: History nav active, Month/Week segments, label, KPIs, chart and heatmap',
-    hist.includes('<a href="/dashboard/history" aria-current="page">') && hist.includes('aria-label="History period type"') &&
-      hist.includes('aria-current="page">Month</span>') && hist.includes('href="/dashboard/history?kind=week"') &&
-      hist.includes('November 2026') && hist.includes('1,234') && hist.includes('12h 3m') &&
-      hist.includes('data-test="chart"') && hist.includes('data-test="heat"') && hist.includes('Busiest day Saturday'),
-  );
-  check(
-    'historyPage: prev link enabled, next step disabled',
-    hist.includes('<a class="pager-btn" href="/dashboard/history?kind=month&amp;key=2026-10">‹ Prev</a>') &&
-      hist.includes('<span class="pager-btn" aria-disabled="true">Next ›</span>'),
-  );
-  check(
-    'historyPage: awards render the jump link and hostile display names are escaped',
-    hist.includes('Message of the month') && hist.includes('https://discord.com/channels/g/c1/m1') &&
-      hist.includes('&lt;img src=x onerror=alert(1)&gt;') && !hist.includes('<img src=x'),
-  );
-  const histEmpty = historyPage({ ...histData, empty: true, prev: null, next: null }, TH);
-  check(
-    'historyPage: an empty period shows the empty state and disables both pager steps',
-    histEmpty.includes('Nothing was tracked in this period.') && !histEmpty.includes('data-test="chart"') && (histEmpty.match(/aria-disabled="true"/g) ?? []).length === 2,
-  );
-  const histWeek = historyPage({ ...histData, kind: 'week', label: 'Nov 2 – Nov 8, 2026', heatmapSvg: null, peakHours: null }, TH);
-  check(
-    'historyPage: week view hides the heatmap and marks Week',
-    histWeek.includes('aria-current="page">Week</span>') && !histWeek.includes('data-test="heat"') && !histWeek.includes('Peak hours'),
-  );
 }
 
 // Challenge route rules (pure validation used by /challenge-reward, -goal-update, -entry and the wizard).

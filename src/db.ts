@@ -1170,6 +1170,12 @@ export class BotDatabase {
     return row.c;
   }
 
+  /** Timestamp of the guild's oldest recorded message, or null when it has none. */
+  firstMessageTs(guildId: string): number | null {
+    const row = this.db.prepare('SELECT MIN(ts) AS ts FROM messages WHERE guild_id = ?').get(guildId) as { ts: number | null } | undefined;
+    return row?.ts ?? null;
+  }
+
   topUsers(guildId: string, limit: number, fromTs?: number, toTs?: number): UserRow[] {
     if (fromTs !== undefined && toTs !== undefined) {
       return this.db
@@ -1207,12 +1213,6 @@ export class BotDatabase {
   distinctActiveUsers(guildId: string): number {
     const row = this.db.prepare('SELECT COUNT(DISTINCT user_id) AS c FROM messages WHERE guild_id = ?').get(guildId) as { c: number };
     return row.c;
-  }
-
-  /** Timestamp of the oldest tracked message, or null when nothing was recorded yet. */
-  earliestMessageTs(guildId: string): number | null {
-    const row = this.db.prepare('SELECT MIN(ts) AS ts FROM messages WHERE guild_id = ?').get(guildId) as { ts: number | null };
-    return row.ts ?? null;
   }
 
   /** Per-message rows in [fromTs, toTs), oldest first; `words`, `images` and `socialLinks` are NULL for pre-migration rows. */
@@ -2569,6 +2569,59 @@ export class BotDatabase {
     }
     for (const r of rows) if (r.value > 0) out[r.userId] = r.value;
     return out;
+  }
+
+  /** Manual sets of a goal in [from, to), oldest first. */
+  challengeEntryRows(goalId: number, from = 0, to = Number.MAX_SAFE_INTEGER): { userId: string; ts: number; value: number }[] {
+    return this.db
+      .prepare('SELECT user_id AS userId, created_at AS ts, value FROM challenge_entries WHERE goal_id = ? AND created_at >= ? AND created_at < ? ORDER BY created_at ASC, id ASC')
+      .all(goalId, from, to) as unknown as { userId: string; ts: number; value: number }[];
+  }
+
+  /** Messages/reactions per member per UTC day in [from, to), with ts at the UTC midnight of that day. */
+  challengeDailyCounts(guildId: string, metric: 'messages' | 'reactions', from: number, to: number): { userId: string; ts: number; value: number }[] {
+    const table = metric === 'messages' ? 'messages' : 'reactions';
+    const userColumn = metric === 'messages' ? 'user_id' : 'reactor_id';
+    const rows = this.db
+      .prepare(
+        `SELECT ${userColumn} AS userId, CAST(ts / 86400000 AS INTEGER) AS day, COUNT(*) AS value
+         FROM ${table} WHERE guild_id = ? AND ts >= ? AND ts < ?
+         GROUP BY ${userColumn}, CAST(ts / 86400000 AS INTEGER)
+         ORDER BY day ASC, userId ASC`,
+      )
+      .all(guildId, from, to) as unknown as { userId: string; day: number; value: number }[];
+    return rows.filter((r) => r.value > 0).map((r) => ({ userId: r.userId, ts: r.day * 86_400_000, value: r.value }));
+  }
+
+  /**
+   * Voice/activity intervals in [from, to), clipped to the window and to `now`
+   * for open sessions (same rules as `challengeTotals`), for the daily charts.
+   */
+  challengeSessions(
+    guildId: string,
+    metric: 'voice' | 'activity',
+    activityName: string | null,
+    from: number,
+    to: number,
+    now = Date.now(),
+  ): { userId: string; start: number; end: number }[] {
+    if (metric === 'activity' && !activityName) return [];
+    const nameClause = metric === 'activity' ? 'AND name = ?' : '';
+    const params: (string | number)[] = [from, now, to, guildId];
+    if (metric === 'activity') params.push(activityName!);
+    params.push(to, now, from);
+    const rows = this.db
+      .prepare(
+        `SELECT user_id AS userId,
+                MAX(started_at, ?) AS start,
+                MIN(CASE WHEN ended_at IS NULL THEN ? ELSE ended_at END, ?) AS finish
+         FROM ${metric === 'activity' ? 'activity_sessions' : 'voice_sessions'}
+         WHERE guild_id = ? ${nameClause} ${metric === 'activity' ? 'AND type <> 4' : ''}
+           AND started_at < ? AND (CASE WHEN ended_at IS NULL THEN ? ELSE ended_at END) > ?
+         ORDER BY start ASC`,
+      )
+      .all(...params) as unknown as { userId: string; start: number; finish: number }[];
+    return rows.filter((r) => r.finish > r.start).map((r) => ({ userId: r.userId, start: r.start, end: r.finish }));
   }
 
   // ---- captured console logs ------------------------------------------

@@ -70,31 +70,6 @@ export function lastWeekBounds(timeZone: string, now = new Date()): WeekBounds {
   return { start, end, key };
 }
 
-/** Monday-start bounds for a `YYYY-MM-DD` week key (the Monday's local date); null when the key is not a real Monday. */
-export function weekBoundsForKey(timeZone: string, key: string): WeekBounds | null {
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(key);
-  if (!m) return null;
-  const y = Number(m[1]);
-  const mo = Number(m[2]);
-  const d = Number(m[3]);
-  const date = new Date(Date.UTC(y, mo - 1, d));
-  if (date.getUTCFullYear() !== y || date.getUTCMonth() + 1 !== mo || date.getUTCDate() !== d || date.getUTCDay() !== 1) return null;
-  const next = new Date(Date.UTC(y, mo - 1, d + 7));
-  return {
-    start: zonedToUtcMs(timeZone, y, mo, d),
-    end: zonedToUtcMs(timeZone, next.getUTCFullYear(), next.getUTCMonth() + 1, next.getUTCDate()),
-    key,
-  };
-}
-
-/** The week `delta` weeks away from a `YYYY-MM-DD` Monday key (invalid keys are returned unchanged). */
-export function shiftWeekKey(key: string, delta: number): string {
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(key);
-  if (!m) return key;
-  const date = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]) + delta * 7));
-  return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, '0')}-${String(date.getUTCDate()).padStart(2, '0')}`;
-}
-
 /** The current, in-progress week. */
 export function currentWeekBounds(timeZone: string, now = new Date()): WeekBounds {
   const key = weekKey(timeZone, now);
@@ -111,7 +86,7 @@ export interface MonthBounds {
   key: string; // YYYY-MM
 }
 
-function monthBoundsFor(timeZone: string, y: number, mo: number): MonthBounds {
+export function monthBounds(timeZone: string, y: number, mo: number): MonthBounds {
   // Normalise month overflow/underflow (0 -> December of the previous year, 13 -> January).
   const first = new Date(Date.UTC(y, mo - 1, 1));
   const fy = first.getUTCFullYear();
@@ -127,32 +102,13 @@ function monthBoundsFor(timeZone: string, y: number, mo: number): MonthBounds {
 /** The current, in-progress calendar month in `timeZone`. */
 export function currentMonthBounds(timeZone: string, now = new Date()): MonthBounds {
   const { y, mo } = localParts(timeZone, now);
-  return monthBoundsFor(timeZone, y, mo);
+  return monthBounds(timeZone, y, mo);
 }
 
 /** The most recently completed calendar month in `timeZone`. */
 export function lastMonthBounds(timeZone: string, now = new Date()): MonthBounds {
   const { y, mo } = localParts(timeZone, now);
-  return monthBoundsFor(timeZone, y, mo - 1);
-}
-
-/** Bounds for a `YYYY-MM` month key; null when the key is not a real month. */
-export function monthBoundsForKey(timeZone: string, key: string): MonthBounds | null {
-  const m = /^(\d{4})-(\d{2})$/.exec(key);
-  if (!m) return null;
-  const mo = Number(m[2]);
-  if (mo < 1 || mo > 12) return null;
-  return monthBoundsFor(timeZone, Number(m[1]), mo);
-}
-
-/** The month `delta` months away from a `YYYY-MM` key (invalid keys are returned unchanged). */
-export function shiftMonthKey(key: string, delta: number): string {
-  const m = /^(\d{4})-(\d{2})$/.exec(key);
-  if (!m) return key;
-  const mo = Number(m[2]);
-  if (mo < 1 || mo > 12) return key;
-  const date = new Date(Date.UTC(Number(m[1]), mo - 1 + delta, 1));
-  return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, '0')}`;
+  return monthBounds(timeZone, y, mo - 1);
 }
 
 /** e.g. "November 2026". */
