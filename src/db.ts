@@ -19,6 +19,12 @@ export interface Settings {
   monthlyEnabled: boolean;
   /** Where every new challenge card is posted (forum post or message); null = not set. */
   challengeChannelId: string | null;
+  /** Ping joined members whose challenge progress stalls. */
+  challengeNudgeEnabled: boolean;
+  challengeNudgeIdleHours: number;
+  challengeNudgeRepeatHours: number;
+  /** Template for the nudge message; empty = the built-in default. */
+  challengeNudgeText: string;
 }
 
 export interface MessageActivityRow {
@@ -26,6 +32,8 @@ export interface MessageActivityRow {
   channelId: string;
   ts: number;
   words: number | null; // NULL for messages recorded before word counts existed
+  images: number | null; // NULL for messages recorded before image counts existed
+  socialLinks: number | null; // NULL for messages recorded before social link counts existed
 }
 
 export interface VoiceRangeRow {
@@ -241,7 +249,9 @@ CREATE TABLE IF NOT EXISTS messages (
   user_id TEXT NOT NULL,
   ts INTEGER NOT NULL,
   message_id TEXT,
-  words INTEGER
+  words INTEGER,
+  images INTEGER,
+  social_links INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_messages_guild_ts ON messages (guild_id, ts);
 CREATE INDEX IF NOT EXISTS idx_messages_guild_user ON messages (guild_id, user_id);
@@ -257,7 +267,11 @@ CREATE TABLE IF NOT EXISTS settings (
   leveling_enabled INTEGER NOT NULL DEFAULT 1,
   levelup_channel_id TEXT,
   monthly_enabled INTEGER NOT NULL DEFAULT 1,
-  challenge_channel_id TEXT DEFAULT '1575504788999639061'
+  challenge_channel_id TEXT,
+  challenge_nudge_enabled INTEGER NOT NULL DEFAULT 1,
+  challenge_nudge_idle_hours INTEGER NOT NULL DEFAULT 24,
+  challenge_nudge_repeat_hours INTEGER NOT NULL DEFAULT 2,
+  challenge_nudge_text TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS message_edits (
@@ -511,6 +525,16 @@ CREATE TABLE IF NOT EXISTS challenge_entries (
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_challenge_entries_goal_user ON challenge_entries (goal_id, user_id);
+
+CREATE TABLE IF NOT EXISTS challenge_nudges (
+  challenge_id INTEGER NOT NULL REFERENCES challenges(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL,
+  last_active_at INTEGER NOT NULL,
+  last_nudge_at INTEGER,
+  nudge_count INTEGER NOT NULL DEFAULT 0,
+  snapshot TEXT NOT NULL DEFAULT '{}',
+  PRIMARY KEY (challenge_id, user_id)
+);
 `;
 
 export type BuildJobStatus = 'planning' | 'awaiting_input' | 'queued' | 'building' | 'pr_open' | 'merged' | 'closed' | 'failed' | 'cancelled';
@@ -577,6 +601,12 @@ export interface BuilderSettings {
   limitThreshold: number;
   /** Languages the chat assistant must reply in; empty = no constraint (any language). */
   chatLanguages: string[];
+  /** Agent iterations per chat turn; 0 = unlimited. */
+  chatSteps: number;
+  /** Agent iterations per planning turn; 0 = unlimited. */
+  planSteps: number;
+  /** Agent iterations per build turn; 0 = unlimited. */
+  buildSteps: number;
 }
 
 export const DEFAULT_BUILDER_MODEL = 'opencode-go/glm-5.3';
@@ -587,6 +617,10 @@ export const MAX_PARALLEL_BUILDS_LIMIT = 5;
 export const DEFAULT_LIMIT_THRESHOLD = 95;
 export const MIN_LIMIT_THRESHOLD = 50;
 export const MAX_LIMIT_THRESHOLD = 100;
+export const DEFAULT_CHAT_STEPS = 60;
+export const DEFAULT_PLAN_STEPS = 120;
+export const DEFAULT_BUILD_STEPS = 300;
+export const MAX_STEPS_LIMIT = 1000;
 
 /** Whole number in 1..5; anything else becomes the default. */
 export function clampMaxParallel(n: number): number {
@@ -598,6 +632,12 @@ export function clampMaxParallel(n: number): number {
 export function clampLimitThreshold(n: number): number {
   if (!Number.isFinite(n)) return DEFAULT_LIMIT_THRESHOLD;
   return Math.min(MAX_LIMIT_THRESHOLD, Math.max(MIN_LIMIT_THRESHOLD, Math.round(n)));
+}
+
+/** Whole iteration count in 0..1000 (0 = unlimited); non-finite becomes `fallback`. */
+export function clampSteps(n: number, fallback: number = DEFAULT_CHAT_STEPS): number {
+  if (!Number.isFinite(n)) return Math.min(MAX_STEPS_LIMIT, Math.max(0, Math.trunc(fallback)));
+  return Math.min(MAX_STEPS_LIMIT, Math.max(0, Math.trunc(n)));
 }
 
 export interface ChatThread {
@@ -698,6 +738,16 @@ export interface ChallengeEntry {
 
 export type ChallengeSort = 'newest' | 'ending' | 'name';
 
+export interface ChallengeNudgeRow {
+  challengeId: number;
+  userId: string;
+  lastActiveAt: number;
+  lastNudgeAt: number | null;
+  nudgeCount: number;
+  /** JSON of the last progress snapshot (goal id -> value). */
+  snapshot: string;
+}
+
 function challengeFromRow(r: Record<string, unknown>): Challenge {
   return {
     id: r.id as number,
@@ -777,12 +827,28 @@ function challengeEntryFromRow(r: Record<string, unknown>): ChallengeEntry {
   };
 }
 
-function parseNotes(raw: string): string[] {  try {
+function challengeNudgeFromRow(r: Record<string, unknown>): ChallengeNudgeRow {
+  return {
+    challengeId: r.challenge_id as number,
+    userId: r.user_id as string,
+    lastActiveAt: r.last_active_at as number,
+    lastNudgeAt: (r.last_nudge_at as number | null) ?? null,
+    nudgeCount: Number(r.nudge_count) || 0,
+    snapshot: (r.snapshot as string | null) ?? '{}',
+  };
+}
+
+function parseStringArray(raw: string): string[] {
+  try {
     const v: unknown = JSON.parse(raw);
     return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
   } catch {
     return [];
   }
+}
+
+function parseNotes(raw: string): string[] {
+  return parseStringArray(raw);
 }
 
 /** Chat languages are stored as a JSON string array in bot_state; missing or invalid state = no constraint. */
@@ -830,7 +896,8 @@ function chatThreadFromRow(r: Record<string, unknown>): ChatThread {
   };
 }
 
-/** Statuses in which a job owns its thread (at most one such job per thread). */export const ACTIVE_BUILD_STATUSES: readonly BuildJobStatus[] = ['planning', 'awaiting_input', 'queued', 'building'];
+/** Statuses in which a job owns its thread (at most one such job per thread). */
+export const ACTIVE_BUILD_STATUSES: readonly BuildJobStatus[] = ['planning', 'awaiting_input', 'queued', 'building'];
 
 function buildJobFromRow(r: Record<string, unknown>): BuildJob {
   return {
@@ -891,7 +958,11 @@ const DEFAULT_SETTINGS: Omit<Settings, 'guildId'> = {
   levelingEnabled: true,
   levelupChannelId: null,
   monthlyEnabled: true,
-  challengeChannelId: '1575504788999639061',
+  challengeChannelId: null,
+  challengeNudgeEnabled: true,
+  challengeNudgeIdleHours: 24,
+  challengeNudgeRepeatHours: 2,
+  challengeNudgeText: '',
 };
 
 export class BotDatabase {
@@ -926,12 +997,31 @@ export class BotDatabase {
       this.db.exec('ALTER TABLE settings ADD COLUMN monthly_enabled INTEGER NOT NULL DEFAULT 1');
     }
     if (!settingsCols.some((c) => c.name === 'challenge_channel_id')) {
-      this.db.exec("ALTER TABLE settings ADD COLUMN challenge_channel_id TEXT DEFAULT '1575504788999639061'");
+      this.db.exec('ALTER TABLE settings ADD COLUMN challenge_channel_id TEXT');
+    }
+    if (!settingsCols.some((c) => c.name === 'challenge_nudge_enabled')) {
+      this.db.exec('ALTER TABLE settings ADD COLUMN challenge_nudge_enabled INTEGER NOT NULL DEFAULT 1');
+    }
+    if (!settingsCols.some((c) => c.name === 'challenge_nudge_idle_hours')) {
+      this.db.exec('ALTER TABLE settings ADD COLUMN challenge_nudge_idle_hours INTEGER NOT NULL DEFAULT 24');
+    }
+    if (!settingsCols.some((c) => c.name === 'challenge_nudge_repeat_hours')) {
+      this.db.exec('ALTER TABLE settings ADD COLUMN challenge_nudge_repeat_hours INTEGER NOT NULL DEFAULT 2');
+    }
+    if (!settingsCols.some((c) => c.name === 'challenge_nudge_text')) {
+      this.db.exec(`ALTER TABLE settings ADD COLUMN challenge_nudge_text TEXT NOT NULL DEFAULT ''`);
     }
     // Migration for messages recorded before word counts existed (old rows stay NULL).
     const messageCols = this.db.prepare('PRAGMA table_info(messages)').all() as { name: string }[];
     if (!messageCols.some((c) => c.name === 'words')) {
       this.db.exec('ALTER TABLE messages ADD COLUMN words INTEGER');
+    }
+    // Migration for messages recorded before image and social link counts existed.
+    if (!messageCols.some((c) => c.name === 'images')) {
+      this.db.exec('ALTER TABLE messages ADD COLUMN images INTEGER');
+    }
+    if (!messageCols.some((c) => c.name === 'social_links')) {
+      this.db.exec('ALTER TABLE messages ADD COLUMN social_links INTEGER');
     }
     // Migration for voice_sessions created before voice XP existed.
     const voiceCols = this.db.prepare('PRAGMA table_info(voice_sessions)').all() as { name: string }[];
@@ -1040,21 +1130,21 @@ export class BotDatabase {
 
   // ---- messages -------------------------------------------------------
 
-  /** `words` is the word count of the content (never the content itself); omitted = NULL. */
-  recordMessage(guildId: string, channelId: string, userId: string, ts: number, messageId: string, words?: number): void {
+  /** `words`, `images` and `socialLinks` are counts only (never the content); omitted = NULL. */
+  recordMessage(guildId: string, channelId: string, userId: string, ts: number, messageId: string, words?: number, images?: number, socialLinks?: number): void {
     this.db
-      .prepare('INSERT OR IGNORE INTO messages (guild_id, channel_id, user_id, ts, message_id, words) VALUES (?, ?, ?, ?, ?, ?)')
-      .run(guildId, channelId, userId, ts, messageId, words ?? null);
+      .prepare('INSERT OR IGNORE INTO messages (guild_id, channel_id, user_id, ts, message_id, words, images, social_links) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(guildId, channelId, userId, ts, messageId, words ?? null, images ?? null, socialLinks ?? null);
   }
 
   /** Insert many rows in one transaction; returns how many were actually new. */
-  recordMessagesBatch(rows: { guildId: string; channelId: string; userId: string; ts: number; messageId: string; words?: number }[]): number {
+  recordMessagesBatch(rows: { guildId: string; channelId: string; userId: string; ts: number; messageId: string; words?: number; images?: number; socialLinks?: number }[]): number {
     if (rows.length === 0) return 0;
     this.db.exec('BEGIN');
     try {
-      const ins = this.db.prepare('INSERT OR IGNORE INTO messages (guild_id, channel_id, user_id, ts, message_id, words) VALUES (?, ?, ?, ?, ?, ?)');
+      const ins = this.db.prepare('INSERT OR IGNORE INTO messages (guild_id, channel_id, user_id, ts, message_id, words, images, social_links) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
       let changes = 0;
-      for (const r of rows) changes += Number(ins.run(r.guildId, r.channelId, r.userId, r.ts, r.messageId, r.words ?? null).changes);
+      for (const r of rows) changes += Number(ins.run(r.guildId, r.channelId, r.userId, r.ts, r.messageId, r.words ?? null, r.images ?? null, r.socialLinks ?? null).changes);
       this.db.exec('COMMIT');
       return changes;
     } catch (err) {
@@ -1078,6 +1168,12 @@ export class BotDatabase {
     }
     const row = this.db.prepare('SELECT COUNT(*) AS c FROM messages WHERE guild_id = ?').get(guildId) as { c: number };
     return row.c;
+  }
+
+  /** Timestamp of the guild's oldest recorded message, or null when it has none. */
+  firstMessageTs(guildId: string): number | null {
+    const row = this.db.prepare('SELECT MIN(ts) AS ts FROM messages WHERE guild_id = ?').get(guildId) as { ts: number | null } | undefined;
+    return row?.ts ?? null;
   }
 
   topUsers(guildId: string, limit: number, fromTs?: number, toTs?: number): UserRow[] {
@@ -1119,10 +1215,10 @@ export class BotDatabase {
     return row.c;
   }
 
-  /** Per-message rows in [fromTs, toTs), oldest first; `words` is NULL for pre-migration rows. */
+  /** Per-message rows in [fromTs, toTs), oldest first; `words`, `images` and `socialLinks` are NULL for pre-migration rows. */
   messageActivity(guildId: string, fromTs: number, toTs: number): MessageActivityRow[] {
     return this.db
-      .prepare('SELECT user_id AS userId, channel_id AS channelId, ts, words FROM messages WHERE guild_id = ? AND ts >= ? AND ts < ? ORDER BY ts ASC, id ASC')
+      .prepare('SELECT user_id AS userId, channel_id AS channelId, ts, words, images, social_links AS socialLinks FROM messages WHERE guild_id = ? AND ts >= ? AND ts < ? ORDER BY ts ASC, id ASC')
       .all(guildId, fromTs, toTs) as unknown as MessageActivityRow[];
   }
 
@@ -1713,7 +1809,22 @@ export class BotDatabase {
 
   getSettings(guildId: string): Settings {
     const row = this.db.prepare('SELECT * FROM settings WHERE guild_id = ?').get(guildId) as
-      | { stats_channel_id: string | null; weekly_enabled: number; weekly_day: number; weekly_hour: number; timezone: string; embed_channels: string; leveling_enabled: number; levelup_channel_id: string | null; monthly_enabled: number; challenge_channel_id: string | null }
+      | {
+          stats_channel_id: string | null;
+          weekly_enabled: number;
+          weekly_day: number;
+          weekly_hour: number;
+          timezone: string;
+          embed_channels: string;
+          leveling_enabled: number;
+          levelup_channel_id: string | null;
+          monthly_enabled: number;
+          challenge_channel_id: string | null;
+          challenge_nudge_enabled: number;
+          challenge_nudge_idle_hours: number;
+          challenge_nudge_repeat_hours: number;
+          challenge_nudge_text: string;
+        }
       | undefined;
     if (!row) return { guildId, ...DEFAULT_SETTINGS };
     return {
@@ -1723,18 +1834,22 @@ export class BotDatabase {
       weeklyDay: row.weekly_day,
       weeklyHour: row.weekly_hour,
       timezone: row.timezone,
-      embedChannels: JSON.parse(row.embed_channels) as string[],
+      embedChannels: parseStringArray(row.embed_channels),
       levelingEnabled: row.leveling_enabled === 1,
       levelupChannelId: row.levelup_channel_id,
       monthlyEnabled: row.monthly_enabled === 1,
       challengeChannelId: row.challenge_channel_id,
+      challengeNudgeEnabled: row.challenge_nudge_enabled === 1,
+      challengeNudgeIdleHours: row.challenge_nudge_idle_hours,
+      challengeNudgeRepeatHours: row.challenge_nudge_repeat_hours,
+      challengeNudgeText: row.challenge_nudge_text ?? '',
     };
   }
 
   saveSettings(s: Settings): void {
     this.db
-      .prepare(`INSERT INTO settings (guild_id, stats_channel_id, weekly_enabled, weekly_day, weekly_hour, timezone, embed_channels, leveling_enabled, levelup_channel_id, monthly_enabled, challenge_channel_id)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      .prepare(`INSERT INTO settings (guild_id, stats_channel_id, weekly_enabled, weekly_day, weekly_hour, timezone, embed_channels, leveling_enabled, levelup_channel_id, monthly_enabled, challenge_channel_id, challenge_nudge_enabled, challenge_nudge_idle_hours, challenge_nudge_repeat_hours, challenge_nudge_text)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(guild_id) DO UPDATE SET
                   stats_channel_id = excluded.stats_channel_id,
                   weekly_enabled = excluded.weekly_enabled,
@@ -1745,8 +1860,28 @@ export class BotDatabase {
                   leveling_enabled = excluded.leveling_enabled,
                   levelup_channel_id = excluded.levelup_channel_id,
                   monthly_enabled = excluded.monthly_enabled,
-                  challenge_channel_id = excluded.challenge_channel_id`)
-      .run(s.guildId, s.statsChannelId, s.weeklyEnabled ? 1 : 0, s.weeklyDay, s.weeklyHour, s.timezone, JSON.stringify(s.embedChannels), s.levelingEnabled ? 1 : 0, s.levelupChannelId, s.monthlyEnabled ? 1 : 0, s.challengeChannelId);
+                  challenge_channel_id = excluded.challenge_channel_id,
+                  challenge_nudge_enabled = excluded.challenge_nudge_enabled,
+                  challenge_nudge_idle_hours = excluded.challenge_nudge_idle_hours,
+                  challenge_nudge_repeat_hours = excluded.challenge_nudge_repeat_hours,
+                  challenge_nudge_text = excluded.challenge_nudge_text`)
+      .run(
+        s.guildId,
+        s.statsChannelId,
+        s.weeklyEnabled ? 1 : 0,
+        s.weeklyDay,
+        s.weeklyHour,
+        s.timezone,
+        JSON.stringify(s.embedChannels),
+        s.levelingEnabled ? 1 : 0,
+        s.levelupChannelId,
+        s.monthlyEnabled ? 1 : 0,
+        s.challengeChannelId,
+        s.challengeNudgeEnabled ? 1 : 0,
+        s.challengeNudgeIdleHours,
+        s.challengeNudgeRepeatHours,
+        s.challengeNudgeText,
+      );
   }
 
   // ---- free games -----------------------------------------------------
@@ -1912,6 +2047,10 @@ export class BotDatabase {
       .all() as unknown as WebSessionRow[];
   }
 
+  deleteWebSession(sid: string): void {
+    this.db.prepare('DELETE FROM web_sessions WHERE sid = ?').run(sid);
+  }
+
   deleteWebSessionsForUser(userId: string): void {
     this.db.prepare('DELETE FROM web_sessions WHERE user_id = ?').run(userId);
   }
@@ -1931,6 +2070,9 @@ export class BotDatabase {
       maxParallelBuilds: clampMaxParallel(Number(this.getState('builder:maxParallel') ?? DEFAULT_MAX_PARALLEL_BUILDS)),
       limitThreshold: this.getState('builder:limitThreshold') ? clampLimitThreshold(Number(this.getState('builder:limitThreshold'))) : DEFAULT_LIMIT_THRESHOLD,
       chatLanguages: parseChatLanguages(this.getState('chat:languages')),
+      chatSteps: clampSteps(Number(this.getState('chat:steps') ?? DEFAULT_CHAT_STEPS), DEFAULT_CHAT_STEPS),
+      planSteps: clampSteps(Number(this.getState('builder:planSteps') ?? DEFAULT_PLAN_STEPS), DEFAULT_PLAN_STEPS),
+      buildSteps: clampSteps(Number(this.getState('builder:buildSteps') ?? DEFAULT_BUILD_STEPS), DEFAULT_BUILD_STEPS),
     };
   }
 
@@ -1943,6 +2085,9 @@ export class BotDatabase {
     this.setState('builder:maxParallel', String(clampMaxParallel(s.maxParallelBuilds)));
     this.setState('builder:limitThreshold', String(clampLimitThreshold(s.limitThreshold)));
     this.setState('chat:languages', JSON.stringify(s.chatLanguages));
+    this.setState('chat:steps', String(clampSteps(s.chatSteps, DEFAULT_CHAT_STEPS)));
+    this.setState('builder:planSteps', String(clampSteps(s.planSteps, DEFAULT_PLAN_STEPS)));
+    this.setState('builder:buildSteps', String(clampSteps(s.buildSteps, DEFAULT_BUILD_STEPS)));
   }
 
   createBuildJob(j: { guildId: string; threadId: string; channelId: string; requesterId: string; request: string; triggerMessageId?: string | null }, now = Date.now()): BuildJob {
@@ -2259,6 +2404,35 @@ export class BotDatabase {
     return row.c;
   }
 
+  /** Nudge state rows of a challenge, keyed by member when needed. */
+  challengeNudges(challengeId: number): ChallengeNudgeRow[] {
+    const rows = this.db.prepare('SELECT * FROM challenge_nudges WHERE challenge_id = ? ORDER BY user_id ASC').all(challengeId) as unknown as Record<string, unknown>[];
+    return rows.map(challengeNudgeFromRow);
+  }
+
+  saveChallengeNudge(row: ChallengeNudgeRow): void {
+    this.db
+      .prepare(
+        `INSERT INTO challenge_nudges (challenge_id, user_id, last_active_at, last_nudge_at, nudge_count, snapshot)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(challenge_id, user_id) DO UPDATE SET
+           last_active_at = excluded.last_active_at,
+           last_nudge_at = excluded.last_nudge_at,
+           nudge_count = excluded.nudge_count,
+           snapshot = excluded.snapshot`,
+      )
+      .run(row.challengeId, row.userId, row.lastActiveAt, row.lastNudgeAt, row.nudgeCount, row.snapshot);
+  }
+
+  deleteChallengeNudge(challengeId: number, userId: string): boolean {
+    const res = this.db.prepare('DELETE FROM challenge_nudges WHERE challenge_id = ? AND user_id = ?').run(challengeId, userId);
+    return Number(res.changes) > 0;
+  }
+
+  clearChallengeNudges(challengeId: number): void {
+    this.db.prepare('DELETE FROM challenge_nudges WHERE challenge_id = ?').run(challengeId);
+  }
+
   /** Goals of a challenge in display order. */
   challengeGoals(challengeId: number): ChallengeGoal[] {
     const rows = this.db.prepare('SELECT * FROM challenge_goals WHERE challenge_id = ? ORDER BY position ASC, id ASC').all(challengeId) as unknown as Record<string, unknown>[];
@@ -2395,6 +2569,59 @@ export class BotDatabase {
     }
     for (const r of rows) if (r.value > 0) out[r.userId] = r.value;
     return out;
+  }
+
+  /** Manual sets of a goal in [from, to), oldest first. */
+  challengeEntryRows(goalId: number, from = 0, to = Number.MAX_SAFE_INTEGER): { userId: string; ts: number; value: number }[] {
+    return this.db
+      .prepare('SELECT user_id AS userId, created_at AS ts, value FROM challenge_entries WHERE goal_id = ? AND created_at >= ? AND created_at < ? ORDER BY created_at ASC, id ASC')
+      .all(goalId, from, to) as unknown as { userId: string; ts: number; value: number }[];
+  }
+
+  /** Messages/reactions per member per UTC day in [from, to), with ts at the UTC midnight of that day. */
+  challengeDailyCounts(guildId: string, metric: 'messages' | 'reactions', from: number, to: number): { userId: string; ts: number; value: number }[] {
+    const table = metric === 'messages' ? 'messages' : 'reactions';
+    const userColumn = metric === 'messages' ? 'user_id' : 'reactor_id';
+    const rows = this.db
+      .prepare(
+        `SELECT ${userColumn} AS userId, CAST(ts / 86400000 AS INTEGER) AS day, COUNT(*) AS value
+         FROM ${table} WHERE guild_id = ? AND ts >= ? AND ts < ?
+         GROUP BY ${userColumn}, CAST(ts / 86400000 AS INTEGER)
+         ORDER BY day ASC, userId ASC`,
+      )
+      .all(guildId, from, to) as unknown as { userId: string; day: number; value: number }[];
+    return rows.filter((r) => r.value > 0).map((r) => ({ userId: r.userId, ts: r.day * 86_400_000, value: r.value }));
+  }
+
+  /**
+   * Voice/activity intervals in [from, to), clipped to the window and to `now`
+   * for open sessions (same rules as `challengeTotals`), for the daily charts.
+   */
+  challengeSessions(
+    guildId: string,
+    metric: 'voice' | 'activity',
+    activityName: string | null,
+    from: number,
+    to: number,
+    now = Date.now(),
+  ): { userId: string; start: number; end: number }[] {
+    if (metric === 'activity' && !activityName) return [];
+    const nameClause = metric === 'activity' ? 'AND name = ?' : '';
+    const params: (string | number)[] = [from, now, to, guildId];
+    if (metric === 'activity') params.push(activityName!);
+    params.push(to, now, from);
+    const rows = this.db
+      .prepare(
+        `SELECT user_id AS userId,
+                MAX(started_at, ?) AS start,
+                MIN(CASE WHEN ended_at IS NULL THEN ? ELSE ended_at END, ?) AS finish
+         FROM ${metric === 'activity' ? 'activity_sessions' : 'voice_sessions'}
+         WHERE guild_id = ? ${nameClause} ${metric === 'activity' ? 'AND type <> 4' : ''}
+           AND started_at < ? AND (CASE WHEN ended_at IS NULL THEN ? ELSE ended_at END) > ?
+         ORDER BY start ASC`,
+      )
+      .all(...params) as unknown as { userId: string; start: number; finish: number }[];
+    return rows.filter((r) => r.finish > r.start).map((r) => ({ userId: r.userId, start: r.start, end: r.finish }));
   }
 
   // ---- captured console logs ------------------------------------------

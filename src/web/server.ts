@@ -6,10 +6,12 @@ import { serve } from '@hono/node-server';
 import { ChannelType, PermissionFlagsBits, type Client, type ForumChannel, type SendableChannels } from 'discord.js';
 import type { BotDatabase, ChallengeFilter, ChallengeSort, Settings, WebSessionRow } from '../db.js';
 import { config } from '../config.js';
-import { currentWeekBounds, lastWeekBounds, startOfDay, weekRangeLabel } from '../stats.js';
-import { challengeDetailPage, challengesPage, chromeParts, dashboardPage, errorPage, faviconSvg, loginPage, logsPage, logsParts, overviewParts, parsePageSize, pickEmoji, requestsPage, requestsParts, sessionPage, sessionParts, settingsPage, type ChallengeDetailData, type ChallengesPageData, type ChallengeTab, type ExpandToken, type LogsPageData, type OverviewData, type PageFlash, type RequestsPageData, type SessionPageData, type SettingsPageData, LB_CAP, LB_LIMIT, parseExpand } from './views.js';
+import { currentWeekBounds, daySeries, lastWeekBounds, monthDaySeries, startOfDay, weekRangeLabel } from '../stats.js';
+import { deltaPercent, historyPeriod, historyPeriods, type HistoryKind } from '../history.js';
+import { voiceTotalMs } from '../recap.js';
+import { challengeDetailPage, challengesPage, chromeParts, dashboardPage, errorPage, faviconSvg, historyPage, loginPage, logsPage, logsParts, overviewParts, parsePageSize, pickEmoji, requestsPage, requestsParts, sessionPage, sessionParts, settingsPage, type ChallengeChartsData, type ChallengeDetailData, type ChallengesPageData, type ChallengeTab, type ExpandToken, type HistoryPageData, type LogsPageData, type OverviewData, type PageFlash, type RequestsPageData, type SessionPageData, type SettingsPageData, LB_CAP, LB_LIMIT, parseExpand } from './views.js';
 import { cachedDeployments, dokployEnabled, fetchDeployments, type DeployResult, type DeployStatus, type DokployConfig } from '../dokploy.js';
-import { postMonthlyRecap, postWeeklyStats } from '../scheduler.js';
+import { gatherMonthlyData, gatherWeeklyData, postMonthlyRecap, postWeeklyStats } from '../scheduler.js';
 import { announceEverywhere } from '../freegames/actions.js';
 import { createReplayGuard, FREESTUFF_COMPAT_DATE, handleFreeStuffWebhook } from '../freegames/freestuff.js';
 import { parseFreeForm } from '../freegames/form.js';
@@ -19,8 +21,10 @@ import type { BuilderRunner } from '../builder/runner.js';
 import { OpenCodeAgent, probeAgent, type AgentStatus } from '../builder/opencode.js';
 import { fetchTranscript } from '../builder/transcript.js';
 import { buildColorMessage, COLOR_MARKER, sortColorRoles } from '../colors.js';
-import { challengeStatus, challengeWindow, emptyDraft, formatChallengeTarget, MAX_CHALLENGE_GOALS, MAX_SET_VALUE, parseEntryEdits, parseEntryValue, parseGoal, parseWizardStep, rankProgress, shouldFlagEntry, type ChallengeDraft, type ChallengeWizardStep, type EntryEdit } from '../challenges/form.js';
+import { challengeStatus, challengeWindow, emptyDraft, entryChangeError, formatChallengeTarget, goalScoringError, MAX_CHALLENGE_GOALS, MAX_SET_VALUE, parseEntryEdits, parseEntryValue, rewardRoleError, parseGoal, parseWizardStep, rankProgress, overallRankProgress, shouldFlagEntry, type ChallengeDraft, type ChallengeWizardStep, type EntryEdit } from '../challenges/form.js';
+import { bucketPoints, challengeDays, cumulativeSeries, intervalsToDaily } from '../challenges/series.js';
 import { createAndPostChallenge, finalizeChallenge, isForumChannelType, refreshChallengeCard } from '../challenges/actions.js';
+import { parseNudgeText } from '../challenges/nudge.js';
 import { aggregationLabel, goalName, isChallengeAggregation, isManualMetric } from '../challenges/types.js';
 
 interface Session {
@@ -28,6 +32,18 @@ interface Session {
   username: string;
   avatar: string;
   accessToken: string;
+  sid: string;
+  expiresAt: number; // epoch ms; past this the session is dropped
+  checkedAt: number; // epoch ms of the last successful admin check (0 = never since restart)
+}
+
+const ADMIN_RECHECK_MS = 15 * 60_000; // how often a session's admin rights are re-verified with Discord
+
+/** Pure: is a session usable as is, past its lifetime, or due for an admin recheck? */
+export function sessionState(entry: { expiresAt: number; checkedAt: number }, now: number, recheckMs: number): 'valid' | 'expired' | 'recheck' {
+  if (now >= entry.expiresAt) return 'expired';
+  if (now - entry.checkedAt > recheckMs) return 'recheck';
+  return 'valid';
 }
 
 declare module 'hono' {
@@ -85,6 +101,14 @@ function sessionCookieValue(sid: string): string {
   return `${sid}.${sign(sid)}`;
 }
 
+// Set by createWebApp so module-level helpers can delete DB rows.
+let sessionDb: BotDatabase | null = null;
+
+function dropSession(sid: string): void {
+  sessions.delete(sid);
+  sessionDb?.deleteWebSession(sid);
+}
+
 function verifySessionCookie(raw: string | undefined): Session | null {
   if (!raw) return null;
   const dot = raw.lastIndexOf('.');
@@ -93,7 +117,14 @@ function verifySessionCookie(raw: string | undefined): Session | null {
   const sig = Buffer.from(raw.slice(dot + 1));
   const expected = Buffer.from(sign(sid));
   if (sig.length !== expected.length || !timingSafeEqual(sig, expected)) return null;
-  return sessions.get(sid) ?? null;
+  const entry = sessions.get(sid);
+  if (!entry) return null;
+  if (sessionState(entry, Date.now(), ADMIN_RECHECK_MS) === 'expired') {
+    dropSession(sid);
+    console.log(`[web] session for user ${entry.userId} expired`);
+    return null;
+  }
+  return entry;
 }
 
 function discordAuthUrl(state: string): string {
@@ -141,10 +172,24 @@ interface DiscordMember {
 
 const ADMINISTRATOR = 0x8n;
 
-async function checkGuildAdmin(accessToken: string): Promise<{ ok: boolean; user?: DiscordUser; reason?: string }> {
+type AdminCheck = { ok: boolean; user?: DiscordUser; reason?: string; unavailable?: boolean };
+
+// Discord being down or rate limiting is not an answer about the user's rights.
+const isTransientStatus = (status: number): boolean => status >= 500 || status === 429;
+
+/** Like checkGuildAdmin, but network errors and Discord 5xx/429 come back as `unavailable` instead of a verdict. */
+async function checkGuildAdmin(accessToken: string): Promise<AdminCheck> {
+  try {
+    return await checkGuildAdminRaw(accessToken);
+  } catch (err) {
+    return { ok: false, unavailable: true, reason: `request failed: ${err instanceof Error ? err.message : String(err)}` };
+  }
+}
+
+async function checkGuildAdminRaw(accessToken: string): Promise<AdminCheck> {
   const headers = { authorization: `Bearer ${accessToken}` };
   const meRes = await fetch('https://discord.com/api/users/@me', { headers });
-  if (!meRes.ok) return { ok: false, reason: `users/@me -> ${meRes.status}` };
+  if (!meRes.ok) return { ok: false, reason: `users/@me -> ${meRes.status}`, unavailable: isTransientStatus(meRes.status) };
   const user = (await meRes.json()) as DiscordUser;
 
   // Preferred: member object of the configured guild (carries roles + permissions).
@@ -168,7 +213,12 @@ async function checkGuildAdmin(accessToken: string): Promise<{ ok: boolean; user
     if (g.owner || (perms & ADMINISTRATOR) === ADMINISTRATOR) return { ok: true, user };
     return { ok: false, user, reason: `guild perms=${g.permissions ?? 'none'}, owner=${g.owner} (member endpoint -> ${memberRes.status})` };
   }
-  return { ok: false, user, reason: `member endpoint -> ${memberRes.status}, guilds endpoint -> ${guildsRes.status}` };
+  return {
+    ok: false,
+    user,
+    reason: `member endpoint -> ${memberRes.status}, guilds endpoint -> ${guildsRes.status}`,
+    unavailable: isTransientStatus(memberRes.status) || isTransientStatus(guildsRes.status),
+  };
 }
 
 export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffPublicKey?: string | null; builder?: Pick<BuilderRunner, 'cancelJob' | 'retryJob'> } = {}): Hono {
@@ -180,8 +230,10 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
   // Sessions live in the DB, so a redeploy/restart doesn't log anyone out.
   // The signed cookie is still the gate; this map is just the runtime cache.
   // Expired rows are pruned by loadWebSessions.
+  sessionDb = db;
   const restored = db.loadWebSessions();
-  for (const s of restored) sessions.set(s.sid, { userId: s.userId, username: s.username, avatar: s.avatar, accessToken: s.accessToken });
+  // checkedAt 0: restored sessions get their admin rights rechecked on first use.
+  for (const s of restored) sessions.set(s.sid, { sid: s.sid, userId: s.userId, username: s.username, avatar: s.avatar, accessToken: s.accessToken, expiresAt: s.expiresAt, checkedAt: 0 });
   if (restored.length > 0) console.log(`[web] restored ${restored.length} dashboard session(s), no re-login needed`);
 
   app.get('/favicon.svg', (c) => c.body(FAVICON, 200, { 'content-type': 'image/svg+xml; charset=utf-8', 'cache-control': 'public, max-age=2592000' }));
@@ -233,6 +285,10 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
     try {
       const token = await exchangeCode(code);
       const check = await checkGuildAdmin(token.access_token);
+      if (check.unavailable) {
+        console.error(`[web] login check unavailable: ${check.reason ?? 'unknown reason'}`);
+        return c.html(errorPage('Discord login failed. Please try again.'), 500);
+      }
       if (!check.ok || !check.user) {
         console.error(`[web] access denied for user ${check.user?.id ?? 'unknown'}: ${check.reason ?? 'unknown reason'}`);
         return c.html(errorPage('You are not an administrator of this server.'), 403);
@@ -242,14 +298,18 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
       const avatar = check.user.avatar
         ? `https://cdn.discordapp.com/avatars/${check.user.id}/${check.user.avatar}.png?size=64`
         : `https://cdn.discordapp.com/embed/avatars/${Number(BigInt(check.user.id) % 6n)}.png`;
+      const now = Date.now();
       const session: Session = {
+        sid,
         userId: check.user.id,
         username: check.user.global_name ?? check.user.username,
         avatar,
         accessToken: token.access_token,
+        expiresAt: now + SESSION_TTL_MS,
+        checkedAt: now,
       };
       sessions.set(sid, session);
-      db.saveWebSession({ sid, ...session, createdAt: Date.now(), expiresAt: Date.now() + SESSION_TTL_MS });
+      db.saveWebSession({ sid, userId: session.userId, username: session.username, avatar, accessToken: session.accessToken, createdAt: now, expiresAt: session.expiresAt });
       setCookie(c, SID_COOKIE, sessionCookieValue(sid), { httpOnly: true, sameSite: 'Lax', path: '/', maxAge: SESSION_TTL_MS / 1000 });
       return c.redirect('/dashboard');
     } catch (err) {
@@ -268,15 +328,48 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
     return c.redirect('/login');
   });
 
-  const requireAdmin = async (c: Context, next: Next) => {
+  // One in-flight admin recheck per session, shared by concurrent requests.
+  const rechecks = new Map<string, Promise<boolean>>();
+  const recheckAdmin = (session: Session): Promise<boolean> => {
+    const pending = rechecks.get(session.sid);
+    if (pending) return pending;
+    const p = (async () => {
+      const check = await checkGuildAdmin(session.accessToken);
+      if (check.unavailable) {
+        console.warn(`[web] admin recheck for user ${session.userId} unavailable, keeping session: ${check.reason ?? 'unknown reason'}`);
+        return true; // checkedAt stays old, so the next request retries
+      }
+      if (!check.ok) {
+        console.warn(`[web] dropping session for user ${session.userId}: admin recheck failed: ${check.reason ?? 'unknown reason'}`);
+        dropSession(session.sid);
+        return false;
+      }
+      session.checkedAt = Date.now();
+      return true;
+    })().finally(() => rechecks.delete(session.sid));
+    rechecks.set(session.sid, p);
+    return p;
+  };
+  // The session behind the request cookie, with its admin rights rechecked when due; null = not allowed.
+  const authorize = async (c: Context): Promise<Session | null> => {
     const session = verifySessionCookie(getCookie(c)[SID_COOKIE]);
-    if (!session) return c.redirect('/login');
+    if (!session) return null;
+    if (sessionState(session, Date.now(), ADMIN_RECHECK_MS) === 'recheck' && !(await recheckAdmin(session))) return null;
+    return session;
+  };
+
+  const requireAdmin = async (c: Context, next: Next) => {
+    const session = await authorize(c);
+    if (!session) {
+      deleteCookie(c, SID_COOKIE, { path: '/' });
+      return c.redirect('/login');
+    }
     c.set('session', session);
     await next();
   };
   // Same gate for JSON endpoints polled by the dashboard: 401 instead of a redirect to /login.
   const requireAdminJson = async (c: Context, next: Next) => {
-    const session = verifySessionCookie(getCookie(c)[SID_COOKIE]);
+    const session = await authorize(c);
     if (!session) return c.json({ error: 'unauthorized' }, 401);
     c.set('session', session);
     await next();
@@ -303,15 +396,17 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
       : [];
   };
   // Pingable roles: not @everyone, not bot-managed; highest position first.
-  const listRoles = (): { id: string; name: string }[] => {
+  const listRoles = (): { id: string; name: string; position: number }[] => {
     const guild = client.guilds.cache.get(config.guildId);
     return guild
       ? guild.roles.cache
           .filter((r) => r.id !== guild.id && !r.managed)
           .sort((a, b) => b.position - a.position)
-          .map((r) => ({ id: r.id, name: r.name }))
+          .map((r) => ({ id: r.id, name: r.name, position: r.position }))
       : [];
   };
+  // Position of the bot's highest role (null when unknown); it can only grant roles below it.
+  const botHighestRolePosition = (): number | null => client.guilds.cache.get(config.guildId)?.members.me?.roles.highest.position ?? null;
 
   // Channel a picker message can be posted in, or null when it is missing or not sendable.
   const sendableChannel = async (channelId: string) => {
@@ -481,6 +576,120 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
     };
   };
 
+  const HISTORY_PAGE_SIZE = 20;
+
+  // Completed weeks/months are recomputed from the message/reaction/voice tables on every load;
+  // the current period is not offered here (it lives on Overview).
+  const loadHistory = (session: Session, q: { kind: string | undefined; key: string | undefined; page: string | undefined }, deploy: DeployStatus): HistoryPageData => {
+    const guild = client.guilds.cache.get(config.guildId);
+    const settings = db.getSettings(config.guildId);
+    const timezone = settings.timezone;
+    const kind: HistoryKind = q.kind === 'month' ? 'month' : 'week';
+    const now = Date.now();
+    const all = historyPeriods(kind, timezone, db.firstMessageTs(config.guildId), now);
+    const total = all.length;
+    const pages = Math.max(1, Math.ceil(total / HISTORY_PAGE_SIZE));
+    const page = parsePage(q.page, pages);
+    const selected = (q.key ? historyPeriod(kind, timezone, q.key, now) : null) ?? all[0] ?? null;
+    const index = selected ? all.findIndex((p) => p.key === selected.key) : -1;
+    const previous = index >= 0 ? all[index + 1] ?? null : null;
+    const next = index > 0 ? all[index - 1] ?? null : null;
+
+    const offset = (page - 1) * HISTORY_PAGE_SIZE;
+    const rows: HistoryPageData['rows'] = all.slice(offset, offset + HISTORY_PAGE_SIZE).map((p) => ({
+      key: p.key,
+      label: p.label,
+      messages: db.countMessages(config.guildId, p.start, p.end),
+      members: db.countActiveMembers(config.guildId, p.start, p.end),
+    }));
+
+    const members: HistoryPageData['members'] = {};
+    const channelNames: Record<string, string> = {};
+    const deltas: HistoryPageData['deltas'] = { messages: null, members: null, reactions: null, voiceMs: null };
+    let current: HistoryPageData['current'] = null;
+    let busiestDay: HistoryPageData['busiestDay'] = null;
+    let topUsers: HistoryPageData['topUsers'] = [];
+    let topChannels: HistoryPageData['topChannels'] = [];
+    let days: HistoryPageData['days'] = [];
+    let heatmap: HistoryPageData['heatmap'] = null;
+    let weekly: HistoryPageData['weekly'] = null;
+    let monthly: HistoryPageData['monthly'] = null;
+    const trend: HistoryPageData['trend'] = [];
+
+    if (selected) {
+      const periodStats = (p: { start: number; end: number }): NonNullable<HistoryPageData['current']> => ({
+        messages: db.countMessages(config.guildId, p.start, p.end),
+        members: db.countActiveMembers(config.guildId, p.start, p.end),
+        reactions: db.countReactions(config.guildId, p.start, p.end),
+        voiceMs: voiceTotalMs(db.voiceSessionsInRange(config.guildId, p.start, p.end, now), p.start, p.end, guild?.afkChannelId),
+      });
+      current = periodStats(selected);
+      if (previous) {
+        const prev = periodStats(previous);
+        deltas.messages = deltaPercent(current.messages, prev.messages);
+        deltas.members = deltaPercent(current.members, prev.members);
+        deltas.reactions = deltaPercent(current.reactions, prev.reactions);
+        deltas.voiceMs = deltaPercent(current.voiceMs, prev.voiceMs);
+      }
+      const series = kind === 'week' ? daySeries({ start: selected.start, end: selected.end, key: selected.key }, timezone) : monthDaySeries({ start: selected.start, end: selected.end, key: selected.key });
+      const counts = new Map(db.messageCountsPerDay(config.guildId, selected.start, selected.end, timezone).map((d) => [d.day, d.count]));
+      days = series.map((s) => ({ label: s.label, count: counts.get(s.key) ?? 0 }));
+      for (const day of days) if (day.count > 0 && (!busiestDay || day.count > busiestDay.count)) busiestDay = day;
+      topUsers = db.topUsers(config.guildId, 5, selected.start, selected.end);
+      topChannels = db.topChannels(config.guildId, selected.start, selected.end, 5);
+      const guildPick = guild ?? { id: config.guildId, afkChannelId: null, iconURL: () => null };
+      if (kind === 'week') weekly = gatherWeeklyData(guildPick, db, settings, selected, new Date(now));
+      else {
+        monthly = gatherMonthlyData(guildPick, db, settings, selected, new Date(now));
+        heatmap = monthly.heatmap;
+      }
+      for (const p of all.slice(0, 12).reverse()) trend.push({ key: p.key, label: p.short, messages: db.countMessages(config.guildId, p.start, p.end) });
+
+      const memberIds = new Set<string>(topUsers.map((u) => u.userId));
+      const addIds = (...ids: string[]): void => { for (const id of ids) memberIds.add(id); };
+      if (weekly) {
+        addIds(...weekly.topMessagers.map((r) => r.userId));
+        addIds(...weekly.topGiven.map((r) => r.userId), ...weekly.topReceived.map((r) => r.userId));
+        addIds(...(weekly.crowdPleasers ?? []).map((r) => r.userId), ...(weekly.silentSpectators ?? []).map((r) => r.userId));
+        addIds(...(weekly.photographers ?? []).map((r) => r.userId), ...(weekly.influencers ?? []).map((r) => r.userId));
+        addIds(...(weekly.topVoice ?? []).map((r) => r.userId));
+      }
+      if (monthly) {
+        addIds(...monthly.topMessagers.map((r) => r.userId));
+        addIds(...monthly.topGiven.map((r) => r.userId), ...monthly.topReceived.map((r) => r.userId));
+        addIds(...monthly.crowdPleasers.map((r) => r.userId), ...monthly.silentSpectators.map((r) => r.userId));
+        addIds(...monthly.biggestFans.flatMap((r) => [r.reactorId, r.authorId]));
+        addIds(...monthly.nightOwls.map((r) => r.userId), ...monthly.earlyBirds.map((r) => r.userId));
+        addIds(...monthly.starters.map((r) => r.userId), ...monthly.streaks.map((r) => r.userId));
+        addIds(...monthly.buddies.flatMap((r) => [r.a, r.b]));
+        addIds(...monthly.novelists.map((r) => r.userId), ...monthly.oneWorders.map((r) => r.userId));
+        addIds(...monthly.typoKings.map((r) => r.userId));
+        addIds(...(monthly.photographers ?? []).map((r) => r.userId), ...(monthly.influencers ?? []).map((r) => r.userId));
+        addIds(...monthly.topVoice.map((r) => r.userId));
+        if (monthly.topMessage) addIds(monthly.topMessage.authorId);
+      }
+      for (const id of memberIds) {
+        const m = guild?.members.cache.get(id);
+        const u = m?.user ?? client.users.cache.get(id);
+        if (m) members[id] = { name: m.displayName, avatar: m.displayAvatarURL({ size: 64 }) };
+        else if (u) members[id] = { name: u.displayName, avatar: u.displayAvatarURL({ size: 64 }) };
+      }
+      for (const row of topChannels) {
+        const name = guild?.channels.cache.get(row.channelId)?.name;
+        if (name) channelNames[row.channelId] = name;
+      }
+      if (monthly?.topMessage) {
+        const name = guild?.channels.cache.get(monthly.topMessage.channelId)?.name;
+        if (name) channelNames[monthly.topMessage.channelId] = name;
+      }
+    }
+
+    return {
+      kind, page, pages, pageSize: HISTORY_PAGE_SIZE, total, rows, selected, previous, next, current, deltas, busiestDay, topUsers, topChannels,
+      members, channelNames, days, heatmap, weekly, monthly, trend, timezone, user: { username: session.username, avatar: session.avatar }, deploy,
+    };
+  };
+
   const loadLogs = (session: Session, q: { level: string | undefined; tag: string | undefined; page: string | undefined; size?: string | undefined }, deploy: DeployStatus): LogsPageData => {
     const level = q.level === 'warn' || q.level === 'error' ? q.level : 'all';
     const tag = q.tag?.trim().slice(0, 64) || null;
@@ -559,6 +768,11 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
     return c.html(dashboardPage(loadOverview(c.get('session'), { week: c.req.query('week'), embedsPage: c.req.query('embedsPage'), embedsSize: c.req.query('embedsSize'), emoji: c.req.query('emoji'), all: c.req.query('all'), expand: c.req.query('expand'), deploy })));
   });
 
+  app.get('/dashboard/history', requireAdmin, async (c) => {
+    const deploy = await deployStatus(DEPLOY_PAGE_WAIT_MS);
+    return c.html(historyPage(loadHistory(c.get('session'), { kind: c.req.query('kind'), key: c.req.query('key'), page: c.req.query('page') }, deploy)));
+  });
+
   // Old Emojis page: the section now lives on the Overview.
   app.get('/dashboard/emojis', requireAdmin, (c) => {
     const q = new URLSearchParams();
@@ -590,9 +804,10 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
         const data = await loadSession(session, c.req.query('id') ?? '', undefined, deploy);
         return data ? c.json({ parts: sessionParts(data) }) : c.json({ error: 'not found' }, 404);
       }
+      case 'history':
       case 'settings':
       case 'challenges':
-        return c.json({ parts: chromeParts(deploy) }); // forms are never refreshed
+        return c.json({ parts: chromeParts(deploy) }); // static pages; only the shell chip refreshes
       default:
         return c.json({ error: 'unknown view' }, 400);
     }
@@ -657,10 +872,12 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
     const participants = db.challengeParticipants(challenge.id);
     const names = new Map(participants.map((p) => [p.userId, p.displayName]));
     const goals = db.challengeGoals(challenge.id);
+    const totalsByGoal: Record<number, Record<string, number>> = {};
     const goalsWithRows = goals.map((goal) => {
       const totals = isManualMetric(goal.metric)
         ? db.challengeEntryTotals(goal.id, challenge.startsAt, challenge.endsAt, goal.aggregation)
         : db.challengeTotals(challenge.guildId, goal.metric, goal.activityName, challenge.startsAt, challenge.endsAt, now);
+      totalsByGoal[goal.id] = totals;
       return { goal, rows: rankProgress(participants, totals).map((r) => ({ ...r, name: names.get(r.userId) ?? r.userId })) };
     });
     const pageSize = parsePageSize(q.size);
@@ -680,7 +897,31 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
     const eventTotal = db.countChallengeEvents(challenge.id);
     const eventPages = Math.max(1, Math.ceil(eventTotal / pageSize));
     const eventPage = parsePage(q.page, eventPages);
-    const tab: ChallengeTab = q.tab === 'progress' || q.tab === 'entries' || q.tab === 'activity' ? q.tab : 'overview';
+    const tab: ChallengeTab = q.tab === 'progress' || q.tab === 'charts' || q.tab === 'entries' || q.tab === 'activity' ? q.tab : 'overview';
+    let charts: ChallengeChartsData | null = null;
+    if (tab === 'charts') {
+      const days = challengeDays(challenge.startsAt, challenge.endsAt, now);
+      const byGoal: Record<number, Record<string, number[]>> = {};
+      for (const goal of goals) {
+        const aggregation = isManualMetric(goal.metric) ? goal.aggregation : 'sum';
+        let buckets;
+        if (isManualMetric(goal.metric)) {
+          buckets = bucketPoints(db.challengeEntryRows(goal.id, challenge.startsAt, challenge.endsAt), aggregation);
+        } else if (goal.metric === 'messages' || goal.metric === 'reactions') {
+          buckets = bucketPoints(db.challengeDailyCounts(challenge.guildId, goal.metric, challenge.startsAt, challenge.endsAt), 'sum');
+        } else if (goal.metric === 'voice' || goal.metric === 'activity') {
+          buckets = intervalsToDaily(db.challengeSessions(challenge.guildId, goal.metric, goal.activityName, challenge.startsAt, challenge.endsAt, now), challenge.startsAt, challenge.endsAt);
+        } else {
+          buckets = {};
+        }
+        byGoal[goal.id] = cumulativeSeries(buckets, days, aggregation);
+      }
+      charts = {
+        days,
+        byGoal,
+        members: overallRankProgress(participants, goals, totalsByGoal).map((r) => ({ ...r, name: names.get(r.userId) ?? r.userId })),
+      };
+    }
     const guild = client.guilds.cache.get(config.guildId);
     return {
       challenge,
@@ -689,11 +930,13 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
       joined: participants.length,
       goals: goalsWithRows,
       progress: { page: progressPage, pages: progressPages, pageSize, total: participants.length },
+      charts,
       entries: { rows: entryRows, page: entryPage, pages: entryPages, pageSize, total: entryTotal, flaggedOnly },
       events: { rows: db.challengeEvents(challenge.id, pageSize, (eventPage - 1) * pageSize), page: eventPage, pages: eventPages, pageSize, total: eventTotal },
       timezone: db.getSettings(config.guildId).timezone,
       roles: listRoles(),
       channelName: guild?.channels.cache.get(challenge.channelId)?.name ?? challenge.channelId,
+      createdByName: guild?.members.cache.get(challenge.createdBy)?.displayName ?? challenge.createdBy,
       canManageRoles: guild?.members.me?.permissions.has(PermissionFlagsBits.ManageRoles) ?? false,
       flash: challengeFlash(q),
       user: { username: session.username, avatar: session.avatar },
@@ -798,7 +1041,8 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
     const raw = challengeForm(await c.req.parseBody());
     const stepNum = Number(raw.step);
     const step: ChallengeWizardStep = stepNum === 2 ? 2 : stepNum === 3 ? 3 : 1;
-    const ctx = { roles: new Set(listRoles().map((r) => r.id)) };
+    const roleList = listRoles();
+    const ctx = { roles: new Set(roleList.map((r) => r.id)), rolePositions: new Map(roleList.map((r) => [r.id, r.position])), botHighestPosition: botHighestRolePosition() };
     if (raw.nav === 'back') {
       const prev = (step > 1 ? step - 1 : 1) as ChallengeWizardStep;
       return challengeWizardPage(c, prev, parseWizardStep(raw, prev, ctx).draft, []);
@@ -888,12 +1132,10 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
     const goal = Number.isSafeInteger(goalId) ? db.getChallengeGoal(goalId) : null;
     if (!goal || goal.challengeId !== challenge.id) return c.redirect(`/dashboard/challenges/${challenge.id}?challengeError=${encodeURIComponent('Goal not found.')}`);
     const now = Date.now();
-    if (challengeStatus(challenge, now) === 'ended') return c.redirect(`/dashboard/challenges/${challenge.id}?challengeError=${encodeURIComponent('This challenge has ended; scoring cannot be changed.')}`);
     const aggregationRaw = typeof form.aggregation === 'string' ? form.aggregation.trim() : '';
-    if (!isChallengeAggregation(aggregationRaw)) return c.redirect(`/dashboard/challenges/${challenge.id}?challengeError=${encodeURIComponent('Choose a scoring mode: total or personal best.')}`);
-    if (aggregationRaw === 'max' && !isManualMetric(goal.metric)) {
-      return c.redirect(`/dashboard/challenges/${challenge.id}?challengeError=${encodeURIComponent('Personal best is only available for manual goals.')}`);
-    }
+    const scoringError = goalScoringError(challengeStatus(challenge, now), aggregationRaw, goal.metric);
+    if (scoringError) return c.redirect(`/dashboard/challenges/${challenge.id}?challengeError=${encodeURIComponent(scoringError)}`);
+    if (!isChallengeAggregation(aggregationRaw)) return c.redirect('/dashboard/challenges');
     const session = c.get('session');
     db.setChallengeGoalAggregation(goal.id, aggregationRaw);
     db.addChallengeEvent({
@@ -916,15 +1158,12 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
     const challenge = Number.isSafeInteger(challengeId) ? db.getChallenge(challengeId) : null;
     if (!challenge || challenge.guildId !== config.guildId) return c.redirect(`/dashboard/challenges?challengeError=${encodeURIComponent('Challenge not found.')}`);
     const now = Date.now();
-    if (challengeStatus(challenge, now) === 'ended') {
-      return c.redirect(`/dashboard/challenges/${challenge.id}?challengeError=${encodeURIComponent('This challenge has ended; the reward role was already granted.')}`);
-    }
     const raw = typeof form.rewardRoleId === 'string' ? form.rewardRoleId.trim() : '';
-    if (raw && !listRoles().some((r) => r.id === raw)) {
-      return c.redirect(`/dashboard/challenges/${challenge.id}?challengeError=${encodeURIComponent('That role no longer exists in the server.')}`);
-    }
+    const roleError = rewardRoleError(challengeStatus(challenge, now), raw, listRoles(), botHighestRolePosition());
+    if (roleError) return c.redirect(`/dashboard/challenges/${challenge.id}?challengeError=${encodeURIComponent(roleError)}`);
     const session = c.get('session');
-    const oldText = challenge.rewardRoleId ? `<@${challenge.rewardRoleId}>` : 'no reward';
+    const roleLabel = (id: string | null): string => (id ? client.guilds.cache.get(config.guildId)?.roles.cache.get(id)?.name ?? id : 'no reward');
+    const oldText = roleLabel(challenge.rewardRoleId);
     db.setChallengeRewardRole(challenge.id, raw || null);
     db.addChallengeEvent({
       challengeId: challenge.id,
@@ -932,7 +1171,7 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
       kind: 'challenge_updated',
       actorId: session.userId,
       actorName: session.username,
-      detail: `reward role: ${oldText} -> ${raw ? `<@${raw}>` : 'no reward'}`,
+      detail: `reward role: ${oldText} -> ${roleLabel(raw || null)}`,
     });
     console.log(`[web] challenge #${challenge.id} reward role ${raw || 'cleared'} by ${session.username}`);
     return c.redirect(`/dashboard/challenges/${challenge.id}?challengeUpdated=${encodeURIComponent('Reward role updated.')}`);
@@ -988,6 +1227,8 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
 
     const session = c.get('session');
     const now = Date.now();
+    const closedError = entryChangeError(challengeStatus(challenge, now));
+    if (closedError) return redirect({ error: closedError });
     let saved = 0;
     let deleted = 0;
     for (const { edit, entry } of rows) {
@@ -1040,10 +1281,13 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
     if (!challenge || challenge.guildId !== config.guildId) return c.redirect(`/dashboard/challenges?challengeError=${encodeURIComponent('Challenge not found.')}`);
     // The card lives in the forum thread when there is one; archived threads are
     // not "sendable" but client.channels.fetch still resolves them.
+    // For a forum post, delete the whole thread (the card is only its starter message).
     const cardChannel = await client.channels.fetch(challenge.threadId ?? challenge.channelId).catch(() => null);
-    if (cardChannel?.isTextBased() && challenge.messageId) {
+    if (challenge.threadId && cardChannel?.isThread()) {
+      await cardChannel.delete().catch((err: unknown) => console.warn(`[web] challenge #${challenge.id}: could not delete forum thread: ${err instanceof Error ? err.message : String(err)}`));
+    } else if (cardChannel?.isTextBased() && challenge.messageId) {
       const message = await cardChannel.messages.fetch(challenge.messageId).catch(() => null);
-      if (message) await message.delete().catch(() => undefined);
+      if (message) await message.delete().catch((err: unknown) => console.warn(`[web] challenge #${challenge.id}: could not delete card: ${err instanceof Error ? err.message : String(err)}`));
     }
     db.deleteChallenge(challenge.id);
     console.log(`[web] challenge #${challenge.id} deleted by ${c.get('session').username}`);
@@ -1203,6 +1447,10 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
       levelingEnabled: form.levelingEnabled === '1',
       levelupChannelId: str(form.levelupChannel) || null,
       challengeChannelId: 'challengeChannel' in form ? str(form.challengeChannel) || null : current.challengeChannelId,
+      challengeNudgeEnabled: form.challengeNudgeEnabled === '1',
+      challengeNudgeIdleHours: 'challengeNudgeIdleHours' in form ? num(form.challengeNudgeIdleHours, current.challengeNudgeIdleHours, 1, 168) : current.challengeNudgeIdleHours,
+      challengeNudgeRepeatHours: 'challengeNudgeRepeatHours' in form ? num(form.challengeNudgeRepeatHours, current.challengeNudgeRepeatHours, 1, 24) : current.challengeNudgeRepeatHours,
+      challengeNudgeText: 'challengeNudgeText' in form ? parseNudgeText(str(form.challengeNudgeText)) : current.challengeNudgeText,
     };
     db.saveSettings(next);
     console.log(`[web] settings updated by ${c.get('session').username}`);

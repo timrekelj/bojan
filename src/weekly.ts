@@ -34,6 +34,10 @@ export interface WeeklyStatsData {
   perDay: { day: string; count: number }[];
   crowdPleasers?: CrowdPleaserRow[];
   silentSpectators?: AwardRow[];
+  /** Most image attachments sent. */
+  photographers?: { userId: string; count: number }[];
+  /** Most social media links sent. */
+  influencers?: { userId: string; count: number }[];
   /** Voice time per member (AFK excluded), most first. */
   topVoice?: { userId: string; ms: number }[];
   guildIconUrl?: string | null;
@@ -49,13 +53,20 @@ function ranked(rows: ReactionCountRow[]): string {
 }
 
 /** Text of the "Awards" section of the weekly message. */
-export function awardsText(crowd: CrowdPleaserRow[], spectators: AwardRow[]): string {
+export function awardsText(
+  crowd: CrowdPleaserRow[],
+  spectators: AwardRow[],
+  photographers: { userId: string; count: number }[] = [],
+  influencers: { userId: string; count: number }[] = [],
+): string {
   const crowdLines =
     crowd.length > 0 ? crowd.map((r, i) => `${i + 1}. <@${r.userId}> — **${r.ratio.toFixed(1)}** per msg`).join('\n') : '—';
   const spectatorLines =
     spectators.length > 0
       ? spectators.map((r, i) => `${i + 1}. <@${r.userId}> — **${fmt(r.given)}** ${r.given === 1 ? 'reaction' : 'reactions'}`).join('\n')
       : '—';
+  const photographerLines = photographers.length > 0 ? photographers.map((r) => `<@${r.userId}> — **${fmt(r.count)}**`).join('\n') : '—';
+  const influencerLines = influencers.length > 0 ? influencers.map((r) => `<@${r.userId}> — **${fmt(r.count)}**`).join('\n') : '—';
   return [
     '### 🏅 Awards',
     '**🎭 Crowd pleaser** · most reactions per message',
@@ -63,6 +74,12 @@ export function awardsText(crowd: CrowdPleaserRow[], spectators: AwardRow[]): st
     '',
     '**👀 Silent spectator** · reacts a lot, barely talks',
     spectatorLines,
+    '',
+    '**📸 Photographer** · most images sent',
+    photographerLines,
+    '',
+    '**📣 Influencer** · most social links',
+    influencerLines,
   ].join('\n');
 }
 
@@ -115,7 +132,7 @@ export function buildWeeklyStatsMessage(data: WeeklyStatsData) {
     .addSeparatorComponents(divider())
     .addTextDisplayComponents(new TextDisplayBuilder().setContent(`### 🎙️ Voice time\n${voiceRanked(data.topVoice ?? [])}`))
     .addSeparatorComponents(divider())
-    .addTextDisplayComponents(new TextDisplayBuilder().setContent(awardsText(data.crowdPleasers ?? [], data.silentSpectators ?? [])))
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent(awardsText(data.crowdPleasers ?? [], data.silentSpectators ?? [], data.photographers ?? [], data.influencers ?? [])))
     .addSeparatorComponents(divider())
     .addTextDisplayComponents(new TextDisplayBuilder().setContent('### 📈 Messages per day'))
     .addMediaGalleryComponents(new MediaGalleryBuilder().addItems(new MediaGalleryItemBuilder().setURL(`attachment://${WEEKLY_CHART_NAME}`)));

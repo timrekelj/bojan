@@ -86,7 +86,7 @@ export interface MonthBounds {
   key: string; // YYYY-MM
 }
 
-function monthBoundsFor(timeZone: string, y: number, mo: number): MonthBounds {
+export function monthBounds(timeZone: string, y: number, mo: number): MonthBounds {
   // Normalise month overflow/underflow (0 -> December of the previous year, 13 -> January).
   const first = new Date(Date.UTC(y, mo - 1, 1));
   const fy = first.getUTCFullYear();
@@ -102,13 +102,13 @@ function monthBoundsFor(timeZone: string, y: number, mo: number): MonthBounds {
 /** The current, in-progress calendar month in `timeZone`. */
 export function currentMonthBounds(timeZone: string, now = new Date()): MonthBounds {
   const { y, mo } = localParts(timeZone, now);
-  return monthBoundsFor(timeZone, y, mo);
+  return monthBounds(timeZone, y, mo);
 }
 
 /** The most recently completed calendar month in `timeZone`. */
 export function lastMonthBounds(timeZone: string, now = new Date()): MonthBounds {
   const { y, mo } = localParts(timeZone, now);
-  return monthBoundsFor(timeZone, y, mo - 1);
+  return monthBounds(timeZone, y, mo - 1);
 }
 
 /** e.g. "November 2026". */
@@ -118,7 +118,7 @@ export function monthLabel(b: MonthBounds, timeZone: string): string {
 }
 
 /** Every local day of the month with a YYYY-MM-DD key (as `messageCountsPerDay`) and a day-number label. */
-export function monthDaySeries(b: MonthBounds, _timeZone: string): { key: string; label: string }[] {
+export function monthDaySeries(b: MonthBounds): { key: string; label: string }[] {
   const [y, mo] = b.key.split('-').map(Number) as [number, number];
   const days = new Date(Date.UTC(y, mo, 0)).getUTCDate();
   const out: { key: string; label: string }[] = [];
@@ -182,6 +182,37 @@ export function silentSpectators(rows: AwardRow[], limit: number): AwardRow[] {
 /** Words in a message: runs of non-whitespace characters (0 for empty or attachment-only text). */
 export function countWords(text: string): number {
   return text.split(/\s+/).filter((w) => w.length > 0).length;
+}
+
+/** Image attachments (mime type starts with `image/`). */
+export function countImageAttachments(attachments: readonly { contentType: string | null }[]): number {
+  let n = 0;
+  for (const a of attachments) {
+    if ((a.contentType ?? '').split(';')[0]!.trim().toLowerCase().startsWith('image/')) n++;
+  }
+  return n;
+}
+
+/** Hosts (and their subdomains) that count as social media links. */
+export const SOCIAL_HOSTS = [
+  'twitter.com', 'x.com', 'youtube.com', 'youtu.be', 'instagram.com', 'reddit.com', 'tiktok.com', 'twitch.tv',
+  'facebook.com', 'threads.net', 'bsky.app', 'linkedin.com', 'pinterest.com', 'snapchat.com',
+] as const;
+
+/** Social media links in the content (bare, `www.`/`m.` and subdomain hosts all count). */
+export function countSocialLinks(content: string): number {
+  let n = 0;
+  for (const match of content.match(/https?:\/\/[^\s<>()]+/gi) ?? []) {
+    let host: string;
+    try {
+      host = new URL(match.replace(/[.,;:!?'"]+$/, '')).hostname.toLowerCase();
+    } catch {
+      continue;
+    }
+    host = host.replace(/^(?:www\.|m\.)/, '');
+    if (SOCIAL_HOSTS.some((d) => host === d || host.endsWith(`.${d}`))) n++;
+  }
+  return n;
 }
 
 export function fmt(n: number): string {

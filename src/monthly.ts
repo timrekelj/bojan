@@ -9,9 +9,9 @@ import {
   ThumbnailBuilder,
 } from 'discord.js';
 import { renderDailyChart, renderHeatmap } from './chart.js';
-import type { ChannelRow, EditDeleteRow, ReactionCountRow, ReactionPairRow, TopReactedMessageRow, UserRow } from './db.js';
+import type { ChannelRow, ReactionCountRow, ReactionPairRow, TopReactedMessageRow, UserRow } from './db.js';
 import { NO_MENTIONS } from './discord.js';
-import { heatmapPeaks } from './recap.js';
+import { heatmapPeaks, type TypoKingRow } from './recap.js';
 import { fmt, fmtHoursMinutes, leaderboardLines, monthDaySeries, monthLabel, type AwardRow, type CrowdPleaserRow, type MonthBounds } from './stats.js';
 import { BLURPLE, divider, voiceRanked } from './weekly.js';
 
@@ -52,7 +52,11 @@ export interface MonthlyRecapData {
   buddies: { a: string; b: string; ms: number }[];
   novelists: { userId: string; avgWords: number; messages: number }[];
   oneWorders: { userId: string; share: number; oneWord: number; messages: number }[];
-  typoKings: EditDeleteRow[];
+  typoKings: TypoKingRow[];
+  /** Most image attachments sent. */
+  photographers?: { userId: string; count: number }[];
+  /** Most social media links sent. */
+  influencers?: { userId: string; count: number }[];
   guildIconUrl?: string | null;
 }
 
@@ -118,7 +122,7 @@ export function buildMonthlyRecapMessage(data: MonthlyRecapData) {
   const text = (i: number): TextDisplayBuilder => new TextDisplayBuilder().setContent(texts[i]!);
 
   const counts = new Map(data.perDay.map((d) => [d.day, d.count]));
-  const chart = renderDailyChart(monthDaySeries(data.month, data.timeZone).map((d) => ({ label: d.label, count: counts.get(d.key) ?? 0 })));
+  const chart = renderDailyChart(monthDaySeries(data.month).map((d) => ({ label: d.label, count: counts.get(d.key) ?? 0 })));
   const heatmap = renderHeatmap(data.heatmap);
 
   const container = new ContainerBuilder().setAccentColor(BLURPLE);
@@ -193,14 +197,18 @@ function awardsTexts(data: MonthlyRecapData, cap: number): string[] {
       '',
       award('🤏 One-word replier', 'shortest replies', data.oneWorders.map((r) => `<@${r.userId}> — ${pct(r.share)}`), cap),
       '',
-      award('✏️ Typo king', 'edits & deletes', data.typoKings.map((r) => `<@${r.userId}> — ${count(r.edits, 'edit', 'edits')} · ${count(r.deletes, 'delete', 'deletes')}`), cap),
+      award('✏️ Typo king', 'edits & deletes per message', data.typoKings.map((r) => `<@${r.userId}> — **${Math.round(r.rate * 100)}%** edited · ${count(r.edits, 'edit', 'edits')} · ${count(r.deletes, 'delete', 'deletes')}`), cap),
+      '',
+      award('📸 Photographer', 'most images sent', (data.photographers ?? []).map((r) => `<@${r.userId}> — ${count(r.count, 'image', 'images')}`), cap),
+      '',
+      award('📣 Influencer', 'most social links', (data.influencers ?? []).map((r) => `<@${r.userId}> — ${count(r.count, 'link', 'links')}`), cap),
     ].join('\n'),
   ];
 }
 
 /** Pure builder: the second monthly message (awards). */
 export function buildMonthlyAwardsMessage(data: MonthlyRecapData) {
-  const texts = fitBudget([3, 2, 1], (cap) => awardsTexts(data, cap));
+  const texts = fitBudget([3, 2, 1, 0], (cap) => awardsTexts(data, cap));
   const container = new ContainerBuilder().setAccentColor(GOLD);
   texts.forEach((t, i) => {
     if (i > 0) container.addSeparatorComponents(divider());

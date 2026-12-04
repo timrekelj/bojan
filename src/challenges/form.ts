@@ -115,6 +115,7 @@ export const CHALLENGE_EVENT_LABELS: Record<string, string> = {
   entry_flagged: 'Flagged',
   entry_edited: 'Entry edited',
   entry_deleted: 'Entry deleted',
+  nudge: 'Nudged',
 };
 
 /** One-line description of a challenge event; actor and detail may be missing. Pure. */
@@ -148,6 +149,8 @@ export function challengeEventText(kind: string, actorName: string | null, detai
       return `Entry edited by ${actor}${rest}`;
     case 'entry_deleted':
       return `Entry deleted by ${actor}${rest}`;
+    case 'nudge':
+      return `${actor} nudged${rest}`;
     default:
       return kind;
   }
@@ -342,6 +345,9 @@ export function parseGoal(raw: Record<string, string | undefined>): { ok: true; 
 
 export interface ChallengeWizardContext {
   roles: ReadonlySet<string>;
+  /** Role id -> position, with the bot's highest position: rejects roles the bot cannot grant. */
+  rolePositions?: ReadonlyMap<string, number>;
+  botHighestPosition?: number | null;
   now?: number;
 }
 
@@ -401,7 +407,50 @@ export function parseWizardStep(raw: Record<string, string | undefined>, step: C
       errors.push('The start date must be before the end date.');
     }
     if (draft.rewardRoleId && !ctx.roles.has(draft.rewardRoleId)) errors.push('The selected reward role no longer exists.');
+    else if (draft.rewardRoleId && ctx.botHighestPosition != null && !roleAssignable(ctx.rolePositions?.get(draft.rewardRoleId) ?? 0, ctx.botHighestPosition, false)) errors.push(ROLE_TOO_HIGH);
   }
 
   return { draft, errors };
+}
+
+export const ROLE_TOO_HIGH = 'The bot cannot grant that role: it is not below the bot\'s highest role. Move the bot role above it in Server Settings > Roles.';
+
+/** The bot can grant a role only when it is not managed and sits strictly below the bot's highest role. */
+export function roleAssignable(rolePosition: number, botHighestPosition: number, managed: boolean): boolean {
+  return !managed && rolePosition < botHighestPosition;
+}
+
+type ChallengeRuleStatus = ChallengeStatus;
+
+/**
+ * Validation of the reward-role route: error message or null. `roles` is the list of
+ * pingable roles (no @everyone, no managed); `botHighest` null = unknown (not checked).
+ */
+export function rewardRoleError(status: ChallengeRuleStatus, rawRoleId: string, roles: readonly { id: string; position: number }[], botHighest: number | null): string | null {
+  if (status === 'ended') return 'This challenge has ended; the reward role was already granted.';
+  if (!rawRoleId) return null;
+  const role = roles.find((r) => r.id === rawRoleId);
+  if (!role) return 'That role no longer exists in the server.';
+  if (botHighest !== null && !roleAssignable(role.position, botHighest, false)) return ROLE_TOO_HIGH;
+  return null;
+}
+
+/** Validation of the goal scoring route: error message or null. */
+export function goalScoringError(status: ChallengeRuleStatus, aggregationRaw: string, metric: ChallengeMetric): string | null {
+  if (status === 'ended') return 'This challenge has ended; scoring cannot be changed.';
+  if (!isChallengeAggregation(aggregationRaw)) return 'Choose a scoring mode: total or personal best.';
+  if (aggregationRaw === 'max' && !isManualMetric(metric)) return 'Personal best is only available for manual goals.';
+  return null;
+}
+
+/** Edits and deletes of entries are closed once the challenge has ended. */
+export function entryChangeError(status: ChallengeRuleStatus): string | null {
+  return status === 'ended' ? 'This challenge has ended; entries can no longer be edited or deleted.' : null;
+}
+
+/** Member reply line about the personal best of a `max` goal. */
+export function personalBestLine(metric: ChallengeMetric, value: number, priorBest: number): string {
+  return value > priorBest
+    ? `🏅 New personal best: **${formatChallengeValue(metric, value)}**${priorBest > 0 ? ` (was ${formatChallengeValue(metric, priorBest)})` : ''}.`
+    : `Personal best stays **${formatChallengeValue(metric, priorBest)}**.`;
 }

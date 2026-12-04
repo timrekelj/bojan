@@ -1,7 +1,8 @@
-import { ContainerBuilder, MessageFlags, TextDisplayBuilder } from 'discord.js';
+import { ActionRowBuilder, ButtonBuilder, ButtonStyle, ContainerBuilder, MessageFlags, TextDisplayBuilder } from 'discord.js';
 import { BLURPLE } from '../weekly.js';
 import { formatUsage, type UsageLike } from './parse.js';
 import { NO_MENTIONS } from '../discord.js';
+import { builderBuildButtonId } from './buttons.js';
 
 // Components V2 allows 4000 chars of text across all TextDisplays; keep headroom.
 const TEXT_BUDGET = 3800;
@@ -44,6 +45,7 @@ function usageLine(usage?: UsageLike | null): string {
 }
 
 export interface PlanCardData {
+  jobId: number;
   title: string;
   plan: string;
   questions: string[];
@@ -57,12 +59,15 @@ export function buildPlanCard(d: PlanCardData): BuilderMessage {
     d.questions.length > 0
       ? `**Questions**\n${d.questions.map((q, i) => `${i + 1}. ${clip(q, 400)}`).join('\n')}`.slice(0, 1200)
       : '';
-  const footer =
-    d.questions.length > 0
-      ? '-# Reply in this thread. Answer the questions, and tell me when it looks good and I\'ll start building.'
-      : '-# Reply in this thread. Tell me when it looks good and I\'ll start building.';
+  const footer = '-# Reply with feedback to revise the plan, or press the button to start building.';
   const body = d.plan || d.visible || '_No plan text returned._';
-  return build(BLURPLE, [heading, body, questions, footer], 1);
+  const message = build(BLURPLE, [heading, body, questions, footer], 1);
+  message.components[0]!.addActionRowComponents(
+    new ActionRowBuilder<ButtonBuilder>().addComponents(
+      new ButtonBuilder().setCustomId(builderBuildButtonId(d.jobId)).setLabel('Approve & build').setStyle(ButtonStyle.Success),
+    ),
+  );
+  return message;
 }
 
 /** Plain agent text card (e.g. a reply that had no valid result block). */

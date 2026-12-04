@@ -68,6 +68,12 @@ export class LimitGate {
   private blocked: BlockingLimit | null = null;
   private lastLogged = '';
   private warned = false;
+  private last: Partial<GoLimits> | null = null;
+
+  /** The last successful reading (null before the first one); kept when a later read fails. */
+  get lastLimits(): Partial<GoLimits> | null {
+    return this.last;
+  }
 
   constructor(
     private readonly ttlMs = 30_000,
@@ -83,6 +89,7 @@ export class LimitGate {
     let limits: Partial<GoLimits> | null = null;
     try {
       limits = await agent.limitMeters();
+      if (limits) this.last = limits;
       this.warned = false;
     } catch (err) {
       if (!this.warned) {

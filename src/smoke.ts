@@ -1,29 +1,32 @@
 // Offline smoke test: exercises the DB layer, stats math and provider
 // detection without needing a Discord token. Run with: npm run smoke
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { activityHeatmap, conversationStarters, earlyBirds, heatmapPeaks, longestStreaks, nightOwls, novelists, oneWorders, typoKings, voiceBuddies, voiceTotalMs, voiceTotals } from './recap.js';
+import { activityHeatmap, conversationStarters, earlyBirds, heatmapPeaks, influencers, longestStreaks, nightOwls, novelists, oneWorders, photographers, typoKings, voiceBuddies, voiceTotalMs, voiceTotals } from './recap.js';
 import { ChannelType, GatewayIntentBits, MessageFlags, Partials } from 'discord.js';
 import { renderDailyChart, renderDailyChartSvg, renderHeatmap, renderHeatmapSvg } from './chart.js';
 import { awardsText, buildWeeklyStatsMessage } from './weekly.js';
-import { gatherMonthlyData, isWeeklyDue, monthlyAction } from './scheduler.js';
+import { gatherMonthlyData, gatherWeeklyData, humansPerChannel, isWeeklyDue, monthlyAction } from './scheduler.js';
 import { buildMonthlyAwardsMessage, buildMonthlyRecapMessage, peakHoursText, type MonthlyRecapData } from './monthly.js';
 import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
-import { BotDatabase, clampLimitThreshold, type ActivityInput, type WebSessionRow } from './db.js';
+import { BotDatabase, clampLimitThreshold, clampSteps, DEFAULT_CHAT_STEPS, DEFAULT_PLAN_STEPS, DEFAULT_BUILD_STEPS, MAX_STEPS_LIMIT, type ActivityInput, type MessageActivityRow, type WebSessionRow } from './db.js';
 import { buildActivityMessage, buildLeaderboardMessage } from './cards.js';
 import { awardMessageXp, awardReactionXp, awardVoiceXp, buildLevelUpMessage, levelFromXp, levelProgress, levelTag, STEAM_LEVEL_OUTLINES, STEAM_LEVEL_SHAPES, steamLevelColors, steamLevelOutline, steamLevelShape, levelUpText, reactXpAmount, REACT_XP_CHANCE, rollXp, totalXpForLevel, voiceXpBlocks, voiceXpEligible, VOICE_XP_BLOCK_MS, XP_BACKFILL_PER_MESSAGE, XP_COOLDOWN_MS } from './levels.js';
 import { consumeBotDeleted, markBotDeleted, unmarkBotDeleted } from './botdeletes.js';
-import { fmtHoursMinutes, currentMonthBounds, isMonthlyDue, lastMonthBounds, monthDaySeries, monthLabel, countWords, crowdPleasers, silentSpectators, daySeries, currentWeekBounds, lastWeekBounds, leaderboardLines, startOfDay, weekKey, weekRangeLabel, zonedToUtcMs } from './stats.js';
+import { fmtHoursMinutes, currentMonthBounds, isMonthlyDue, lastMonthBounds, monthDaySeries, monthLabel, countImageAttachments, countSocialLinks, countWords, crowdPleasers, silentSpectators, daySeries, currentWeekBounds, lastWeekBounds, leaderboardLines, startOfDay, weekKey, weekRangeLabel, zonedToUtcMs } from './stats.js';
+import { deltaPercent, historyPeriod, historyPeriods } from './history.js';
 import { filterGames, isBetaTitle } from './freegames/filters.js';
 import { buildFreeGameMessage, priceLine } from './freegames/cards.js';
 import { buildChallengeCard } from './challenges/cards.js';
 import { createAndPostChallenge, isForumChannelType } from './challenges/actions.js';
-import { CHALLENGE_EVENT_LABELS, challengeButtonId, challengeEventText, challengeLogId, challengeStatus, challengeWindow, dayEndMs, dayStartMs, defaultEndDate, emptyDraft, formatChallengeTarget, formatChallengeValue, goalRemaining, goalShare, goalTargetValue, MAX_SET_VALUE, overallRankProgress, parseChallengeButtonId, parseChallengeLogId, parseEntryEdits, parseEntryValue, parseGoal, parseWizardStep, rankProgress, shouldFlagEntry } from './challenges/form.js';
+import { CHALLENGE_EVENT_LABELS, challengeButtonId, challengeEventText, challengeLogId, challengeStatus, challengeWindow, dayEndMs, entryChangeError, goalScoringError, personalBestLine, PUSHUP_FLAG_THRESHOLD, rewardRoleError, ROLE_TOO_HIGH, roleAssignable, dayStartMs, defaultEndDate, emptyDraft, formatChallengeTarget, formatChallengeValue, goalRemaining, goalShare, goalTargetValue, MAX_SET_VALUE, overallRankProgress, parseChallengeButtonId, parseChallengeLogId, parseEntryEdits, parseEntryValue, parseGoal, parseWizardStep, rankProgress, shouldFlagEntry } from './challenges/form.js';
 import { CHALLENGE_AGGREGATIONS, aggregationLabel, CHALLENGE_METRICS, goalName, isChallengeAggregation, isManualMetric, isTimeMetric, metricLabel, metricTargetUnit } from './challenges/types.js';
+import { bucketPoints, challengeDays, cumulativeSeries, dayIndex, intervalsToDaily, progressChartSvg } from './challenges/series.js';
+import { DEFAULT_NUDGE_TEXT, HOUR_MS, nextNudge, parseNudgeSettings, parseNudgeText, parseSnapshot, renderNudgeText, snapshotMoved } from './challenges/nudge.js';
 import { ALL_STORES, type FreeGame, type FreeSettings } from './freegames/types.js';
 import { parseFreeForm } from './freegames/form.js';
-import { builderSection, challengeDetailPage, challengeMetaGrid, challengesPage, challengeTabs, chromeParts, CLOUDS_URL, CLOUDS_VERSION, dashboardPage, deployPill, emojiGlyph, emojiHref, emojiList, emojiSection, errorPage, faviconSvg, fmtAgo, channelLeaderboard, healthPills, leaderboard, levelBadge, levelBar, LIVE_SCRIPT, loginPage, logsPage, logsParts, medalFor, overviewHref, overviewParts, parseExpand, pickEmoji, requestsParts, settingsPage, toggleExpand, weekTabs, youSection, type ChallengeDetailData, type ChallengesPageData, type EmojiSectionData, type OverviewData, type SettingsPageData } from './web/views.js';
+import { builderSection, challengeDetailPage, challengeMetaGrid, challengesPage, challengeTabs, chromeParts, CLOUDS_URL, CLOUDS_VERSION, dashboardPage, deployPill, emojiGlyph, emojiHref, emojiList, emojiSection, errorPage, faviconSvg, fmtAgo, awardsGrid, channelLeaderboard, healthPills, historyHref, historyPage, leaderboard, levelBadge, levelBar, LIVE_SCRIPT, loginPage, monthAwardGroups, weekAwardGroups, logsPage, logsParts, medalFor, overviewHref, overviewParts, parseExpand, pickEmoji, requestsParts, settingsPage, toggleExpand, weekTabs, youSection, type ChallengeDetailData, type ChallengesPageData, type EmojiSectionData, type HistoryPageData, type OverviewData, type SettingsPageData } from './web/views.js';
 import { summarizeDeployments, dokployEnabled, fetchDeployments } from './dokploy.js';
 import { createHash, createHmac } from 'node:crypto';
 import { generateKeyPairSync, sign } from 'node:crypto';
@@ -37,12 +40,14 @@ import {
   buildBuildingCard, buildCancelledCard, buildClosedCard, buildConflictFixCard, buildConflictFixedCard, buildConflictManualCard, buildQueuedCard, buildResumingCard, buildFailedCard, buildMergedCard, buildNoteCard, buildPlanCard, buildPrOpenedCard,
   type BuilderMessage,
 } from './builder/cards.js';
+import { builderBuildButtonId, canUseBuilderButton, parseBuilderButtonId } from './builder/buttons.js';
 import { extractReply, isAuthError, lastConversationIsAssistant } from './builder/opencode.js';
 import { addUsage, estimateCostUsd, goPriceFor, parseGoPrices } from './builder/pricing.js';
-import { parseBuilderForm, parseChatLanguages, parseLimitThreshold } from './builder/form.js';
+import { parseBuilderForm, parseChatLanguages, parseLimitThreshold, parseSteps } from './builder/form.js';
+import { withSteps } from './builder/agents.js';
 import { blockingLimit, formatLimitDenial, LimitGate } from './builder/limits.js';
 import { BUILD_RESUME_PROMPT, canCancel, retryAction, isTransientAgentError, buildPrompt, CONFLICT_SETTLE_MS, FOLLOW_UP_HEADER, followUpPrompt, formatPlannerMessage, shouldHoldPlanReply, buildingActivity, reactionChannelFor, conflictAction, conflictFixPrompt, decideRecovery, freeSlots, guardPlanStatus, pickJobsToStart, planChanged, queuePosition, sortQueue } from './builder/queue.js';
-import { chatThreadNameFor, chunkMessage, FEATURE_REQUEST_QUESTION, formatChatMessage, featureRequestText, formatDecisionInput, formatInitialPrompt, formatJobStatus, formatThreadContext, sinceLastBotMessage, formatTranscript, isFeatureRequest, languageDirective, parseChatReply, pickReplyTarget, replaceBotMention, shouldRunDecision, formatBuildNote, withLanguageRule, withNotes, selectImages } from './builder/chat-parse.js';
+import { chatThreadNameFor, chunkMessage, FEATURE_REQUEST_QUESTION, BUILD_BUTTON_RULE, formatChatMessage, featureRequestText, formatDecisionInput, formatInitialPrompt, formatJobStatus, formatThreadContext, sinceLastBotMessage, formatTranscript, isFeatureRequest, languageDirective, parseChatReply, pickReplyTarget, replaceBotMention, shouldRunDecision, decisionSkipReason, formatDecisionNote, formatUsageLine, formatSystemStatus, formatBuildNote, withLanguageRule, withBuildUiRule, withNotes, selectImages } from './builder/chat-parse.js';
 import { requestsPage } from './web/views.js';
 import { logsHref, pagerHtml, parsePageSize, rangeSummary } from './web/views.js';
 import { cachePercent, fmtMs, sessionParts, tokensCell, type SessionPageData } from './web/views.js';
@@ -106,11 +111,60 @@ check(
 
 const s = db.getSettings(G);
 check('default settings', s.weeklyEnabled && s.weeklyDay === 1 && s.weeklyHour === 9 && s.timezone === 'UTC' && s.embedChannels.length === 0);
-check('default challenge channel', s.challengeChannelId === '1575504788999639061');
-db.saveSettings({ ...s, statsChannelId: 'chan9', weeklyDay: 5, weeklyHour: 18, timezone: 'Europe/Ljubljana', embedChannels: ['c1', 'c2'], challengeChannelId: 'ch9' });
+check('default challenge channel', s.challengeChannelId === null);
+check('default challenge nudge settings', s.challengeNudgeEnabled && s.challengeNudgeIdleHours === 24 && s.challengeNudgeRepeatHours === 2 && s.challengeNudgeText === '');
+db.saveSettings({ ...s, statsChannelId: 'chan9', weeklyDay: 5, weeklyHour: 18, timezone: 'Europe/Ljubljana', embedChannels: ['c1', 'c2'], challengeChannelId: 'ch9', challengeNudgeEnabled: false, challengeNudgeIdleHours: 12, challengeNudgeRepeatHours: 3, challengeNudgeText: 'Wake up {user}' });
 const s2 = db.getSettings(G);
 check('settings roundtrip', s2.statsChannelId === 'chan9' && s2.weeklyDay === 5 && s2.weeklyHour === 18 && s2.timezone === 'Europe/Ljubljana' && s2.embedChannels.join() === 'c1,c2' && s2.challengeChannelId === 'ch9');
+check('settings roundtrip: challenge nudges', s2.challengeNudgeEnabled === false && s2.challengeNudgeIdleHours === 12 && s2.challengeNudgeRepeatHours === 3 && s2.challengeNudgeText === 'Wake up {user}');
+const rawSettings = new DatabaseSync(join(dir, 'test.db'));
+rawSettings.prepare('UPDATE settings SET embed_channels = ? WHERE guild_id = ?').run('{not json', G);
+rawSettings.close();
+check('settings tolerate invalid embed_channels JSON', db.getSettings(G).embedChannels.length === 0);
 check('default leveling settings', s.levelingEnabled && s.levelupChannelId === null);
+
+// ---- challenge inactivity nudges ---------------------------------------
+const nudgeCfg = { enabled: true, idleHours: 24, repeatHours: 2, text: '' };
+const nudgeT0 = 10_000_000;
+const nudgeBase = nextNudge(null, { 1: 0 }, nudgeT0, nudgeCfg);
+check('nudge: first check only records a baseline', nudgeBase.nudge === null && nudgeBase.state.lastActiveAt === nudgeT0 && nudgeBase.state.lastNudgeAt === null && nudgeBase.state.nudgeCount === 0);
+const nudge23 = nextNudge(nudgeBase.state, { 1: 0 }, nudgeT0 + 23 * HOUR_MS, nudgeCfg);
+check('nudge: nothing after 23 idle hours', nudge23.nudge === null && nudge23.state.lastActiveAt === nudgeT0);
+const nudge24 = nextNudge(nudgeBase.state, { 1: 0 }, nudgeT0 + 24 * HOUR_MS, nudgeCfg);
+check('nudge: first ping after 24 idle hours', nudge24.nudge?.count === 1 && nudge24.nudge?.idleMs === 24 * HOUR_MS && nudge24.state.lastNudgeAt === nudgeT0 + 24 * HOUR_MS && nudge24.state.lastActiveAt === nudgeT0);
+const nudge25 = nextNudge(nudge24.state, { 1: 0 }, nudgeT0 + 25 * HOUR_MS, nudgeCfg);
+check('nudge: no double ping before the repeat window', nudge25.nudge === null && nudge25.state.nudgeCount === 1);
+const nudge26 = nextNudge(nudge24.state, { 1: 0 }, nudgeT0 + 26 * HOUR_MS, nudgeCfg);
+check('nudge: repeats after 2 hours with an incremented count', nudge26.nudge?.count === 2 && nudge26.state.lastNudgeAt === nudgeT0 + 26 * HOUR_MS);
+const nudgeMoved = nextNudge(nudge24.state, { 1: 7 }, nudgeT0 + 27 * HOUR_MS, nudgeCfg);
+check('nudge: progress clears the idle timer and the count', nudgeMoved.nudge === null && nudgeMoved.state.lastActiveAt === nudgeT0 + 27 * HOUR_MS && nudgeMoved.state.lastNudgeAt === null && nudgeMoved.state.nudgeCount === 0 && nudgeMoved.state.snapshot[1] === 7);
+const nudgePrev = nextNudge(nudgeBase.state, { 1: 5 }, nudgeT0 + HOUR_MS, nudgeCfg);
+const nudgeDown = nextNudge(nudgePrev.state, { 1: 4 }, nudgeT0 + 24 * HOUR_MS, nudgeCfg);
+check('nudge: a decrease does not count as progress', nudgeDown.nudge === null && nudgeDown.state.lastActiveAt === nudgeT0 + HOUR_MS && nudgeDown.state.snapshot[1] === 4);
+check('snapshotMoved: increases only, per goal', snapshotMoved({ 1: 5 }, { 1: 5, 2: 0 }) === false && snapshotMoved({ 1: 5 }, { 1: 4 }) === false && snapshotMoved({ 1: 5 }, { 1: 6 }) === true && snapshotMoved({}, { 3: 1 }) === true);
+check('parseSnapshot: numbers only, malformed -> empty', JSON.stringify(parseSnapshot('{"2":5,"x":3,"1":"a","0":9}')) === '{"2":5}' && JSON.stringify(parseSnapshot('nope')) === '{}' && JSON.stringify(parseSnapshot('[1]')) === '{}' && JSON.stringify(parseSnapshot(null)) === '{}');
+check('parseNudgeText: trims, caps and falls back', parseNudgeText('  hi there  ') === 'hi there' && parseNudgeText('   ') === DEFAULT_NUDGE_TEXT && parseNudgeText(null) === DEFAULT_NUDGE_TEXT && parseNudgeText('x'.repeat(600)).length === 500);
+check('parseNudgeSettings: clamps hours, keeps booleans and text', JSON.stringify(parseNudgeSettings({ enabled: '1', idleHours: '200', repeatHours: '0', text: ' yo ' })) === JSON.stringify({ enabled: true, idleHours: 168, repeatHours: 1, text: 'yo' }) &&
+  JSON.stringify(parseNudgeSettings({ enabled: 0, idleHours: 'x', repeatHours: 99 }, nudgeCfg)) === JSON.stringify({ enabled: false, idleHours: 24, repeatHours: 24, text: '' }));
+const nudgeRendered = renderNudgeText('{user} · {name} · {challenge} · {goals} · {hours}h · #{count}', { userId: 'u1', name: 'Ann', challenge: 'Push-ups', goals: 'Push-ups 120', hours: 26, count: 2 });
+check('renderNudgeText: placeholders and mention', nudgeRendered === '<@u1> · Ann · Push-ups · Push-ups 120 · 26h · #2');
+check('renderNudgeText: empty template uses the default, output capped', renderNudgeText('', { userId: 'u1', name: 'A', challenge: 'C', goals: 'g', hours: 1, count: 1 }).includes('<@u1>') && renderNudgeText('x'.repeat(3000), { userId: 'u1', name: 'A', challenge: 'C', goals: 'g', hours: 1, count: 1 }).length === 1900);
+const nudgeChallenge = db.createChallenge({ guildId: G, name: 'Nudge test', description: '', metric: 'messages', activityName: null, target: 0, startsAt: now, endsAt: now + 86_400_000, channelId: 'c1', rewardRoleId: null, createdBy: 'alice' }, now);
+db.saveChallengeNudge({ challengeId: nudgeChallenge.id, userId: 'alice', lastActiveAt: now, lastNudgeAt: null, nudgeCount: 0, snapshot: '{"1":2}' });
+const nudgeRow = db.challengeNudges(nudgeChallenge.id).find((r) => r.userId === 'alice');
+check('nudge DB: row roundtrip', nudgeRow?.lastActiveAt === now && nudgeRow?.lastNudgeAt === null && nudgeRow?.snapshot === '{"1":2}');
+db.saveChallengeNudge({ challengeId: nudgeChallenge.id, userId: 'alice', lastActiveAt: now, lastNudgeAt: now + 1000, nudgeCount: 1, snapshot: '{}' });
+const nudgeUpsert = db.challengeNudges(nudgeChallenge.id);
+check('nudge DB: upsert keeps one row per member', nudgeUpsert.length === 1 && nudgeUpsert[0]?.lastNudgeAt === now + 1000 && nudgeUpsert[0]?.nudgeCount === 1);
+check('nudge DB: delete removes one member', db.deleteChallengeNudge(nudgeChallenge.id, 'alice') && db.challengeNudges(nudgeChallenge.id).length === 0);
+db.saveChallengeNudge({ challengeId: nudgeChallenge.id, userId: 'alice', lastActiveAt: now, lastNudgeAt: null, nudgeCount: 0, snapshot: '{}' });
+db.saveChallengeNudge({ challengeId: nudgeChallenge.id, userId: 'bob', lastActiveAt: now, lastNudgeAt: null, nudgeCount: 0, snapshot: '{}' });
+db.clearChallengeNudges(nudgeChallenge.id);
+check('nudge DB: clear empties the challenge; deleting the challenge cascades', db.challengeNudges(nudgeChallenge.id).length === 0);
+db.saveChallengeNudge({ challengeId: nudgeChallenge.id, userId: 'alice', lastActiveAt: now, lastNudgeAt: null, nudgeCount: 0, snapshot: '{}' });
+db.deleteChallenge(nudgeChallenge.id);
+check('nudge DB: deleting the challenge removes its nudge rows', db.challengeNudges(nudgeChallenge.id).length === 0);
+check('nudge event label and text', CHALLENGE_EVENT_LABELS.nudge === 'Nudged' && challengeEventText('nudge', 'Ann', '#2 · 26h idle') === 'Ann nudged · #2 · 26h idle');
 
 // ---- leveling (MEE6-style XP) ------------------------------------------
 check('level thresholds', totalXpForLevel(0) === 0 && totalXpForLevel(1) === 100 && totalXpForLevel(2) === 300 && totalXpForLevel(3) === 600);
@@ -272,6 +326,19 @@ const voiceLucky = db.openVoiceSessions(G).find((r) => r.userId === 'voiceLucky'
 const vUp = voiceLucky ? awardVoiceXp(db, G, 'voiceLucky', voiceLucky, now + 600_000) : null;
 check('voice xp level-up detected at the crossing', vUp !== null && vUp.leveledUp && vUp.newLevel === 1 && vUp.xp === 105, JSON.stringify(vUp));
 check('voice xp needs 2+ members', !voiceXpEligible(0) && !voiceXpEligible(1) && voiceXpEligible(2) && voiceXpEligible(3));
+{
+  const hc = humansPerChannel([
+    { channelId: 'v1', bot: false },
+    { channelId: 'v1', bot: true },
+    { channelId: 'v1', bot: false },
+    { channelId: null, bot: false },
+    { channelId: 'v2', bot: false },
+    { channelId: 'v3', bot: true },
+  ]);
+  check('humansPerChannel: bots and null channels excluded', hc.get('v1') === 2 && !hc.has('v3') && hc.size === 2);
+  check('humansPerChannel: channels counted separately', hc.get('v2') === 1);
+  check('humansPerChannel: empty input -> empty map', humansPerChannel([]).size === 0);
+}
 // solo time is not banked: the elapsed block is skipped without XP
 db.recordVoiceState(G, 'voiceSolo', 'vcSolo', now);
 const soloOpen = db.openVoiceSessions(G).find((r) => r.userId === 'voiceSolo');
@@ -489,7 +556,18 @@ check('weekly shows level tags', JSON.stringify(weeklyLvl.components.map((c) => 
       awJson.includes('<@lurker> — **100** reactions') && awText.includes('<@one> — **1** reaction') && !awText.includes('1 reactions'),
   );
   const awEmpty = JSON.stringify(weeklyEmpty.components.map((c) => c.toJSON()));
-  check('weekly awards empty renders dashes', awEmpty.includes('### 🏅 Awards') && awEmpty.includes('most reactions per message\\n—\\n\\n**👀'));
+  const awEmptyText = awardsText([], []);
+  check(
+    'weekly awards empty renders dashes',
+    awEmpty.includes('### 🏅 Awards') && awEmpty.includes('most reactions per message\\n—\\n\\n**👀') &&
+      awEmptyText.includes('**📸 Photographer** · most images sent\n—\n\n**📣 Influencer** · most social links\n—'),
+  );
+  const awMedia = awardsText([], [], [{ userId: 'u1', count: 4 }], [{ userId: 'u2', count: 2 }]);
+  check(
+    'weekly awards: photographer and influencer lines',
+    awMedia.includes('**📸 Photographer** · most images sent\n<@u1> — **4**\n\n**📣 Influencer** · most social links\n<@u2> — **2**'),
+    awMedia,
+  );
 }
 
 // Leaderboard + activity cards (Components V2)
@@ -855,7 +933,15 @@ rmSync(dir, { recursive: true, force: true });
   // real HTTP route through the Hono app
   process.env.DISCORD_TOKEN ??= 't'; process.env.CLIENT_ID ??= 'c'; process.env.CLIENT_SECRET ??= 's'; process.env.GUILD_ID ??= 'gd';
   process.env.DASHBOARD_URL ??= 'http://localhost:3000'; process.env.SESSION_SECRET ??= 'x';
-  const { createWebApp, botAvatarTarget } = await import('./web/server.js');
+  const { createWebApp, botAvatarTarget, sessionState } = await import('./web/server.js');
+  {
+    const REC = 15 * 60_000;
+    const sess = { expiresAt: 10_000_000, checkedAt: 1_000_000 };
+    check('sessionState: fresh session is valid', sessionState(sess, 1_000_000 + REC, REC) === 'valid');
+    check('sessionState: needs a recheck after the interval', sessionState(sess, 1_000_000 + REC + 1, REC) === 'recheck');
+    check('sessionState: never-checked (restored) session is rechecked', sessionState({ expiresAt: 10_000_000, checkedAt: 0 }, 2_000_000, REC) === 'recheck');
+    check('sessionState: expired exactly at and after expiresAt', sessionState(sess, 10_000_000, REC) === 'expired' && sessionState(sess, 10_000_001, REC) === 'expired' && sessionState(sess, 9_999_999, REC) !== 'expired');
+  }
   const wdb = new BotDatabase(join(fsDir, 'web.db'));
   wdb.saveFreeSettings(fs0);
   const wsent: unknown[] = [];
@@ -895,6 +981,20 @@ rmSync(dir, { recursive: true, force: true });
   {
     const { config: cfg } = await import('./config.js');
     const dClient = { guilds: { cache: new Map() }, users: { cache: new Map() }, ws: { ping: 7 } } as never;
+    // Restored sessions are rechecked on first use: answer Discord's admin check from a stub
+    // (token 'gone' is rejected, 'down' simulates an outage); other URLs pass through.
+    const realFetch = globalThis.fetch;
+    let discordCalls = 0;
+    globalThis.fetch = (async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+      const url = String(input);
+      if (!url.startsWith('https://discord.com/api/users/@me')) return realFetch(input, init);
+      discordCalls++;
+      const auth = new Headers(init?.headers).get('authorization');
+      if (auth === 'Bearer down') return new Response('unavailable', { status: 503 });
+      if (auth === 'Bearer gone') return new Response('unauthorized', { status: 401 });
+      if (url.endsWith('/users/@me')) return Response.json({ id: 'uview', username: 'v' });
+      return Response.json({ roles: [], permissions: '8' });
+    }) as typeof fetch;
     wdb.saveWebSession({ sid: 'sv1', userId: 'uview', username: 'Viewer <i>', avatar: '', accessToken: 't', createdAt: now, expiresAt: now + D });
     const dash = createWebApp(dClient, wdb, { freestuffPublicKey: null });
     const cookie = `sid=sv1.${createHmac('sha256', cfg.sessionSecret).update('sv1').digest('hex')}`;
@@ -921,6 +1021,31 @@ rmSync(dir, { recursive: true, force: true });
     check('route: unauthenticated /dashboard/live -> 401 json, not a redirect', liveAnon.status === 401 && (liveAnon.headers.get('content-type') ?? '').includes('application/json') && liveAnon.headers.get('location') === null);
     const setAnon = await get('/dashboard/settings', false);
     check('route: unauthenticated /dashboard/settings -> login', setAnon.status === 302 && setAnon.headers.get('location') === '/login');
+
+    // session recheck: demoted/revoked sessions are dropped, outages keep them
+    {
+      const sign = (sid: string) => createHmac('sha256', cfg.sessionSecret).update(sid).digest('hex');
+      const mk = (sid: string, token: string) => wdb.saveWebSession({ sid, userId: `u-${sid}`, username: sid, avatar: '', accessToken: token, createdAt: now, expiresAt: now + D });
+      mk('sg1', 'gone');
+      mk('sd1', 'down');
+      mk('sx1', 'ok');
+      wdb.saveWebSession({ sid: 'sx2', userId: 'u-sx2', username: 'sx2', avatar: '', accessToken: 'ok', createdAt: now - 2 * D, expiresAt: now - 1 });
+      const recheckApp = createWebApp(dClient, wdb, { freestuffPublicKey: null });
+      const req = (sid: string, path = '/dashboard/settings') => recheckApp.request(path, { headers: { cookie: `sid=${sid}.${sign(sid)}` } });
+      const gone = await req('sg1');
+      check('session recheck: rejected token -> redirect to login and row deleted', gone.status === 302 && gone.headers.get('location') === '/login' && !wdb.loadWebSessions().some((s) => s.sid === 'sg1'));
+      const down = await req('sd1');
+      check('session recheck: Discord outage keeps the session', down.status === 200 && wdb.loadWebSessions().some((s) => s.sid === 'sd1'));
+      const before = discordCalls;
+      await Promise.all([req('sx1'), req('sx1'), req('sx1')]);
+      const burst = discordCalls - before;
+      await req('sx1');
+      check('session recheck: concurrent requests share one check, then no recheck until due', burst === 2 && discordCalls - before === 2, `calls=${discordCalls - before}`);
+      const liveGone = await recheckApp.request('/dashboard/live?view=overview', { headers: { cookie: `sid=sg1.${sign('sg1')}` } });
+      check('session recheck: dropped session stays rejected (json 401)', liveGone.status === 401);
+      check('session expiry: expired rows are not restored', (await req('sx2')).status === 302);
+      for (const sid of ['sg1', 'sd1', 'sx1', 'sx2']) wdb.deleteWebSession(sid); // keep the shared test DB clean for the web-session tests
+    }
 
     for (const [messageId, reactorId] of [['em1', 'bob'], ['em1', 'carol'], ['em2', 'bob']] as const) {
       wdb.recordReaction({ guildId: cfg.guildId, channelId: 'c1', messageId, authorId: 'alice', reactorId, emojiKey: '🎯', emojiLabel: '🎯', ts: now });
@@ -959,17 +1084,20 @@ rmSync(dir, { recursive: true, force: true });
     const liveEmojiRes = await get('/dashboard/live?view=emojis');
     check('route: /dashboard/live?view=emojis is gone', liveEmojiRes.status === 400);
 
-    const p1 = await postForm('/settings', 'weeklyEnabled=1&monthlyEnabled=1&statsChannel=c1&weeklyDay=3&weeklyHour=18&timezone=Europe%2FLjubljana&embedChannels=c1&embedChannels=c2&levelingEnabled=1&levelupChannel=&challengeChannel=ch5');
+    const p1 = await postForm('/settings', 'weeklyEnabled=1&monthlyEnabled=1&statsChannel=c1&weeklyDay=3&weeklyHour=18&timezone=Europe%2FLjubljana&embedChannels=c1&embedChannels=c2&levelingEnabled=1&levelupChannel=&challengeChannel=ch5&challengeNudgeEnabled=1&challengeNudgeIdleHours=12&challengeNudgeRepeatHours=3&challengeNudgeText=Wake+up+%7Buser%7D');
     const saved = wdb.getSettings(cfg.guildId);
     check('route: POST /settings saves and redirects to the settings page', p1.status === 302 && p1.headers.get('location') === '/dashboard/settings?saved=1' && saved.weeklyDay === 3 && saved.weeklyHour === 18 && saved.statsChannelId === 'c1' && saved.embedChannels.join() === 'c1,c2' && saved.levelingEnabled && saved.levelupChannelId === null && saved.challengeChannelId === 'ch5');
+    check('route: POST /settings saves the challenge nudge fields', saved.challengeNudgeEnabled === true && saved.challengeNudgeIdleHours === 12 && saved.challengeNudgeRepeatHours === 3 && saved.challengeNudgeText === 'Wake up {user}');
     check('route: POST /settings stores monthlyEnabled', saved.monthlyEnabled === true && saved.weeklyEnabled === true);
-    await postForm('/settings', 'weeklyEnabled=1&statsChannel=c1&weeklyDay=3&weeklyHour=18&timezone=Europe%2FLjubljana');
-    check('route: unchecked monthly toggle saves false', wdb.getSettings(cfg.guildId).monthlyEnabled === false && wdb.getSettings(cfg.guildId).weeklyEnabled === true);
-    check('route: POST /settings without the challenge field keeps the saved channel', wdb.getSettings(cfg.guildId).challengeChannelId === 'ch5');
+    await postForm('/settings', 'weeklyEnabled=1&statsChannel=c1&weeklyDay=3&weeklyHour=18&timezone=Europe%2FLjubljana&challengeNudgeText=');
+    const partial = wdb.getSettings(cfg.guildId);
+    check('route: unchecked monthly toggle saves false', partial.monthlyEnabled === false && partial.weeklyEnabled === true);
+    check('route: POST /settings without the challenge field keeps the saved channel', partial.challengeChannelId === 'ch5');
+    check('route: POST /settings keeps nudge hours, disables the unchecked toggle and blanks back to the default text', partial.challengeNudgeIdleHours === 12 && partial.challengeNudgeRepeatHours === 3 && partial.challengeNudgeEnabled === false && partial.challengeNudgeText === DEFAULT_NUDGE_TEXT, JSON.stringify({ idle: partial.challengeNudgeIdleHours, repeat: partial.challengeNudgeRepeatHours, enabled: partial.challengeNudgeEnabled, text: partial.challengeNudgeText }));
     const p2 = await postForm('/free-settings', 'channel=&pingRole=&stores=steam&includeBeta=1');
     check('route: POST /free-settings redirects to #free', p2.status === 302 && p2.headers.get('location') === '/dashboard/settings?freeSaved=1#free' && wdb.getFreeSettings(cfg.guildId).includeBeta === true && wdb.getFreeSettings(cfg.guildId).stores.join() === 'steam');
-    const p3 = await postForm('/builder-settings', 'chatEnabled=1&chatModel=opencode-go%2Fa&chatDecisionModel=opencode-go%2Fb&chatLanguages=English&model=opencode-go%2Fc&maxParallelBuilds=2&limitThreshold=90');
-    check('route: POST /builder-settings redirects to #builder', p3.status === 302 && p3.headers.get('location') === '/dashboard/settings?builderSaved=1#builder' && wdb.getBuilderSettings().limitThreshold === 90 && wdb.getBuilderSettings().maxParallelBuilds === 2);
+    const p3 = await postForm('/builder-settings', 'chatEnabled=1&chatModel=opencode-go%2Fa&chatDecisionModel=opencode-go%2Fb&chatLanguages=English&model=opencode-go%2Fc&maxParallelBuilds=2&limitThreshold=90&chatSteps=0&planSteps=250&buildSteps=400');
+    check('route: POST /builder-settings redirects to #builder', p3.status === 302 && p3.headers.get('location') === '/dashboard/settings?builderSaved=1#builder' && wdb.getBuilderSettings().limitThreshold === 90 && wdb.getBuilderSettings().maxParallelBuilds === 2 && wdb.getBuilderSettings().chatSteps === 0 && wdb.getBuilderSettings().planSteps === 250 && wdb.getBuilderSettings().buildSteps === 400);
     const p4 = await postForm('/builder-settings', 'model=not-a-model-ref');
     check('route: POST /builder-settings error flag keeps the anchor', p4.status === 302 && /^\/dashboard\/settings\?builderError=.+#builder$/.test(p4.headers.get('location') ?? ''), p4.headers.get('location') ?? '');
     const p5 = await postForm('/weekly/send-now', '');
@@ -1195,6 +1323,140 @@ rmSync(dir, { recursive: true, force: true });
   );
   check('youSection: no level row without xp', !youNoXp.includes('levelrow') && !youNoXp.includes('progressbar'));
 
+  // ---- history: completed periods, deltas, page ----
+  {
+    const HN = Date.UTC(2026, 11, 3, 12); // Thursday 3 Dec 2026
+    const weeks = historyPeriods('week', 'UTC', Date.UTC(2026, 10, 4), HN); // history starts Wed 4 Nov
+    check(
+      'historyPeriods weeks: completed only, newest first, partial oldest period',
+      weeks.map((p) => p.key).join() === '2026-11-23,2026-11-16,2026-11-09,2026-11-02' &&
+        weeks[0]!.label === '23 Nov – 29 Nov 2026' && weeks[0]!.short === '23 Nov' && weeks[3]!.key === '2026-11-02',
+      JSON.stringify(weeks),
+    );
+    const months = historyPeriods('month', 'UTC', Date.UTC(2026, 8, 15), HN);
+    check(
+      'historyPeriods months: completed only, newest first, partial oldest month',
+      months.map((p) => p.key).join() === '2026-11,2026-10,2026-09' && months[0]!.label === 'November 2026' && months[0]!.short === 'Nov 26',
+      JSON.stringify(months),
+    );
+    check(
+      'historyPeriods: empty with no data or when data starts in the current period',
+      historyPeriods('week', 'UTC', null, HN).length === 0 &&
+        historyPeriods('week', 'UTC', Date.UTC(2026, 11, 1), HN).length === 0 &&
+        historyPeriods('month', 'UTC', Date.UTC(2026, 11, 1), HN).length === 0,
+    );
+    check(
+      'historyPeriod: real Monday only, completed only, valid month only',
+      historyPeriod('week', 'UTC', '2026-11-23', HN)?.label === '23 Nov – 29 Nov 2026' &&
+        historyPeriod('week', 'UTC', '2026-11-24', HN) === null &&
+        historyPeriod('week', 'UTC', '2026-13-01', HN) === null &&
+        historyPeriod('week', 'UTC', '2026-11-30', HN) === null &&
+        historyPeriod('month', 'UTC', '2026-11', HN)?.label === 'November 2026' &&
+        historyPeriod('month', 'UTC', '2026-12', HN) === null &&
+        historyPeriod('month', 'UTC', '2026-13', HN) === null,
+    );
+    check('deltaPercent: percent change, null without a baseline', deltaPercent(150, 100) === 50 && deltaPercent(50, 100) === -50 && deltaPercent(1, 0) === null && deltaPercent(0, 0) === null);
+    check('historyHref: kind, key and page', historyHref('week') === '/dashboard/history?kind=week' && historyHref('month', '2026-11', 2) === '/dashboard/history?kind=month&key=2026-11&page=2' && historyHref('week', '2026-11-23', 1) === '/dashboard/history?kind=week&key=2026-11-23');
+
+    const selected = historyPeriod('week', 'UTC', '2026-11-23', HN);
+    const histData: HistoryPageData = {
+      kind: 'week', page: 2, pages: 3, pageSize: 20, total: 41,
+      rows: [{ key: '2026-11-23', label: '23 Nov – 29 Nov 2026', messages: 120, members: 6 }],
+      selected,
+      previous: historyPeriod('week', 'UTC', '2026-11-16', HN),
+      next: null,
+      current: { messages: 120, members: 6, reactions: 30, voiceMs: 5 * 3_600_000 },
+      deltas: { messages: 20, members: null, reactions: -10, voiceMs: 0 },
+      busiestDay: { label: 'Sat 28', count: 40 },
+      topUsers: [{ userId: 'u<1>', messages: 120 }],
+      topChannels: [{ channelId: 'c1', count: 90 }],
+      members: { 'u<1>': { name: '<b>evil</b>', avatar: null } },
+      channelNames: { c1: 'gen<eral>' },
+      days: Array.from({ length: 7 }, (_, i) => ({ label: `D${i}`, count: i * 5 })),
+      heatmap: null,
+      weekly: {
+        week: { start: selected!.start, end: selected!.end, key: selected!.key },
+        timeZone: 'UTC', weekTotal: 120, weekReactions: 30, activeMembers: 6, total: 500,
+        topMessagers: [], xpByUser: {}, topChannels: [], topGiven: [], topReceived: [], perDay: [],
+        crowdPleasers: [{ userId: 'u<1>', messages: 120, received: 30, given: 5, ratio: 2.5 }],
+        silentSpectators: [{ userId: 'u<1>', messages: 3, received: 1, given: 9 }],
+        photographers: [{ userId: 'u<1>', count: 3 }],
+        influencers: [{ userId: 'u<1>', count: 2 }],
+        topVoice: [{ userId: 'u<1>', ms: 90 * 60_000 }],
+        guildIconUrl: null,
+      },
+      monthly: null,
+      trend: [{ key: '2026-11-23', label: '23 Nov', messages: 120 }],
+      timezone: 'UTC',
+      user: { username: 'Two', avatar: null },
+    };
+    const hHtml = historyPage(histData, HN);
+    check(
+      'historyPage: nav active, period links, pager and adjacent navigation',
+      hHtml.includes('href="/dashboard/history" aria-current="page"') &&
+        hHtml.includes('/dashboard/history?kind=week&amp;key=2026-11-23') &&
+        hHtml.includes('/dashboard/history?kind=month') &&
+        hHtml.includes('Page 2 of 3') && hHtml.includes('page=3') &&
+        hHtml.includes('href="/dashboard/history?kind=week&amp;key=2026-11-16">← Older</a>') &&
+        hHtml.includes('<span class="pager-btn" aria-disabled="true">Newer →</span>'),
+    );
+    check(
+      'historyPage: names and labels escaped, KPIs and bars rendered',
+      hHtml.includes('&lt;b&gt;evil&lt;/b&gt;') && !hHtml.includes('<b>evil</b>') && hHtml.includes('gen&lt;eral&gt;') &&
+        hHtml.includes('+20.0% vs previous') && hHtml.includes('no previous period') && hHtml.includes('Sat 28') &&
+        (hHtml.match(/class="hist-bar"/g) ?? []).length === 8,
+    );
+    check(
+      'historyPage: week detail shows the four awards with escaped names',
+      hHtml.includes('Awards · 23 Nov – 29 Nov 2026') && ['🎭 Crowd pleaser', '👀 Silent spectator', '📸 Photographer', '📣 Influencer'].every((t) => hHtml.includes(t)) &&
+        hHtml.includes('2.5 per msg') && hHtml.includes('&lt;b&gt;evil&lt;/b&gt;') && !hHtml.includes('<b>evil</b>'),
+    );
+    const grid = Array.from({ length: 7 }, () => new Array<number>(24).fill(0));
+    grid[0]![10] = 5;
+    const monthData: NonNullable<HistoryPageData['monthly']> = {
+      guildId: 'G', month: { start: Date.UTC(2026, 10, 1), end: Date.UTC(2026, 11, 1), key: '2026-11' }, timeZone: 'UTC',
+      monthTotal: 120, monthReactions: 30, activeMembers: 6, voiceMs: 3_600_000, total: 400,
+      topMessagers: [], xpByUser: {}, topChannels: [], topGiven: [{ userId: 'u<1>', count: 5 }], topReceived: [], topVoice: [{ userId: 'u<1>', ms: 3_600_000 }], perDay: [], heatmap: grid,
+      topMessage: { messageId: 'm1', channelId: 'c1', authorId: 'u<1>', count: 7 },
+      crowdPleasers: [], silentSpectators: [], biggestFans: [], nightOwls: [], earlyBirds: [], starters: [], streaks: [], buddies: [], novelists: [], oneWorders: [], typoKings: [], photographers: [], influencers: [], guildIconUrl: null,
+    };
+    const monthHtml = historyPage(
+      {
+        ...histData, kind: 'month', page: 1, pages: 1, total: 1, rows: [], selected: historyPeriod('month', 'UTC', '2026-11', HN),
+        previous: null, next: null, weekly: null, monthly: monthData, heatmap: grid, days: Array.from({ length: 30 }, (_, i) => ({ label: String(i + 1), count: i })), trend: [],
+      },
+      HN,
+    );
+    check(
+      'historyPage: month heatmap has 168 cells and the month tab is active',
+      (monthHtml.match(/class="hist-cell/g) ?? []).length === 168 &&
+        monthHtml.includes('<span class="tab" aria-current="page">Months</span>') &&
+        monthHtml.includes('November 2026') && monthHtml.includes('weekday × hour'),
+    );
+    check(
+      'historyPage: month detail shows Message of the month, its jump link and the award heading',
+      monthHtml.includes('Awards · November 2026') && monthHtml.includes('Message of the month') &&
+        monthHtml.includes('https://discord.com/channels/G/c1/m1') && monthHtml.includes('Busiest day'),
+    );
+
+    const weekGroups = weekAwardGroups(histData.weekly!, { 'u<1>': { name: '<b>evil</b>', avatar: null } });
+    const weekGrid = awardsGrid(weekGroups);
+    check(
+      'weekAwardGroups/awardsGrid: four titled groups, formatted values, escaped names',
+      weekGroups.length === 4 && weekGroups.every((g) => g.lines.length === 1) && weekGrid.includes('2.5 per msg') &&
+        weekGrid.includes('9 reactions') && weekGrid.includes('3 images') && weekGrid.includes('2 links') &&
+        weekGrid.includes('&lt;b&gt;evil&lt;/b&gt;') && !weekGrid.includes('<b>evil</b>'),
+    );
+    const monthGroups = monthAwardGroups(monthData, { 'u<1>': { name: '<b>evil</b>', avatar: null } }, 'G');
+    const monthGrid = awardsGrid(monthGroups);
+    check(
+      'monthAwardGroups/awardsGrid: all award groups, jump link, dash for empty groups',
+      monthGroups.length === 14 && monthGrid.includes('https://discord.com/channels/G/c1/m1') && monthGrid.includes('Message of the month') &&
+        monthGrid.includes('&lt;b&gt;evil&lt;/b&gt;') && (monthGrid.match(/—/g) ?? []).length >= 13,
+    );
+    check('awardsGrid: an empty group shows a dash', awardsGrid([{ title: 'Empty', subtitle: 'nothing', lines: [] }]).includes('—'));
+  }
+
   // ---- dashboard shell, settings page, favicon, deployment pill ----
   const T = 1_800_000_000_000;
   const emptyYouData = { allRank: null, currentWeekRank: null, lastWeekRank: null, xp: null, stats: { userId: 'u2', messages: 0, firstTs: null, lastTs: null }, reactions: { given: 0, received: 0 }, voice: { totalMs: 0, sessions: 0 }, activityMs: 0, topActivities: [], topVoice: [], emojiGiven: [], emojiReceived: [], nowPlaying: [], inVoice: null };
@@ -1300,7 +1562,7 @@ rmSync(dir, { recursive: true, force: true });
   check('chromeParts: deploy chip only when configured', Object.keys(chromeParts(null, T)).length === 0 && chromeParts({ ok: false, error: 'x' }, T)['live-deploy']!.includes('Deploy status unavailable') && !dashboardPage({ ...ovData, deploy: null }, T).includes('id="live-deploy"'));
 
   const setData: SettingsPageData = {
-    settings: { guildId: G, statsChannelId: 'c2', weeklyEnabled: true, weeklyDay: 3, weeklyHour: 18, timezone: 'Europe/Ljubljana', embedChannels: ['c1'], levelingEnabled: false, levelupChannelId: null, monthlyEnabled: true, challengeChannelId: 'c1' },
+    settings: { guildId: G, statsChannelId: 'c2', weeklyEnabled: true, weeklyDay: 3, weeklyHour: 18, timezone: 'Europe/Ljubljana', embedChannels: ['c1'], levelingEnabled: false, levelupChannelId: null, monthlyEnabled: true, challengeChannelId: 'c1', challengeNudgeEnabled: false, challengeNudgeIdleHours: 12, challengeNudgeRepeatHours: 3, challengeNudgeText: '' },
     challengeChannels: [{ id: 'c1', name: 'general' }, { id: 'c2', name: 'challenges' }],
     channels: [{ id: 'c1', name: 'general' }, { id: 'c2', name: 'bots <b>' }],
     user: { username: 'Two', avatar: null },
@@ -1311,7 +1573,7 @@ rmSync(dir, { recursive: true, force: true });
     free: { settings: { guildId: G, channelId: 'c1', pingRoleId: 'r1', stores: ['steam'], includeDlc: false, includeBeta: true, includeMobile: false }, roles: [{ id: 'r1', name: 'Gamers' }], webhookEnabled: false, postedCount: 3, flash: null },
     color: { channelId: 'c2', roles: [{ id: 'r1', name: 'Gamers' }, { id: 'cr1', name: 'Red <x>' }], selected: ['cr1'], posted: 1, canManage: true, flash: null },
     builder: {
-      settings: { enabled: true, model: 'opencode-go/m"1', chatEnabled: false, chatModel: 'opencode-go/c', chatDecisionModel: 'opencode-go/d', chatLanguages: ['Slovenian', 'English'], maxParallelBuilds: 2, limitThreshold: 90 },
+      settings: { enabled: true, model: 'opencode-go/m"1', chatEnabled: false, chatModel: 'opencode-go/c', chatDecisionModel: 'opencode-go/d', chatLanguages: ['Slovenian', 'English'], maxParallelBuilds: 2, limitThreshold: 90, chatSteps: 25, planSteps: 50, buildSteps: 0 },
       passwordSet: true,
       agent: { reachable: true, version: '2.4.1', error: null, limits: { rolling: { percent: 12.4, limited: false, resetsAt: T }, weekly: { percent: 80, limited: false, resetsAt: T }, monthly: { percent: 97, limited: true, resetsAt: T } } },
       flash: null,
@@ -1335,6 +1597,10 @@ rmSync(dir, { recursive: true, force: true });
       general.includes('name="levelingEnabled" value="1">') &&
       general.includes('<select id="levelupChannel" name="levelupChannel"') && general.includes('<option value="">— silent —</option>') &&
       general.includes('<select id="challengeChannel" name="challengeChannel"') && general.includes('<option value="c1" selected>#general</option>') &&
+      general.includes('name="challengeNudgeEnabled" value="1">') && !general.includes('name="challengeNudgeEnabled" value="1" checked') &&
+      general.includes('<input type="number" id="challengeNudgeIdleHours" name="challengeNudgeIdleHours" min="1" max="168" step="1" inputmode="numeric" value="12"') &&
+      general.includes('<input type="number" id="challengeNudgeRepeatHours" name="challengeNudgeRepeatHours" min="1" max="24" step="1" inputmode="numeric" value="3"') &&
+      general.includes('name="challengeNudgeText" value="Hey {user}, {challenge} called.') && general.includes('Empty uses the default text.') &&
       (general.match(/type="submit"/g) ?? []).length === 3 &&
       general.includes('form="send-now-form"') && general.includes('confirm(') &&
       setHtmlV.includes('<form id="send-now-form" method="post" action="/weekly/send-now"></form>') &&
@@ -1374,6 +1640,8 @@ rmSync(dir, { recursive: true, force: true });
       aiForm.includes('name="chatLanguages" value="Slovenian, English"') && aiForm.includes('name="model" value="opencode-go/m&quot;1"') &&
       aiForm.includes('<input type="number" id="maxParallelBuilds" name="maxParallelBuilds" min="1" max="5" step="1"') && aiForm.includes('value="2"') &&
       aiForm.includes('<input type="number" id="limitThreshold" name="limitThreshold" min="50" max="100" step="1"') && aiForm.includes('value="90"') &&
+      aiForm.includes('<input type="number" id="chatSteps" name="chatSteps" min="0" max="1000" step="1" inputmode="numeric" value="25"') &&
+      aiForm.includes('id="planSteps" name="planSteps" min="0" max="1000" step="1" inputmode="numeric" value="50"') && aiForm.includes('id="buildSteps" name="buildSteps" min="0" max="1000" step="1" inputmode="numeric" value="0"') &&
       (aiForm.match(/class="meter"/g) ?? []).length === 3 && aiForm.includes('97% (limited)') && aiForm.includes('style="width:12%"') && aiForm.includes('left:90%') &&
       setHtmlV.includes('Agent server reachable (v2.4.1)') && setHtmlV.includes('OPENCODE_PASSWORD set'),
   );
@@ -1381,7 +1649,7 @@ rmSync(dir, { recursive: true, force: true });
     'settingsPage: section nav, labels tied to inputs, flash, no live polling without Dokploy',
     setHtmlV.includes('<nav class="secnav" aria-label="Settings sections">') &&
       ['weekly', 'embeds', 'leveling', 'challenge-posting', 'colors', 'free', 'builder'].every((id) => setHtmlV.includes(`<a href="#${id}">`) && setHtmlV.includes(` id="${id}"`)) &&
-      ['statsChannel', 'timezone', 'levelupChannel', 'challengeChannel', 'freeChannel', 'freeRole', 'chatModel', 'chatDecisionModel', 'chatLanguages', 'builderModel', 'maxParallelBuilds', 'limitThreshold'].every((id) => setHtmlV.includes(`<label for="${id}">`) && setHtmlV.includes(` id="${id}"`)) &&
+      ['statsChannel', 'timezone', 'levelupChannel', 'challengeChannel', 'challengeNudgeIdleHours', 'challengeNudgeRepeatHours', 'challengeNudgeText', 'freeChannel', 'freeRole', 'chatModel', 'chatDecisionModel', 'chatLanguages', 'chatSteps', 'builderModel', 'maxParallelBuilds', 'limitThreshold', 'planSteps', 'buildSteps'].every((id) => setHtmlV.includes(`<label for="${id}">`) && setHtmlV.includes(` id="${id}"`)) &&
       setHtmlV.includes('<div class="flash" role="status">Settings saved.</div>') && setHtmlV.includes("searchParams.delete('saved')") &&
       setHtmlV.includes('<a href="/dashboard/settings" aria-current="page">') && (setHtmlV.match(/<h1/g) ?? []).length === 1 &&
       !setHtmlV.includes('data-live=') && !setHtmlV.includes(LIVE_SCRIPT) && !setHtmlV.includes('id="livestat"'),
@@ -1455,15 +1723,56 @@ rmSync(dir, { recursive: true, force: true });
     chStep3NoTarget.includes('Squats · <b>no target</b>') && chStep3NoTarget.includes('<input type="hidden" name="target" value="0">'),
   );
 
+  const serDay = 86_400_000;
+  const serStart = Date.UTC(2027, 0, 5);
+  const serD0 = dayIndex(serStart);
+  check(
+    'challengeDays: clips at now, includes the whole end day once ended, empty before the start',
+    JSON.stringify(challengeDays(serStart, serStart + 3 * serDay, serStart + serDay + 3_600_000)) === JSON.stringify([serD0, serD0 + 1]) &&
+      challengeDays(serStart, serStart + 3 * serDay, serStart - 1).length === 0 &&
+      JSON.stringify(challengeDays(serStart, serStart + 3 * serDay, serStart + 10 * serDay)) === JSON.stringify([serD0, serD0 + 1, serD0 + 2]),
+  );
+  const serPoints = [
+    { userId: 'u1', ts: serStart + 1, value: 5 },
+    { userId: 'u1', ts: serStart + 2, value: 7 },
+    { userId: 'u1', ts: serStart + serDay + 1, value: 2 },
+    { userId: 'u2', ts: serStart, value: 4 },
+  ];
+  const serSum = bucketPoints(serPoints, 'sum');
+  const serMax = bucketPoints(serPoints, 'max');
+  check('bucketPoints: sums every set per user and UTC day, or keeps the best one', serSum.u1?.[serD0] === 12 && serSum.u1?.[serD0 + 1] === 2 && serSum.u2?.[serD0] === 4 && serMax.u1?.[serD0] === 7 && serMax.u1?.[serD0 + 1] === 2);
+  const serSplit = intervalsToDaily(
+    [
+      { userId: 'u1', start: serStart + 20 * 3_600_000, end: serStart + 26 * 3_600_000 },
+      { userId: 'u2', start: serStart - 5 * 3_600_000, end: serStart + 3_600_000 },
+    ],
+    serStart,
+    serStart + 2 * serDay,
+  );
+  check('intervalsToDaily: splits sessions at UTC midnights and clips them to the window', serSplit.u1?.[serD0] === 4 * 3_600_000 && serSplit.u1?.[serD0 + 1] === 2 * 3_600_000 && serSplit.u2?.[serD0] === 3_600_000);
+  const serCum = cumulativeSeries(serSum, [serD0, serD0 + 1, serD0 + 2], 'sum');
+  const serCumMax = cumulativeSeries(serMax, [serD0, serD0 + 1, serD0 + 2], 'max');
+  check(
+    'cumulativeSeries: running totals aligned to the challenge days',
+    JSON.stringify(serCum.u1) === JSON.stringify([12, 14, 14]) && JSON.stringify(serCum.u2) === JSON.stringify([4, 4, 4]) &&
+      JSON.stringify(serCumMax.u1) === JSON.stringify([7, 7, 7]) && Object.keys(serCum).length === 2,
+  );
+  const serSvg = progressChartSvg([0, 5, 12], { title: 'Ana <x>', target: 10, startLabel: '1 <Dec>', endLabel: '3 Dec', format: (v) => String(v) });
+  check(
+    'progressChartSvg: area, line, dashed target, escaped text and an accessible label',
+    serSvg.includes('class="ch-line"') && serSvg.includes('class="ch-area"') && serSvg.includes('class="ch-target"') && serSvg.includes('stroke-dasharray') &&
+      serSvg.includes('role="img"') && serSvg.includes('Ana &lt;x&gt;') && serSvg.includes('1 &lt;Dec&gt;') && !serSvg.includes('Ana <x>') &&
+      serSvg.includes('12 / 10') && !progressChartSvg([1, 2], { title: 'No target', target: 0, startLabel: 'a', endLabel: 'b', format: (v) => String(v) }).includes('ch-target'),
+  );
   const chDetail: ChallengeDetailData = {
     challenge: { id: 7, guildId: G, name: 'Skelce <x>', description: 'Do konca leta.', metric: 'messages', activityName: null, label: null, target: 500, startsAt: T - 1000, endsAt: T + 86_400_000, channelId: 'c1', messageId: 'm', threadId: null, rewardRoleId: 'r1', status: 'active', createdBy: 'admin <a>', createdAt: T, endedAt: null },
     status: 'active',
     tab: 'overview',
-    joined: 2,
+    joined: 4,
     goals: [
       {
         goal: { id: 11, challengeId: 7, metric: 'messages', activityName: null, label: null, target: 500, aggregation: 'sum', position: 0, createdAt: T },
-        rows: [{ userId: 'u1', name: 'Ana <x>', value: 120, rank: 1 }, { userId: 'u2', name: 'Bojan', value: 0, rank: 2 }],
+        rows: [{ userId: 'u1', name: 'Ana <x>', value: 120, rank: 1 }, { userId: 'u2', name: 'Bojan', value: 0, rank: 2 }, { userId: 'u3', name: 'Cena', value: 5, rank: 3 }, { userId: 'u4', name: 'David <y>', value: 0, rank: 4 }],
       },
       {
         goal: { id: 12, challengeId: 7, metric: 'pushups', activityName: null, label: null, target: 100, aggregation: 'max', position: 1, createdAt: T },
@@ -1475,6 +1784,18 @@ rmSync(dir, { recursive: true, force: true });
       },
     ],
     progress: { page: 1, pages: 2, pageSize: 10, total: 12 },
+    charts: {
+      days: [dayIndex(T - 1000), dayIndex(T - 1000) + 1],
+      byGoal: {
+        11: { u1: [10, 120], u2: [0, 0] },
+        12: { u1: [0, 80] },
+        13: { u1: [40, 40] },
+      },
+      members: [
+        { userId: 'u2', name: 'Bojan', rank: 2, share: 0.1 },
+        { userId: 'u1', name: 'Ana <x>', rank: 1, share: 0.8 },
+      ],
+    },
     entries: {
       rows: [
         { entry: { id: 9, challengeId: 7, goalId: 12, userId: 'u1', displayName: 'Ana <x>', value: 120, flagged: true, createdAt: T }, goal: { id: 12, challengeId: 7, metric: 'pushups', activityName: null, label: null, target: 100, aggregation: 'max', position: 1, createdAt: T } },
@@ -1498,6 +1819,7 @@ rmSync(dir, { recursive: true, force: true });
     timezone: 'UTC',
     roles: [{ id: 'r1', name: 'Champ' }],
     channelName: 'general',
+    createdByName: 'Admin <a>',
     canManageRoles: true,
     flash: { kind: 'saved', message: 'Challenge #7 ended.' },
     user: { username: 'Two', avatar: null },
@@ -1508,10 +1830,10 @@ rmSync(dir, { recursive: true, force: true });
     'challengeDetailPage: tabs with aria-current, per-goal overview, escaped names, actions, flash script',
     chDet.includes('aria-label="Challenge sections"') && chDet.includes('<span class="tab" aria-current="page">Overview</span>') &&
       chDet.includes('href="/dashboard/challenges/7?tab=progress"') && chDet.includes('href="/dashboard/challenges/7?tab=entries"') && chDet.includes('href="/dashboard/challenges/7?tab=activity"') &&
-      chDet.includes('Goal standings') && chDet.includes('Messages') && chDet.includes('Push-ups') && chDet.includes('Ana &lt;x&gt;') && chDet.includes('120 / 500') && chDet.includes('120 / 100') &&
+      chDet.includes('Goal standings') && chDet.includes('Messages') && chDet.includes('Push-ups') && chDet.includes('Ana &lt;x&gt;') && chDet.includes('David &lt;y&gt;') && chDet.includes('120 / 500') && chDet.includes('120 / 100') &&
       chDet.includes('class="ch-meta"') && (chDet.match(/<dt>/g) ?? []).length === 8 &&
       chDet.includes('@Champ') && chDet.includes('action="/challenge-reward"') && chDet.includes('id="challengeRewardRole"') &&
-      chDet.includes('action="/challenge-goal-add"') && chDet.includes('id="challengeGoalMetric"') && chDet.includes('id="challengeGoalLabel"') && chDet.includes('admin &lt;a&gt;') && chDet.includes('#general') &&
+      chDet.includes('action="/challenge-goal-add"') && chDet.includes('id="challengeGoalMetric"') && chDet.includes('id="challengeGoalLabel"') && chDet.includes('Admin &lt;a&gt;') && chDet.includes('#general') &&
       chDet.includes('Squats · no target') &&
       chDet.includes('action="/challenge-end"') && chDet.includes('action="/challenge-delete"') && chDet.includes('Challenge #7 ended.') &&
       chDet.includes("searchParams.delete('challengeUpdated')") && !chDet.includes('Ana <x>'),
@@ -1542,7 +1864,20 @@ rmSync(dir, { recursive: true, force: true });
       (chProg.match(/target 500/g) ?? []).length === 1 && (chProg.match(/target 100/g) ?? []).length === 1 &&
       chProg.includes('120 / 500') && chProg.includes('Page 1 of 2') && chProg.includes('Next'),
   );
+  const chCharts = challengeDetailPage({ ...chDetail, tab: 'charts' }, T);
+  check(
+    'challengeDetailPage: charts tab renders one SVG per member goal, escaped names, target line and pager',
+    chCharts.includes('<span class="tab" aria-current="page">Charts</span>') && chCharts.includes('id="h-charts"') &&
+      chCharts.includes('class="chart-card"') && chCharts.includes('Ana &lt;x&gt;') && !chCharts.includes('Ana <x>') &&
+      chCharts.includes('80% overall') && chCharts.includes('class="ch-line"') && chCharts.includes('class="ch-area"') && chCharts.includes('class="ch-target"') &&
+      chCharts.includes('stroke-dasharray="5 4"') && chCharts.includes('role="img"') && chCharts.includes('aria-label="Messages') &&
+      chCharts.includes('href="/dashboard/challenges/7?tab=charts&amp;page=2#h-charts"') && chCharts.includes('Page 1 of 2'),
+  );
+  const chChartsEmpty = challengeDetailPage({ ...chDetail, tab: 'charts', charts: { days: [dayIndex(T)], byGoal: {}, members: [] } }, T);
+  check('challengeDetailPage: charts tab empty state', chChartsEmpty.includes('id="h-charts"') && chChartsEmpty.includes('No participants yet.') && !chChartsEmpty.includes('class="chart-card"'));
   const chEntries = challengeDetailPage({ ...chDetail, tab: 'entries' }, T);
+  check('challenge entries tab: flagged sets count and the threshold comes from the constant', chEntries.includes(`above ${PUSHUP_FLAG_THRESHOLD}`) && chEntries.includes('still count towards the leaderboard until an admin corrects or deletes them'));
+  check('challenge overview shows the creator display name, escaped', chDet.includes('Admin &lt;a&gt;'));
   check(
     'challengeDetailPage: entries tab is one batch form with a single Save changes button',
     chEntries.includes('<span class="tab" aria-current="page">Entries</span>') && chEntries.includes('id="h-entries"') && chEntries.includes('All entries') &&
@@ -1681,7 +2016,7 @@ rmSync(dir, { recursive: true, force: true });
   const huge = 'word '.repeat(3000);
   const usage = { input: 1, output: 2, reasoning: 0, cacheRead: 0, cacheWrite: 0, costUsd: 0.01 };
   const cards: [string, BuilderMessage][] = [
-    ['plan', buildPlanCard({ title: 'T'.repeat(150), plan: huge, questions: Array.from({ length: 20 }, () => 'q'.repeat(300)) })],
+    ['plan', buildPlanCard({ jobId: 1, title: 'T'.repeat(150), plan: huge, questions: Array.from({ length: 20 }, () => 'q'.repeat(300)) })],
     ['note', buildNoteCard(huge)],
     ['building', buildBuildingCard('Title')],
     ['pr', buildPrOpenedCard({ title: 'T', prUrl: 'https://github.com/a/b/pull/1', summary: huge, usage })],
@@ -1698,28 +2033,45 @@ rmSync(dir, { recursive: true, force: true });
   for (const [name, card] of cards) {
     check(`builder card "${name}" stays under 4000 chars, no mentions, V2`, textLen(card) > 0 && textLen(card) < 4000 && (card.allowedMentions.parse as string[]).length === 0 && card.flags === MessageFlags.IsComponentsV2, String(textLen(card)));
   }
-  const planCard = buildPlanCard({ title: 'My title', plan: huge, questions: ['first?', 'second?'] });
+  const planCard = buildPlanCard({ jobId: 42, title: 'My title', plan: huge, questions: ['first?', 'second?'] });
   const planJson = JSON.stringify(planCard.components[0]!.toJSON());
-  check('plan card keeps heading, numbered questions and footer when trimming', planJson.includes('### My title') && planJson.includes('1. first?') && planJson.includes('2. second?') && planJson.includes('Reply in this thread'));
+  check(
+    'plan card keeps heading, numbered questions and footer when trimming',
+    planJson.includes('### My title') && planJson.includes('1. first?') && planJson.includes('2. second?') &&
+      planJson.includes('Reply with feedback to revise the plan, or press the button to start building.'),
+  );
+  check(
+    'plan card carries the Approve & build button for its job',
+    planJson.includes('builder:build:42') && planJson.includes('Approve & build') && planJson.includes('"style":3'),
+  );
+  const noQuestionPlan = JSON.stringify(buildPlanCard({ jobId: 7, title: '', plan: 'p', questions: [] }).components[0]!.toJSON());
+  check('plan card without questions still has the footer and button', noQuestionPlan.includes('### Feature plan') && noQuestionPlan.includes('Reply with feedback') && noQuestionPlan.includes('builder:build:7'));
+  check('builder button id round-trip', builderBuildButtonId(42) === 'builder:build:42' && JSON.stringify(parseBuilderButtonId('builder:build:42')) === JSON.stringify({ action: 'build', jobId: 42 }));
+  check('builder button id: invalid custom ids are ignored', ['builder:build:', 'builder:build:0', 'builder:build:-1', 'builder:build:1x', 'builder:build:1.5', 'builder:other:1', 'challenge:join:1', ''].every((id) => parseBuilderButtonId(id) === null) && parseBuilderButtonId(`builder:build:${Number.MAX_SAFE_INTEGER}`)?.jobId === Number.MAX_SAFE_INTEGER);
+  check('canUseBuilderButton: requester or admin only', canUseBuilderButton({ userId: 'u1', requesterId: 'u1', admin: false }) && canUseBuilderButton({ userId: 'u2', requesterId: 'u1', admin: true }) && !canUseBuilderButton({ userId: 'u2', requesterId: 'u1', admin: false }));
   const prJson = JSON.stringify(cards[3]![1].components[0]!.toJSON());
   check('PR card has link and usage line', prJson.includes('pull/1') && prJson.includes('$0.0100'));
 
   // DB: build_jobs + settings
   const bdb = new BotDatabase(join(mkdtempSync(join(tmpdir(), 'bojan-builder-')), 'b.db'));
   check('builder settings defaults', !bdb.getBuilderSettings().enabled && bdb.getBuilderSettings().model === 'opencode-go/glm-5.3' && !bdb.getBuilderSettings().chatEnabled && bdb.getBuilderSettings().chatModel === 'opencode-go/glm-5.3-flash' && bdb.getBuilderSettings().chatLanguages.length === 0);
-  bdb.setBuilderSettings({ enabled: true, model: ' prov/model ', chatEnabled: true, chatModel: ' p/chat ', chatDecisionModel: ' p/decide ', chatLanguages: ['Slovenian', 'English'], maxParallelBuilds: 3, limitThreshold: 95 });
+  bdb.setBuilderSettings({ enabled: true, model: ' prov/model ', chatEnabled: true, chatModel: ' p/chat ', chatDecisionModel: ' p/decide ', chatLanguages: ['Slovenian', 'English'], maxParallelBuilds: 3, limitThreshold: 95, chatSteps: 0, planSteps: 250, buildSteps: 1200 });
   check('decision model setting: default, roundtrip', new BotDatabase(join(mkdtempSync(join(tmpdir(), 'bojan-dm-')), 'd.db')).getBuilderSettings().chatDecisionModel === 'opencode-go/jev-1.14' && bdb.getBuilderSettings().chatDecisionModel === 'p/decide');
   check('builder settings roundtrip', bdb.getBuilderSettings().enabled && bdb.getBuilderSettings().model === 'prov/model' && bdb.getBuilderSettings().chatEnabled && bdb.getBuilderSettings().chatModel === 'p/chat' && JSON.stringify(bdb.getBuilderSettings().chatLanguages) === JSON.stringify(['Slovenian', 'English']));
-  bdb.setBuilderSettings({ enabled: false, model: '', chatEnabled: false, chatModel: '', chatDecisionModel: '', chatLanguages: [], maxParallelBuilds: 99, limitThreshold: 95 });
+  bdb.setBuilderSettings({ enabled: false, model: '', chatEnabled: false, chatModel: '', chatDecisionModel: '', chatLanguages: [], maxParallelBuilds: 99, limitThreshold: 95, chatSteps: 60, planSteps: 120, buildSteps: 300 });
   check('builder settings: empty decision model falls back to default', bdb.getBuilderSettings().chatDecisionModel === 'opencode-go/jev-1.14');
   check('builder settings: empty models fall back to defaults', !bdb.getBuilderSettings().enabled && bdb.getBuilderSettings().model === 'opencode-go/glm-5.3' && bdb.getBuilderSettings().chatModel === 'opencode-go/glm-5.3-flash' && bdb.getBuilderSettings().chatLanguages.length === 0);
   bdb.setState('chat:languages', 'not json');
   check('chat languages: invalid state means no constraint', bdb.getBuilderSettings().chatLanguages.length === 0);
   bdb.setState('chat:languages', '["ok", 7, " "]');
   check('chat languages: only valid strings survive the state roundtrip', JSON.stringify(bdb.getBuilderSettings().chatLanguages) === JSON.stringify(['ok']));
-  bdb.setBuilderSettings({ enabled: false, model: '', chatEnabled: false, chatModel: '', chatDecisionModel: '', chatLanguages: ['Slovenian', 'English'], maxParallelBuilds: 99, limitThreshold: 95 });
+  bdb.setBuilderSettings({ enabled: false, model: '', chatEnabled: false, chatModel: '', chatDecisionModel: '', chatLanguages: ['Slovenian', 'English'], maxParallelBuilds: 99, limitThreshold: 95, chatSteps: 5, planSteps: 5, buildSteps: 5 });
   check('no active job initially', bdb.activeBuildJobInThread('t1') === null && bdb.recentBuildJobs(G, 100).length === 0);
   check('builder settings: maxParallelBuilds default 1, roundtrip, clamped', new BotDatabase(join(mkdtempSync(join(tmpdir(), 'bojan-mp-')), 'm.db')).getBuilderSettings().maxParallelBuilds === 1 && bdb.getBuilderSettings().maxParallelBuilds === 5);
+  check('builder settings: step limits default 60/120/300', (() => { const s = new BotDatabase(join(mkdtempSync(join(tmpdir(), 'bojan-st-')), 's.db')).getBuilderSettings(); return s.chatSteps === 60 && s.planSteps === 120 && s.buildSteps === 300; })());
+  bdb.setBuilderSettings({ enabled: false, model: '', chatEnabled: false, chatModel: '', chatDecisionModel: '', chatLanguages: [], maxParallelBuilds: 1, limitThreshold: 95, chatSteps: 0, planSteps: 250, buildSteps: 5000 });
+  check('builder settings: step limits roundtrip, 0 means unlimited and 5000 clamps to 1000', bdb.getBuilderSettings().chatSteps === 0 && bdb.getBuilderSettings().planSteps === 250 && bdb.getBuilderSettings().buildSteps === MAX_STEPS_LIMIT && bdb.getBuilderSettings().buildSteps === 1000);
+  check('builder settings: negative step limits clamp to 0', (() => { bdb.setState('chat:steps', '-3'); return bdb.getBuilderSettings().chatSteps === 0; })());
   const j1 = bdb.createBuildJob({ guildId: G, threadId: 't1', channelId: 'c1', requesterId: 'u1', request: 'add ping' }, 1000);
   check('createBuildJob defaults', j1.id > 0 && j1.status === 'planning' && j1.tokensInput === 0 && j1.costUsd === 0 && j1.sessionId === null && j1.createdAt === 1000);
   check('getBuildJobByThread / active', bdb.getBuildJobByThread('t1')?.id === j1.id && bdb.getBuildJobByThread('nope') === null && bdb.activeBuildJobInThread('t1')?.id === j1.id);
@@ -1800,8 +2152,8 @@ rmSync(dir, { recursive: true, force: true });
   check('goPriceFor: only opencode-go/*', goPriceFor('opencode-go/glm-5.3', prices) === glm && goPriceFor('anthropic/glm-5.3', prices) === null && goPriceFor('opencode-go/none', prices) === null && goPriceFor(null, prices) === null);
 
   // Settings form
-  const cur = { enabled: false, model: 'opencode-go/glm-5.3', chatEnabled: false, chatModel: 'opencode-go/glm-5.3-flash', chatDecisionModel: 'opencode-go/jev-1.14', chatLanguages: [] as string[], maxParallelBuilds: 1, limitThreshold: 95 };
-  check('parseBuilderForm: valid', JSON.stringify(parseBuilderForm({ enabled: '1', model: ' p/m ', chatEnabled: '1', chatModel: 'q/c' }, cur)) === JSON.stringify({ settings: { enabled: true, model: 'p/m', chatEnabled: true, chatModel: 'q/c', chatDecisionModel: 'opencode-go/jev-1.14', chatLanguages: [], maxParallelBuilds: 1, limitThreshold: 95 }, modelError: null }));
+  const cur = { enabled: false, model: 'opencode-go/glm-5.3', chatEnabled: false, chatModel: 'opencode-go/glm-5.3-flash', chatDecisionModel: 'opencode-go/jev-1.14', chatLanguages: [] as string[], maxParallelBuilds: 1, limitThreshold: 95, chatSteps: 60, planSteps: 120, buildSteps: 300 };
+  check('parseBuilderForm: valid', JSON.stringify(parseBuilderForm({ enabled: '1', model: ' p/m ', chatEnabled: '1', chatModel: 'q/c' }, cur)) === JSON.stringify({ settings: { enabled: true, model: 'p/m', chatEnabled: true, chatModel: 'q/c', chatDecisionModel: 'opencode-go/jev-1.14', chatLanguages: [], maxParallelBuilds: 1, limitThreshold: 95, chatSteps: 60, planSteps: 120, buildSteps: 300 }, modelError: null }));
   check('parseBuilderForm: decision model valid / empty -> default / invalid keeps current + error', parseBuilderForm({ chatDecisionModel: ' a/b ' }, cur).settings.chatDecisionModel === 'a/b' && parseBuilderForm({ chatDecisionModel: '' }, { ...cur, chatDecisionModel: 'x/y' }).settings.chatDecisionModel === 'opencode-go/jev-1.14' && (() => { const r = parseBuilderForm({ chatDecisionModel: 'bad model' }, { ...cur, chatDecisionModel: 'x/y' }); return r.settings.chatDecisionModel === 'x/y' && r.modelError !== null && r.modelError.startsWith('Decision model'); })());
   check('parseBuilderForm: invalid model keeps current + error', (() => { const r = parseBuilderForm({ model: 'nomodel' }, { ...cur, enabled: true, model: 'x/y' }); return !r.settings.enabled && r.settings.model === 'x/y' && r.modelError !== null; })());
   check('parseBuilderForm: invalid chat model keeps current + error', (() => { const r = parseBuilderForm({ chatEnabled: '1', chatModel: 'bad model/x' }, { ...cur, chatModel: 'x/chat' }); return r.settings.chatEnabled && r.settings.chatModel === 'x/chat' && r.modelError !== null && r.modelError.startsWith('Chat model'); })());
@@ -1817,6 +2169,14 @@ rmSync(dir, { recursive: true, force: true });
   check('clampLimitThreshold: 50..100, default 95', clampLimitThreshold(95) === 95 && clampLimitThreshold(50) === 50 && clampLimitThreshold(20) === 50 && clampLimitThreshold(120) === 100 && clampLimitThreshold(94.6) === 95 && clampLimitThreshold(NaN) === 95);
   check('parseLimitThreshold: parsed, clamped, invalid keeps current', parseLimitThreshold('90', 95) === 90 && parseLimitThreshold('20', 95) === 50 && parseLimitThreshold('200', 95) === 100 && parseLimitThreshold('abc', 80) === 80 && parseLimitThreshold(undefined, 80) === 80 && parseLimitThreshold('95.5', 80) === 80);
   check('parseBuilderForm: limitThreshold parsed', parseBuilderForm({ limitThreshold: '85' }, cur).settings.limitThreshold === 85 && parseBuilderForm({ limitThreshold: '10' }, cur).settings.limitThreshold === 50 && parseBuilderForm({}, { ...cur, limitThreshold: 90 }).settings.limitThreshold === 90);
+  check('clampSteps: 0..1000, default fallback', clampSteps(0) === 0 && clampSteps(5000) === 1000 && clampSteps(NaN) === DEFAULT_CHAT_STEPS && clampSteps(NaN, DEFAULT_BUILD_STEPS) === DEFAULT_BUILD_STEPS && clampSteps(-7) === 0 && clampSteps(120.9) === 120 && MAX_STEPS_LIMIT === 1000);
+  check('parseSteps: parsed, clamped, invalid/empty keeps current', parseSteps('0', 60) === 0 && parseSteps('250', 60) === 250 && parseSteps('5000', 60) === 1000 && parseSteps('', 60) === 60 && parseSteps('x', 60) === 60 && parseSteps(undefined, 45) === 45 && parseSteps('12.5', 45) === 45);
+  check('parseBuilderForm: step limits parsed', parseBuilderForm({ chatSteps: '0', planSteps: '250', buildSteps: '9999' }, cur).settings.chatSteps === 0 && parseBuilderForm({ chatSteps: '0', planSteps: '250', buildSteps: '9999' }, cur).settings.planSteps === 250 && parseBuilderForm({ planSteps: '250', buildSteps: '9999' }, cur).settings.buildSteps === 1000 && parseBuilderForm({}, { ...cur, chatSteps: 7 }).settings.chatSteps === 7);
+  const agentMd = '---\ndescription: Test agent\nmodel: p/m\nsteps: 40\n---\n\nBody line\n';
+  check('withSteps: replaces the steps line, keeps the rest', (() => { const out = withSteps(agentMd, 100); return out === '---\ndescription: Test agent\nmodel: p/m\nsteps: 100\n---\n\nBody line\n' && out.split('\n').length === agentMd.split('\n').length; })());
+  check('withSteps: unchanged text is returned as-is', withSteps(agentMd, 40) === agentMd && withSteps('no frontmatter\nsteps: 40\n', 100) === 'no frontmatter\nsteps: 40\n');
+  check('withSteps: inserts when missing (after other frontmatter)', withSteps('---\nmodel: p/m\n---\nbody\n', 30) === '---\nmodel: p/m\nsteps: 30\n---\nbody\n');
+  check('withSteps: 0 removes the line (unlimited)', withSteps(agentMd, 0) === '---\ndescription: Test agent\nmodel: p/m\n---\n\nBody line\n' && withSteps('---\nmodel: p/m\n---\nbody\n', 0) === '---\nmodel: p/m\n---\nbody\n');
   const meter = (percent: number, resetsAt: number, limited = false) => ({ percent, limited, resetsAt });
   const limitsAt = (rolling: number, weekly: number, monthly: number, t = now) => ({ rolling: meter(rolling, t + H), weekly: meter(weekly, t + 2 * D), monthly: meter(monthly, t + 20 * D) });
   check('blockingLimit: below threshold and missing limits allow', blockingLimit(null, 95) === null && blockingLimit({}, 95) === null && blockingLimit(limitsAt(94, 0, 0), 95) === null && blockingLimit(limitsAt(0, 0, 0), 50) === null);
@@ -1836,6 +2196,29 @@ rmSync(dir, { recursive: true, force: true });
   check('LimitGate: allows again after the TTL once the limit reset', (await gate.check(idleLimits, 95, 'UTC')) === null && limitCalls === 2);
   check('LimitGate: read failure allows requests', (await new LimitGate(0, () => gateNow).check({ limitMeters: async () => { throw new Error('boom'); } }, 95, 'UTC')) === null);
 
+  {
+    const lg = new LimitGate(0, () => gateNow);
+    check('LimitGate: lastLimits null before any reading', lg.lastLimits === null);
+    const reading = limitsAt(42, 18, 7, gateNow);
+    await lg.check({ limitMeters: async () => reading }, 95, 'UTC');
+    check('LimitGate: remembers the last reading', lg.lastLimits === reading);
+    await lg.check({ limitMeters: async () => { throw new Error('boom'); } }, 95, 'UTC');
+    check('LimitGate: keeps the last reading on a failed read', lg.lastLimits === reading);
+    await lg.check({ limitMeters: async () => null }, 95, 'UTC');
+    check('LimitGate: keeps the last reading when none is returned', lg.lastLimits === reading);
+  }
+  const skipBase = { directed: true, admin: true, buildingEnabled: true, text: 'x' };
+  check('decisionSkipReason: null when it runs', decisionSkipReason(skipBase) === null);
+  check('decisionSkipReason: each reason', decisionSkipReason({ ...skipBase, jobActive: true }) === 'job_active' && decisionSkipReason({ ...skipBase, directed: false }) === 'not_directed' && decisionSkipReason({ ...skipBase, buildingEnabled: false }) === 'building_disabled' && decisionSkipReason({ ...skipBase, admin: false }) === 'not_admin' && decisionSkipReason({ ...skipBase, text: '  ' }) === 'empty');
+  check('formatDecisionNote: failed', formatDecisionNote({ kind: 'failed', error: 'Model not found: opencode-go/jev-1.14' }) === 'This message was not started as a feature build: the feature-request check failed (Model not found: opencode-go/jev-1.14).');
+  check('formatDecisionNote: low score', formatDecisionNote({ kind: 'not_feature', probability: 0.39 }) === 'This message was not started as a feature build: the check scored it 0.39, below 0.5.' && formatDecisionNote({ kind: 'not_feature', probability: null }).includes('no answer'));
+  check('formatDecisionNote: skip reasons', formatDecisionNote({ kind: 'skipped', reason: 'building_disabled' }).includes('building is disabled in the dashboard') && formatDecisionNote({ kind: 'skipped', reason: 'not_admin' }).includes('only admins can request builds') && formatDecisionNote({ kind: 'skipped', reason: 'job_active' }).includes('a build job is already active in this thread') && formatDecisionNote({ kind: 'skipped', reason: 'not_directed' }).includes('not addressed') && formatDecisionNote({ kind: 'skipped', reason: 'empty' }).includes('no text'));
+  check('formatDecisionNote: feature', formatDecisionNote({ kind: 'feature' }).includes('was started as a feature build'));
+  check('formatUsageLine: full limits', (() => { const u = formatUsageLine(limitsAt(42, 18, 7), 95, 'UTC', now); return u.startsWith('OpenCode Go usage: 5h 42% (resets ') && u.includes('weekly 18%') && u.includes('monthly 7%') && u.includes('in 1h') && u.endsWith('requests are refused at 95%.'); })());
+  check('formatUsageLine: partial limits', (() => { const u = formatUsageLine({ weekly: meter(18, now + 2 * D) }, 90, 'UTC', now); return u.includes('weekly 18%') && !u.includes('5h') && !u.includes('monthly') && u.includes('90%'); })());
+  check('formatUsageLine: null/empty -> unknown', formatUsageLine(null, 95, 'UTC', now) === 'OpenCode Go usage: unknown.' && formatUsageLine({}, 95, 'UTC', now) === 'OpenCode Go usage: unknown.');
+  check('formatSystemStatus: one block with usage and reason', (() => { const s = formatSystemStatus({ outcome: { kind: 'skipped', reason: 'not_admin' }, limits: null, limitThreshold: 95, timeZone: 'UTC', now }); return s.startsWith('[system status] OpenCode Go usage: unknown.') && s.includes('only admins can request builds') && !s.includes('\n'); })());
+
   // Chat assistant: pure helpers
   const cr1 = parseChatReply('Node 24 is the LTS.\nSource: https://nodejs.org\n```json\n{"reply": true, "feature_request": null}\n```');
   check('parseChatReply: reply true', cr1.reply && cr1.visible.startsWith('Node 24') && !cr1.visible.includes('```') && !cr1.missingBlock);
@@ -1847,7 +2230,8 @@ rmSync(dir, { recursive: true, force: true });
   check('parseChatReply: invalid json -> never posted, flagged', !cr5.reply && cr5.visible === '' && cr5.missingBlock);
   check('parseChatReply: empty -> flagged; block with no text -> no reply', !parseChatReply('').reply && parseChatReply('').missingBlock && !parseChatReply('```json\n{"reply": true}\n```').reply);
   check('isFeatureRequest: threshold 0.5, null = no', isFeatureRequest(0.96) && isFeatureRequest(0.5) && !isFeatureRequest(0.49) && !isFeatureRequest(null) && !isFeatureRequest(NaN) && isFeatureRequest(0.7, 0.7));
-  check('FEATURE_REQUEST_QUESTION: shape, covers "ship this"', FEATURE_REQUEST_QUESTION.name === 'feature_request' && FEATURE_REQUEST_QUESTION.instructions.includes('ship this') && FEATURE_REQUEST_QUESTION.criteria.false.includes('discussing'));
+  check('FEATURE_REQUEST_QUESTION: shape, stated wants count, no "ship this" needed', FEATURE_REQUEST_QUESTION.name === 'feature_request' && FEATURE_REQUEST_QUESTION.instructions.includes('stated want') && FEATURE_REQUEST_QUESTION.instructions.includes('No "build it" or "ship this" is needed') && FEATURE_REQUEST_QUESTION.instructions.includes('should be based on messages sent') && FEATURE_REQUEST_QUESTION.criteria.false.includes('question about how the bot works') && !FEATURE_REQUEST_QUESTION.criteria.false.includes('discussing'));
+  check('BUILD_BUTTON_RULE: prepended, never promises a plan', withBuildUiRule('body').startsWith(BUILD_BUTTON_RULE) && withBuildUiRule('body').endsWith('body') && BUILD_BUTTON_RULE.includes('Approve & build') && BUILD_BUTTON_RULE.includes('no plan is being made') && BUILD_BUTTON_RULE.includes('Never say you will make, post or start a plan') && BUILD_BUTTON_RULE.includes('@bojan build it') && !BUILD_BUTTON_RULE.includes("you'll make a plan"));
   check('formatDecisionInput: plain message only', formatDecisionInput({ text: ' add a beer reaction ' }) === 'Latest message (the one to classify):\nadd a beer reaction');
   check('formatDecisionInput: with reply line', formatDecisionInput({ text: 'do this', replyTo: { name: 'Ana', text: 'we need dark mode' } }) === 'The latest message replies to Ana: we need dark mode\n\nLatest message (the one to classify):\ndo this' && formatDecisionInput({ text: 'x', replyTo: { name: 'Ana', text: '  ' } }) === 'Latest message (the one to classify):\nx');
   const di = formatDecisionInput({ text: 'ship this', history: [{ name: 'Ana', text: 'what about a /joke command?' }, { name: 'Bob', text: 'multi\nline   idea' }, { name: 'Cy', text: '  ' }] });
@@ -2547,6 +2931,30 @@ rmSync(dir, { recursive: true, force: true });
   check('challengeTotals: reactions given by reactor', reactTotals.u1 === 2 && reactTotals.u2 === 1, JSON.stringify(reactTotals));
   check('challengeTotals: voice clips sessions to the window, open counts to now', voiceTotals.u1 === 3_600_000 && voiceTotals.u2 === TMID - (T0 + 3_600_000), JSON.stringify(voiceTotals));
   check('challengeTotals: activity is filtered by name and clipped', actTotals.u1 === 3_600_000 && actTotals.u2 === undefined, JSON.stringify(actTotals));
+  const serMsgDaily = chDb.challengeDailyCounts(CHG, 'messages', T0, T1);
+  const serReactDaily = chDb.challengeDailyCounts(CHG, 'reactions', T0, T1);
+  check(
+    'challengeDailyCounts: messages and reactions per member per UTC day, to exclusive',
+    serMsgDaily.length === 3 && serMsgDaily.some((r) => r.userId === 'u1' && r.ts === T0 && r.value === 1) &&
+      serMsgDaily.some((r) => r.userId === 'u1' && r.ts === TMID && r.value === 1) && serMsgDaily.some((r) => r.userId === 'u2' && r.ts === T1 - 86_400_000 && r.value === 1) &&
+      !serMsgDaily.some((r) => r.userId === 'u3') &&
+      serReactDaily.length === 2 && serReactDaily.some((r) => r.userId === 'u1' && r.ts === T0 && r.value === 2) && serReactDaily.some((r) => r.userId === 'u2' && r.ts === T0 && r.value === 1),
+  );
+  const serVoice = chDb.challengeSessions(CHG, 'voice', null, T0, T1, TMID);
+  const serActivity = chDb.challengeSessions(CHG, 'activity', 'Counter-Strike 2', T0, T1, TMID);
+  check(
+    'challengeSessions: clips to the window and now, filters activity by name',
+    serVoice.length === 2 && serVoice.some((s) => s.userId === 'u1' && s.start === T0 && s.end === T0 + 3_600_000) &&
+      serVoice.some((s) => s.userId === 'u2' && s.start === T0 + 3_600_000 && s.end === TMID) &&
+      serActivity.length === 1 && serActivity[0]?.userId === 'u1' && serActivity[0]?.end === T0 + 3_600_000 &&
+      chDb.challengeSessions(CHG, 'activity', 'Other game', T0, T1, TMID).some((s) => s.userId === 'u2'),
+  );
+  const serEntryGoal = chDb.challengeGoals(chChallenge.id)[1]!;
+  const serEntries = chDb.challengeEntryRows(serEntryGoal.id, 0);
+  check(
+    'challengeEntryRows: oldest first, filtered by the window',
+    serEntries.length === 2 && serEntries[0]?.value === 130 && serEntries[1]?.value === 120 && chDb.challengeEntryRows(serEntryGoal.id, chNow + 1).length === 1,
+  );
   check(
     'challenges DB: delete removes participants, events, goals and entries (cascade)',
     chDb.deleteChallenge(chChallenge.id) && chDb.getChallenge(chChallenge.id) === null && chDb.challengeParticipants(chChallenge.id).length === 0 &&
@@ -2652,6 +3060,23 @@ rmSync(dir, { recursive: true, force: true });
   check('countWords: empty and whitespace-only are 0', countWords('') === 0 && countWords('   \n\t ') === 0);
   check('countWords: words, extra spaces and multi-line', countWords('hello world') === 2 && countWords('  a   b\nc\n\nd ') === 4);
   check('countWords: emoji and links count as words', countWords('😀 😀 https://x.y/z') === 3 && countWords('😀') === 1);
+  check(
+    'countSocialLinks: bare, www., m. and subdomain hosts',
+    countSocialLinks('https://x.com/a') === 1 && countSocialLinks('https://www.twitter.com/a') === 1 &&
+      countSocialLinks('https://m.youtube.com/watch?v=1') === 1 && countSocialLinks('https://old.reddit.com/r/x') === 1 &&
+      countSocialLinks('https://youtu.be/abc') === 1,
+  );
+  check(
+    'countSocialLinks: second URL, non-social URL, trailing punctuation, multiple',
+    countSocialLinks('see https://x.com/a, and https://example.com/b') === 1 &&
+      countSocialLinks('https://instagram.com/p/1.') === 1 && countSocialLinks('https://bsky.app/x).') === 1 &&
+      countSocialLinks('https://x.com/a https://x.com/b https://example.com/c https://twitch.tv/d') === 3,
+  );
+  check(
+    'countImageAttachments: image mime types only',
+    countImageAttachments([{ contentType: 'image/png' }, { contentType: 'image/jpeg; charset=binary' }, { contentType: 'video/mp4' }, { contentType: null }]) === 2 &&
+      countImageAttachments([]) === 0,
+  );
 
   mdb.recordMessage(MG, 'c1', 'a', M0, 'w1', 5);
   mdb.recordMessage(MG, 'c1', 'a', M0 + 1, 'w2', 0);
@@ -2671,6 +3096,7 @@ rmSync(dir, { recursive: true, force: true });
   );
   check('messageActivity: NULL words come back as null', act[2]!.words === null && act[4]!.words === null && act[1]!.words === 0);
   check('countActiveMembers: distinct authors, exclusive end, guild scoped', mdb.countActiveMembers(MG, M0, M1) === 3 && mdb.countActiveMembers(MG, M0 - 1, M1 + 1) === 4 && mdb.countActiveMembers(MG, M0, M0 + 3) === 2 && mdb.countActiveMembers('nobody', M0, M1) === 0);
+  check('firstMessageTs: oldest message per guild, null with no history', mdb.firstMessageTs(MG) === M0 - 1 && mdb.firstMessageTs('other-monthly-guild') === M0 && mdb.firstMessageTs('nobody') === null);
 
   // voice: closed inside, closed overlapping start, open, closed outside, closed ending exactly at from
   mdb.recordVoiceState(MG, 'v1', 'vc1', M0 + 100);
@@ -2817,10 +3243,10 @@ rmSync(dir, { recursive: true, force: true });
   const lens = ['2026-02', '2028-02', '2026-04', '2026-01'].map((k) => {
     const [yy, mm] = k.split('-').map(Number) as [number, number];
     const b = currentMonthBounds(LJ, new Date(Date.UTC(yy, mm - 1, 15, 12)));
-    return monthDaySeries(b, LJ).length;
+    return monthDaySeries(b).length;
   });
   check('monthDaySeries lengths 28/29/30/31', lens.join() === '28,29,30,31', lens.join());
-  const series = monthDaySeries(currentMonthBounds(LJ, new Date('2026-11-15T12:00:00Z')), LJ);
+  const series = monthDaySeries(currentMonthBounds(LJ, new Date('2026-11-15T12:00:00Z')));
   check('monthDaySeries keys/labels', series[0]?.key === '2026-11-01' && series[0]?.label === '1' && series[29]?.key === '2026-11-30' && series[29]?.label === '30');
 
   // isMonthlyDue (Nov 1 2026 09:00 local = 08:00Z, UTC+1)
@@ -2830,7 +3256,7 @@ rmSync(dir, { recursive: true, force: true });
   check('isMonthlyDue catches up later in the month', isMonthlyDue(LJ, 9, new Date('2026-11-20T12:00:00Z'), '2026-10'));
   check('isMonthlyDue with null last key', isMonthlyDue(LJ, 9, new Date('2026-11-20T12:00:00Z'), null));
 
-  const msg = (userId: string, channelId: string, ts: number, words: number | null = 3) => ({ userId, channelId, ts, words });
+  const msg = (userId: string, channelId: string, ts: number, words: number | null = 3) => ({ userId, channelId, ts, words, images: null, socialLinks: null });
 
   // night owls / early birds (Ljubljana is UTC+1 in January)
   const loc = (day: number, h: number, mi = 0) => Date.UTC(2026, 0, day, h - 1, mi); // local wall clock
@@ -2925,18 +3351,61 @@ rmSync(dir, { recursive: true, force: true });
   const ow = oneWorders(oneRows, 10);
   check('oneWorders: share desc, then count, drops 0, threshold + NULL', ow.map((r) => `${r.userId}:${r.share}:${r.oneWord}:${r.messages}`).join() === 'l:1:20:20,m:0.5:10:20,j:0.25:10:40,n:0.25:5:20', JSON.stringify(ow));
 
-  // typo kings
-  const kings = typoKings([
-    { userId: 'a', edits: 1, deletes: 4 }, { userId: 'b', edits: 3, deletes: 2 }, { userId: 'c', edits: 0, deletes: 0 },
-    { userId: 'd', edits: 5, deletes: 0 }, { userId: 'e', edits: 2, deletes: 3 },
-  ], 10);
-  check('typoKings: total desc, edits desc, drops zero', kings.map((k) => k.userId).join() === 'd,b,e,a', JSON.stringify(kings));
-  check('typoKings: limit', typoKings([{ userId: 'a', edits: 1, deletes: 0 }, { userId: 'b', edits: 2, deletes: 0 }], 1)[0]?.userId === 'b');
+  // typo kings: share of messages edited/deleted (needs min 20 messages by default)
+  const typoRows = [...rep(20, msg('a', 'c', 0)), ...rep(100, msg('b', 'c', 0)), ...rep(2, msg('tiny', 'c', 0)), ...rep(30, msg('old', 'c', 0))];
+  const typoEdits = [
+    { userId: 'a', edits: 4, deletes: 1 }, { userId: 'b', edits: 15, deletes: 5 },
+    { userId: 'tiny', edits: 2, deletes: 0 }, { userId: 'old', edits: 40, deletes: 5 },
+    { userId: 'z', edits: 0, deletes: 0 },
+  ];
+  const kings = typoKings(typoEdits, typoRows, 10);
+  check(
+    'typoKings: rate per message (25% beats 20% volume), drops low-volume and zero-event users, score capped only by edits',
+    kings.map((k) => `${k.userId}:${k.rate}:${k.messages}`).join() === 'old:1.5:30,a:0.25:20,b:0.2:100',
+    JSON.stringify(kings),
+  );
+  const tieRows = [...rep(20, msg('t1', 'c', 0)), ...rep(20, msg('t2', 'c', 0)), ...rep(20, msg('t3', 'c', 0))];
+  const ties = typoKings([{ userId: 't1', edits: 2, deletes: 2 }, { userId: 't2', edits: 4, deletes: 0 }, { userId: 't3', edits: 2, deletes: 2 }], tieRows, 10);
+  check('typoKings: equal rate ties break on total, then edits, then user id', ties.map((k) => k.userId).join() === 't2,t1,t3', JSON.stringify(ties));
+  check(
+    'typoKings: limit and custom minMessages',
+    typoKings(typoEdits, typoRows, 1).length === 1 && typoKings([{ userId: 'tiny', edits: 2, deletes: 0 }], typoRows, 10, 2)[0]?.userId === 'tiny' && typoKings([{ userId: 'tiny', edits: 2, deletes: 0 }], typoRows, 10).length === 0,
+  );
+
+  // photographers + influencers
+  const mediaRows: MessageActivityRow[] = [
+    { userId: 'a', channelId: 'c', ts: 1, words: 0, images: 2, socialLinks: 1 },
+    { userId: 'a', channelId: 'c', ts: 2, words: 0, images: 2, socialLinks: 1 },
+    { userId: 'b', channelId: 'c', ts: 3, words: 0, images: 1, socialLinks: 5 },
+    { userId: 'c', channelId: 'c', ts: 4, words: 0, images: null, socialLinks: null },
+    { userId: 'z', channelId: 'c', ts: 5, words: 0, images: 3, socialLinks: 0 },
+    { userId: 'd', channelId: 'c', ts: 6, words: 0, images: 3, socialLinks: 0 },
+  ];
+  const ph = photographers(mediaRows, 10);
+  check('photographers: threshold, ordering, NULL skip', ph.map((r) => `${r.userId}:${r.count}`).join() === 'a:4,d:3,z:3', JSON.stringify(ph));
+  check('photographers: custom minimum and limit', photographers(mediaRows, 1, 4).map((r) => r.userId).join() === 'a' && photographers(mediaRows, 10, 4).length === 1);
+  const inf = influencers(mediaRows, 10);
+  check('influencers: threshold, ordering, NULL skip', inf.map((r) => `${r.userId}:${r.count}`).join() === 'b:5,a:2', JSON.stringify(inf));
+  check('influencers: custom minimum and limit', influencers(mediaRows, 1, 5).map((r) => r.userId).join() === 'b' && influencers(mediaRows, 10, 6).length === 0);
+
+  // image / social link counts round-trip through the DB
+  {
+    const mdb = new BotDatabase(join(mkdtempSync(join(tmpdir(), 'bojan-media-')), 'media.db'));
+    mdb.recordMessage('g', 'c', 'u', 100, 'm1', 2, 3, 1);
+    mdb.recordMessage('g', 'c', 'u', 200, 'm2', 1);
+    const act = mdb.messageActivity('g', 0, 1000);
+    check(
+      'messages: image and social link counts round-trip',
+      act[0]?.images === 3 && act[0]?.socialLinks === 1 && act[0]?.words === 2 && act[1]?.images === null && act[1]?.socialLinks === null,
+      JSON.stringify(act),
+    );
+    mdb.close();
+  }
 
   // charts
   let seed = 7;
   const rnd = (): number => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
-  const monthDays = monthDaySeries(lastMonthBounds(LJ, new Date('2026-12-02T12:00:00Z')), LJ).map((d, i) => ({
+  const monthDays = monthDaySeries(lastMonthBounds(LJ, new Date('2026-12-02T12:00:00Z'))).map((d, i) => ({
     label: d.label,
     count: Math.round((i % 7 >= 5 ? 180 : 420) * (0.5 + rnd()) + (i === 11 ? 600 : 0)),
   }));
@@ -3027,7 +3496,7 @@ rmSync(dir, { recursive: true, force: true });
     buddies: [{ a: 'v1', b: 'v2', ms: 8 * HR + 10 * MIN }],
     novelists: [{ userId: 'u7', avgWords: 18.24, messages: 30 }],
     oneWorders: [{ userId: 'u6', share: 0.64, oneWord: 32, messages: 50 }],
-    typoKings: [{ userId: 'u4', edits: 31, deletes: 4 }, { userId: 'u5', edits: 1, deletes: 1 }],
+    typoKings: [{ userId: 'u4', edits: 31, deletes: 4, messages: 100, rate: 0.35 }, { userId: 'u5', edits: 1, deletes: 1, messages: 50, rate: 0.04 }],
     guildIconUrl: 'https://example.com/icon.png',
   };
 
@@ -3058,7 +3527,7 @@ rmSync(dir, { recursive: true, force: true });
     'monthly awards: every award title with its subtitle',
     [
       '**⭐ Message of the month** ·', '**🎭 Crowd pleaser** ·', '**👀 Silent spectator** ·', '**💞 Biggest fan** ·', '**🦉 Night owl** · midnight–5am', '**🐓 Early bird** · 5–8am',
-      '**🗣️ Conversation starter** · first message after 1h+ of silence', '**🔥 Streak** · most days in a row', '**🤝 Voice buddies** ·', '**✍️ Novelist** ·', '**🤏 One-word replier** ·', '**✏️ Typo king** · edits & deletes',
+      '**🗣️ Conversation starter** · first message after 1h+ of silence', '**🔥 Streak** · most days in a row', '**🤝 Voice buddies** ·', '**✍️ Novelist** ·', '**🤏 One-word replier** ·', '**✏️ Typo king** · edits & deletes per message', '**📸 Photographer** · most images sent', '**📣 Influencer** · most social links',
     ].every((t) => awardsText2.includes(t)),
   );
   check(
@@ -3066,7 +3535,7 @@ rmSync(dir, { recursive: true, force: true });
     awardsText2.includes('<@u1> in <#c1> — **23** reactions · [Jump](https://discord.com/channels/g1/c1/m1)') &&
       awardsText2.includes('1. <@u1> — **2.4** per msg') && awardsText2.includes('1. <@u9> — **42** reactions') && awardsText2.includes('1. <@u2> → <@u1> — **42**') &&
       awardsText2.includes('1. <@u3> — **42** msgs') && awardsText2.includes('1. <@u5> — **7** msgs') && awardsText2.includes('1. <@u2> — **12** starts') && awardsText2.includes('1. <@u1> — **21** days') &&
-      awardsText2.includes('1. <@v1> & <@v2> — **8h 10m**') && awardsText2.includes('1. <@u7> — **18.2** words/msg') && awardsText2.includes('1. <@u6> — **64%** one-word') && awardsText2.includes('1. <@u4> — **31** edits · **4** deletes'),
+      awardsText2.includes('1. <@v1> & <@v2> — **8h 10m**') && awardsText2.includes('1. <@u7> — **18.2** words/msg') && awardsText2.includes('1. <@u6> — **64%** one-word') && awardsText2.includes('1. <@u4> — **35%** edited · **31** edits · **4** deletes'),
   );
   check(
     'monthly awards: singular forms when the number is 1',
@@ -3106,7 +3575,9 @@ rmSync(dir, { recursive: true, force: true });
     buddies: [{ a: ids[0]!, b: ids[1]!, ms: 9 * HR }, { a: ids[2]!, b: ids[3]!, ms: 8 * HR }, { a: ids[4]!, b: ids[5]!, ms: 7 * HR }],
     novelists: ids.slice(0, 3).map((userId, i) => ({ userId, avgWords: 20 - i, messages: 30 })),
     oneWorders: ids.slice(0, 3).map((userId, i) => ({ userId, share: 0.9 - i / 10, oneWord: 30, messages: 40 })),
-    typoKings: ids.slice(0, 3).map((userId, i) => ({ userId, edits: 9 - i, deletes: 1 })),
+    typoKings: ids.slice(0, 3).map((userId, i) => ({ userId, edits: 9 - i, deletes: 1, messages: 40, rate: (10 - i) / 40 })),
+    photographers: ids.slice(0, 3).map((userId, i) => ({ userId, count: 9 - i })),
+    influencers: ids.slice(0, 3).map((userId, i) => ({ userId, count: 9 - i })),
   };
   const len = (t: string[]): number => t.reduce((n, s) => n + s.length, 0);
   const fatRecap = textsOf(buildMonthlyRecapMessage(fat).components);
@@ -3163,7 +3634,7 @@ rmSync(dir, { recursive: true, force: true });
     gdb.recordVoiceState(GM, 'u1', 'afk', at(6, 10));
     gdb.recordVoiceState(GM, 'u1', null, at(6, 15));
     const guildStub = { id: GM, afkChannelId: 'afk', iconURL: () => 'https://example.com/g.png' };
-    const data = gatherMonthlyData(guildStub, gdb, settings, nov, now);
+    const data = gatherMonthlyData(guildStub, gdb, settings, nov, now, 1);
     check(
       'gatherMonthlyData: counts, voice (AFK excluded), peaks and awards come from the previous month only',
       data.guildId === GM && data.month.key === '2026-11' && data.monthTotal === 9 && data.activeMembers === 3 && data.total === 11 && data.monthReactions === 2 &&
@@ -3175,18 +3646,73 @@ rmSync(dir, { recursive: true, force: true });
       'gatherMonthlyData: time awards (night owl, early bird, streak, starters with lookback) and typo kings',
       data.nightOwls[0]?.userId === 'u1' && data.nightOwls[0]?.count === 2 && data.earlyBirds[0]?.userId === 'u3' && data.earlyBirds[0]?.count === 5 &&
         data.streaks[0]?.userId === 'u3' && data.streaks[0]?.days === 5 && !data.starters.some((s) => s.userId === 'u1' && s.count > 2) && data.starters.find((s) => s.userId === 'u3')?.count === 5 &&
-        data.typoKings[0]?.userId === 'u1' && data.typoKings[0]?.edits === 1 && data.typoKings[0]?.deletes === 1 && data.perDay.reduce((n, p) => n + p.count, 0) === 9,
+        data.typoKings[0]?.userId === 'u1' && data.typoKings[0]?.edits === 1 && data.typoKings[0]?.deletes === 1 && data.typoKings[0]?.messages === 2 && data.typoKings[0]?.rate === 1 && data.perDay.reduce((n, p) => n + p.count, 0) === 9,
       JSON.stringify({ no: data.nightOwls, eb: data.earlyBirds, st: data.streaks, s: data.starters, tk: data.typoKings }),
     );
     const startsU1 = data.starters.find((s) => s.userId === 'u1')?.count ?? 0;
     check('gatherMonthlyData: a message within an hour of the previous one (before the 1st) is not a start', startsU1 === 1, `u1 starts=${startsU1}`);
     const gRecap = buildMonthlyRecapMessage(data);
     const gAwards = buildMonthlyAwardsMessage(data);
-    check('gatherMonthlyData output renders through both builders', textsOf(gRecap.components)[0]!.includes('**9** messages') && textsOf(gAwards.components).join('\n').includes('[Jump](https://discord.com/channels/gather-guild/c1/g3)') && gRecap.files.length === 2);
+    check('gatherMonthlyData output renders through both builders', textsOf(gRecap.components)[0]!.includes('**9** messages') && textsOf(gAwards.components).join('\n').includes('[Jump](https://discord.com/channels/gather-guild/c1/g3)') && textsOf(gAwards.components).join('\n').includes('**100%** edited') && gRecap.files.length === 2);
     const emptyGather = gatherMonthlyData(guildStub, gdb, settings, lastMonthBounds(settings.timezone, new Date('2026-06-01T10:00:00Z')), now);
     check('gatherMonthlyData: a month with no data renders without throwing', emptyGather.monthTotal === 0 && emptyGather.topMessage === null && buildMonthlyRecapMessage(emptyGather).components.length === 1 && buildMonthlyAwardsMessage(emptyGather).components.length === 1);
+
+    // gatherWeeklyData on the same DB: messages, reactions and voice inside one week only.
+    const week = { start: Date.UTC(2026, 10, 9), end: Date.UTC(2026, 10, 16), key: '2026-11-09' };
+    const wAt = (day: number, hour: number, min = 0): number => Date.UTC(2026, 10, day, hour, min);
+    gdb.recordMessage(GM, 'c1', 'u1', wAt(9, 10), 'wk1', 8, 3, 2);
+    for (let i = 0; i < 4; i++) gdb.recordMessage(GM, 'c1', 'u1', wAt(9 + i, 11), `wk1-${i}`, 3);
+    gdb.recordMessage(GM, 'c1', 'u2', wAt(10, 10), 'wk2', 1);
+    for (let i = 0; i < 5; i++) {
+      gdb.recordReaction({ guildId: GM, channelId: 'c1', messageId: 'wk1', authorId: 'u1', reactorId: 'u2', emojiKey: `x${i}`, emojiLabel: 'x', ts: wAt(10, 11) });
+      gdb.recordReaction({ guildId: GM, channelId: 'c1', messageId: 'wk1', authorId: 'u1', reactorId: 'u3', emojiKey: `y${i}`, emojiLabel: 'y', ts: wAt(10, 12) });
+    }
+    gdb.recordVoiceState(GM, 'u1', 'vc1', wAt(12, 10));
+    gdb.recordVoiceState(GM, 'u3', 'vc1', wAt(12, 10));
+    gdb.recordVoiceState(GM, 'u3', null, wAt(12, 11));
+    gdb.recordVoiceState(GM, 'u1', null, wAt(12, 12));
+    const wData = gatherWeeklyData(guildStub, gdb, settings, week, now);
+    check(
+      'gatherWeeklyData: period-only counts, reactions, awards and voice',
+      wData.week.key === '2026-11-09' && wData.weekTotal === 11 && wData.weekReactions === 10 && wData.activeMembers === 3 && wData.total === 17 &&
+        wData.topMessagers[0]?.messages === 5 && wData.crowdPleasers?.[0]?.userId === 'u1' && wData.crowdPleasers?.[0]?.ratio === 2 &&
+        wData.silentSpectators?.length === 2 && wData.photographers?.[0]?.count === 3 && wData.influencers?.[0]?.count === 2 &&
+        wData.topGiven.length === 2 && wData.topGiven[0]?.count === 5 && wData.topReceived[0]?.userId === 'u1' && wData.topReceived[0]?.count === 10 &&
+        wData.topVoice?.[0]?.userId === 'u1' && wData.topVoice?.[0]?.ms === 2 * HR && wData.guildIconUrl === 'https://example.com/g.png',
+      JSON.stringify({ t: wData.weekTotal, a: wData.activeMembers, tm: wData.topMessagers, cp: wData.crowdPleasers, tv: wData.topVoice }),
+    );
+    const emptyWeek = gatherWeeklyData(guildStub, gdb, settings, { start: Date.UTC(2026, 5, 1), end: Date.UTC(2026, 5, 8), key: '2026-06-01' }, now);
+    check(
+      'gatherWeeklyData: a week with no data renders without throwing',
+      emptyWeek.weekTotal === 0 && emptyWeek.weekReactions === 0 && emptyWeek.activeMembers === 0 && (emptyWeek.topVoice ?? []).length === 0 && emptyWeek.topMessagers.length === 0,
+    );
   }
 }
+
+// Challenge route rules (pure validation used by /challenge-reward, -goal-update, -entry and the wizard).
+{
+  const roles = [{ id: 'low', position: 3 }, { id: 'same', position: 10 }, { id: 'high', position: 12 }];
+  check('rewardRoleError: ended challenge refuses', rewardRoleError('ended', 'low', roles, 10) !== null);
+  check('rewardRoleError: clearing the role is always fine on an open challenge', rewardRoleError('active', '', roles, 10) === null);
+  check('rewardRoleError: role not in the list refuses', rewardRoleError('active', 'gone', roles, 10) === 'That role no longer exists in the server.');
+  check('rewardRoleError: role below the bot passes', rewardRoleError('upcoming', 'low', roles, 10) === null);
+  check('rewardRoleError: role at or above the bot refuses', rewardRoleError('active', 'same', roles, 10) === ROLE_TOO_HIGH && rewardRoleError('active', 'high', roles, 10) === ROLE_TOO_HIGH);
+  check('rewardRoleError: unknown bot position skips the position check', rewardRoleError('active', 'high', roles, null) === null);
+  check('roleAssignable: below passes, equal/above/managed refuse', roleAssignable(3, 10, false) && !roleAssignable(10, 10, false) && !roleAssignable(11, 10, false) && !roleAssignable(1, 10, true));
+  const wctx = { roles: new Set(['low', 'high']), rolePositions: new Map([['low', 3], ['high', 12]]), botHighestPosition: 10, now: Date.UTC(2026, 0, 1) };
+  const wraw = { name: 'N', metric: 'messages', startDate: '', endDate: '2026-02-01' };
+  check('wizard: reward role below the bot is accepted', parseWizardStep({ ...wraw, rewardRoleId: 'low' }, 2, wctx).errors.length === 0);
+  check('wizard: reward role above the bot is rejected', parseWizardStep({ ...wraw, rewardRoleId: 'high' }, 2, wctx).errors.includes(ROLE_TOO_HIGH));
+  check('goalScoringError: ended refuses', goalScoringError('ended', 'sum', 'messages') !== null);
+  check('goalScoringError: invalid mode refuses', goalScoringError('active', 'avg', 'pushups') === 'Choose a scoring mode: total or personal best.');
+  check('goalScoringError: max for an auto goal refuses', goalScoringError('active', 'max', 'messages') === 'Personal best is only available for manual goals.');
+  check('goalScoringError: max for a manual goal and sum for an auto goal pass', goalScoringError('active', 'max', 'pushups') === null && goalScoringError('active', 'sum', 'voice') === null);
+  check('entryChangeError: edits and deletes are refused after the end only', entryChangeError('ended') !== null && entryChangeError('active') === null && entryChangeError('upcoming') === null);
+  check('personalBestLine: first set is a new best without "was"', personalBestLine('pushups', 30, 0) === '🏅 New personal best: **30**.' || personalBestLine('pushups', 30, 0).startsWith('🏅 New personal best') && !personalBestLine('pushups', 30, 0).includes('was'), personalBestLine('pushups', 30, 0));
+  check('personalBestLine: beating the best mentions the old one', personalBestLine('pushups', 50, 30).includes('New personal best') && personalBestLine('pushups', 50, 30).includes('was'), personalBestLine('pushups', 50, 30));
+  check('personalBestLine: a lower or equal set keeps the best', personalBestLine('pushups', 20, 30).startsWith('Personal best stays') && personalBestLine('pushups', 30, 30).startsWith('Personal best stays'));
+}
+
 
 console.log(failures === 0 ? '\nAll smoke tests passed.' : `\n${failures} test(s) FAILED`);
 process.exit(failures === 0 ? 0 : 1);

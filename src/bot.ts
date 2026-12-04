@@ -19,7 +19,7 @@ import type { BotDatabase } from './db.js';
 import { config } from './config.js';
 import { CLIENT_INTENTS, CLIENT_PARTIALS } from './discord.js';
 import { consumeBotDeleted } from './botdeletes.js';
-import { activityTypeLabel, countWords, fmt, fmtDate, fmtDuration, localParts, zonedToUtcMs } from './stats.js';
+import { activityTypeLabel, countImageAttachments, countSocialLinks, countWords, fmt, fmtDate, fmtDuration, localParts, zonedToUtcMs } from './stats.js';
 import { buildActivityMessage, buildLeaderboardMessage } from './cards.js';
 import { maybeConvert } from './embeds/converter.js';
 import { announceLevelUp, awardMessageXp, awardReactionXp, levelTag, XP_BACKFILL_PER_MESSAGE } from './levels.js';
@@ -27,6 +27,7 @@ import { handleBuilderMessage } from './builder/handler.js';
 import type { BuilderRunner } from './builder/runner.js';
 import { rolesToSwap } from './colors.js';
 import { handleChallengeButton, handleChallengeLogSubmit } from './challenges/actions.js';
+import { handleBuilderButton } from './builder/actions.js';
 
 export function createClient(): Client {
   return new Client({
@@ -271,7 +272,7 @@ async function handleCommand(interaction: ChatInputCommandInteraction, db: BotDa
             const reactionRows = [];
             for (const m of batch.values()) {
               if (m.author.bot || m.webhookId || !m.author) continue;
-              rows.push({ guildId, channelId: channel.id, userId: m.author.id, ts: m.createdTimestamp, messageId: m.id, words: countWords(m.content ?? '') });
+              rows.push({ guildId, channelId: channel.id, userId: m.author.id, ts: m.createdTimestamp, messageId: m.id, words: countWords(m.content ?? ''), images: countImageAttachments([...m.attachments.values()]), socialLinks: countSocialLinks(m.content ?? '') });
               // Fetch who reacted to this message (paginated, 100 per request).
               for (const reaction of m.reactions.cache.values()) {
                 const total = reaction.count ?? 0;
@@ -439,7 +440,7 @@ export function registerEvents(client: Client, db: BotDatabase, builder: Builder
 
   client.on(Events.MessageCreate, (message: Message) => {
     if (!message.guildId || message.author.bot || message.webhookId) return;
-    db.recordMessage(message.guildId, message.channelId, message.author.id, message.createdTimestamp, message.id, countWords(message.content));
+    db.recordMessage(message.guildId, message.channelId, message.author.id, message.createdTimestamp, message.id, countWords(message.content), countImageAttachments([...message.attachments.values()]), countSocialLinks(message.content ?? ''));
     const settings = db.getSettings(message.guildId);
     if (settings.levelingEnabled) {
       void handleMessageXp(message, db, settings.levelupChannelId).catch((err) => console.error(`[levels] xp handling failed in guild ${message.guildId}:`, err));
@@ -583,6 +584,10 @@ export function registerEvents(client: Client, db: BotDatabase, builder: Builder
     }
     if (interaction.isButton() && interaction.customId.startsWith('challenge:')) {
       void handleChallengeButton(interaction, client, db).catch((err) => console.error('[challenges] button error:', err));
+      return;
+    }
+    if (interaction.isButton() && interaction.customId.startsWith('builder:')) {
+      void handleBuilderButton(interaction, client, db, builder).catch((err) => console.error('[builder] button error:', err));
       return;
     }
     if (interaction.isModalSubmit() && interaction.customId.startsWith('challenge:log:')) {

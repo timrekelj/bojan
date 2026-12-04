@@ -18,9 +18,10 @@ import {
   type BuilderMessage,
 } from './cards.js';
 import { ChatRunner } from './chat.js';
-import { LimitGate } from './limits.js';
+import { LimitGate, type GoLimits } from './limits.js';
 import { addUsage, sessionUsageWithEstimate, type TokenUsage } from './pricing.js';
 import { NO_MENTIONS, withReply } from '../discord.js';
+import { AGENT_FILES } from './agents.js';
 import { OpenCodeAgent, REPO_DIR, type AgentReply } from './opencode.js';
 import { formatBuildNote, type BuildNoteInfo, type PromptImage, MAX_IMAGES } from './chat-parse.js';
 import { normalizeBuildResult, normalizePlanResult, parseAgentReply, parseModelRef, parsePrUrl, prInfoFromJson, type PrInfo, type PrRef } from './parse.js';
@@ -62,7 +63,7 @@ function excerpt(text: string): string {
 }
 
 /** The part of OpenCodeAgent the runner uses (lets tests plug in a fake). */
-export type AgentApi = Pick<OpenCodeAgent, 'warm' | 'createWorktree' | 'createSession' | 'switchAgent' | 'sessionExists' | 'waitIdle' | 'latestReply' | 'lastIsAssistant' | 'usage' | 'promptAndWait' | 'decide' | 'refreshMain' | 'limitMeters' | 'interrupt'>;
+export type AgentApi = Pick<OpenCodeAgent, 'warm' | 'createWorktree' | 'createSession' | 'switchAgent' | 'sessionExists' | 'waitIdle' | 'latestReply' | 'lastIsAssistant' | 'usage' | 'promptAndWait' | 'decide' | 'refreshMain' | 'limitMeters' | 'interrupt' | 'shell' | 'applySteps'>;
 
 export interface RunnerDeps {
   agent?: AgentApi;
@@ -129,6 +130,11 @@ export class BuilderRunner {
   /** Refusal text when an OpenCode Go limit blocks model calls; null when a request may run. */
   limitDenial(): Promise<string | null> {
     return this.limitGate.check(this.getAgent(), this.db.getBuilderSettings().limitThreshold, this.db.getSettings(config.guildId).timezone);
+  }
+
+  /** The last OpenCode Go limits reading (from the cached gate); null when none yet. */
+  lastLimits(): Partial<GoLimits> | null {
+    return this.limitGate.lastLimits;
   }
 
   private state(jobId: number): JobState {
@@ -447,11 +453,21 @@ export class BuilderRunner {
   /** Worktree + planner session for a brand new job. */
   private async setup(job: BuildJob): Promise<BuildJob> {
     const agent = this.getAgent();
-    const modelRef = this.db.getBuilderSettings().model;
+    const settings = this.db.getBuilderSettings();
+    const modelRef = settings.model;
     const model = parseModelRef(modelRef);
     if (!model) throw new Error(`Invalid model setting "${modelRef}" (expected provider/model)`);
     await agent.warm(REPO_DIR);
     const { directory, branch } = await agent.createWorktree(job.id);
+    // Apply the dashboard step caps to this worktree's agent files (0 = unlimited) and keep the
+    // build agent's `git add -A` from staging them. Both are best-effort: the job runs either way.
+    try {
+      await agent.applySteps(directory, 'feature-plan', settings.planSteps);
+      await agent.applySteps(directory, 'feature-build', settings.buildSteps);
+      await agent.shell(directory, `git update-index --assume-unchanged ${Object.values(AGENT_FILES).map((p) => `'${p}'`).join(' ')}`, 30_000);
+    } catch (err) {
+      console.warn(`[builder] guild=${job.guildId} job=${job.id} could not apply step limits:`, err instanceof Error ? err.message : err);
+    }
     await agent.warm(directory);
     const sessionId = await agent.createSession({
       directory,
@@ -505,7 +521,7 @@ export class BuilderRunner {
     if (status === 'needs_input') {
       this.db.setBuildJobStatus(job.id, 'awaiting_input');
       if (downgraded || planChanged(job.lastPlan, plan.plan)) {
-        const sent = await this.post(job, buildPlanCard({ title, plan: plan.plan, questions: plan.questions, visible }), replyTo);
+        const sent = await this.post(job, buildPlanCard({ jobId: job.id, title, plan: plan.plan, questions: plan.questions, visible }), replyTo);
         if (sent) {
           this.db.updateBuildJob(job.id, { planMessageId: sent.id, planPostedAt: Date.now(), lastPlan: plan.plan || job.lastPlan || visible });
         }
@@ -518,7 +534,30 @@ export class BuilderRunner {
     }
     // approved: keep the latest full plan (the fresh build session is started from it, also for a queued launch);
     // an approval reply with an empty plan keeps the last posted one.
-    this.db.updateBuildJob(job.id, { approvedAt: Date.now(), ...(plan.plan.trim() ? { lastPlan: plan.plan } : {}) });
+    await this.startApproved(job.id, plan.plan);
+  }
+
+  /**
+   * Approve a plan from the plan card's button. Returns the reason it could not start, or null on success.
+   * `actorName` is only logged.
+   */
+  async approvePlan(jobId: number, actorName: string): Promise<string | null> {
+    const job = this.db.getBuildJob(jobId);
+    if (!job || job.guildId !== config.guildId) return 'Request not found.';
+    if (job.status === 'planning') return 'The plan is still being written…';
+    if (job.status !== 'awaiting_input') return 'This plan was already approved.';
+    if (!this.configured) return 'The OpenCode agent is not configured.';
+    console.log(`[builder] guild=${job.guildId} job=${job.id} approved via button by ${actorName}`);
+    await this.startApproved(job.id, job.lastPlan?.trim() ?? '');
+    return null;
+  }
+
+  /** Start an approved job: build now when a slot is free, otherwise queue it. */
+  private async startApproved(jobId: number, planText: string): Promise<void> {
+    let job = this.db.getBuildJob(jobId);
+    if (!job || this.isCancelled(job.id)) return;
+    this.db.updateBuildJob(job.id, { approvedAt: Date.now(), ...(planText.trim() ? { lastPlan: planText } : {}) });
+    const title = job.title ?? '';
     // build now when a slot is free (and nobody is waiting ahead), otherwise queue up
     job = this.db.getBuildJob(job.id) ?? job;
     const slotFree = freeSlots(this.db.countBuildingJobs(), this.db.getBuilderSettings().maxParallelBuilds) > 0;
@@ -526,7 +565,7 @@ export class BuilderRunner {
     if (slotFree && this.db.listBuildJobsByStatus(['queued']).length === 0) {
       limitNote = await this.limitDenial();
       if (!limitNote) {
-        this.launchBuild(this.db.getBuildJob(job.id) ?? job, plan.plan);
+        this.launchBuild(this.db.getBuildJob(job.id) ?? job, planText);
         return;
       }
       console.warn(`[builder] guild=${job.guildId} job=${job.id} build not started yet: ${limitNote}`);
@@ -535,7 +574,7 @@ export class BuilderRunner {
     const queued = this.db.getBuildJob(job.id) ?? job;
     const position = queuePosition(this.db.listBuildJobsByStatus(['queued']), job.id);
     console.log(`[builder] guild=${job.guildId} job=${job.id} approved, queued #${position}`);
-    this.note(queued, { event: 'queued', plan: plan.plan, position });
+    this.note(queued, { event: 'queued', plan: planText, position });
     await this.post(queued, buildQueuedCard({ title, position }));
     if (limitNote) await this.post(queued, buildNoteCard(limitNote));
     this.drainQueue();

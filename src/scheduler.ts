@@ -1,11 +1,11 @@
 import { PermissionFlagsBits, type Client, type Guild, type PermissionsBitField, type TextChannel } from 'discord.js';
 import type { BotDatabase, Settings } from './db.js';
-import { crowdPleasers, currentMonthBounds, currentWeekBounds, isMonthlyDue, lastMonthBounds, lastWeekBounds, silentSpectators, zonedToUtcMs, type MonthBounds } from './stats.js';
-import { buildWeeklyStatsMessage } from './weekly.js';
+import { crowdPleasers, currentMonthBounds, currentWeekBounds, isMonthlyDue, lastMonthBounds, lastWeekBounds, silentSpectators, zonedToUtcMs, type MonthBounds, type WeekBounds } from './stats.js';
+import { buildWeeklyStatsMessage, type WeeklyStatsData } from './weekly.js';
 import { buildMonthlyAwardsMessage, buildMonthlyRecapMessage, type MonthlyRecapData } from './monthly.js';
-import { activityHeatmap, CONVO_GAP_MS, conversationStarters, earlyBirds, longestStreaks, nightOwls, novelists, oneWorders, typoKings, voiceBuddies, voiceTotalMs, voiceTotals } from './recap.js';
+import { activityHeatmap, CONVO_GAP_MS, conversationStarters, earlyBirds, influencers, longestStreaks, nightOwls, novelists, oneWorders, photographers, TYPO_MIN_MESSAGES, typoKings, voiceBuddies, voiceTotalMs, voiceTotals } from './recap.js';
 import { announceLevelUp, awardVoiceXp, voiceXpEligible } from './levels.js';
-import { beginChallenge, finalizeChallenge, refreshChallengeCard } from './challenges/actions.js';
+import { beginChallenge, checkChallengeNudges, finalizeChallenge, refreshChallengeCard } from './challenges/actions.js';
 
 const TICK_MS = 30_000;
 
@@ -43,6 +43,40 @@ export function missingChannelPermissions(
     ['EmbedLinks', PermissionFlagsBits.EmbedLinks],
   ];
   return required.filter(([, bit]) => !perms.has(bit)).map(([name]) => name);
+}
+
+/** The previous week's data for the stats message; pure reads from the DB, reusable by anything that wants the numbers. */
+export function gatherWeeklyData(
+  guild: Pick<Guild, 'id' | 'afkChannelId' | 'iconURL'>,
+  db: BotDatabase,
+  settings: Settings,
+  week: WeekBounds,
+  now: Date = new Date(),
+): WeeklyStatsData {
+  const g = guild.id;
+  const tz = settings.timezone;
+  const awardRows = db.reactionMessageStats(g, week.start, week.end);
+  const messageRows = db.messageActivity(g, week.start, week.end);
+  return {
+    week,
+    timeZone: tz,
+    weekTotal: db.countMessages(g, week.start, week.end),
+    weekReactions: db.countReactions(g, week.start, week.end),
+    activeMembers: db.countActiveMembers(g, week.start, week.end),
+    total: db.countMessages(g),
+    topMessagers: db.topUsers(g, 5, week.start, week.end),
+    xpByUser: db.getUserXpTotals(g),
+    topChannels: db.topChannels(g, week.start, week.end, 5),
+    topGiven: db.topReactionsGiven(g, 3, week.start, week.end),
+    topReceived: db.topReactionsReceived(g, 3, week.start, week.end),
+    perDay: db.messageCountsPerDay(g, week.start, week.end, tz),
+    crowdPleasers: crowdPleasers(awardRows, 3),
+    silentSpectators: silentSpectators(awardRows, 3),
+    photographers: photographers(messageRows, 3),
+    influencers: influencers(messageRows, 3),
+    topVoice: voiceTotals(db.voiceSessionsInRange(g, week.start, week.end, now.getTime()), week.start, week.end, 5, guild.afkChannelId),
+    guildIconUrl: guild.iconURL({ size: 128 }),
+  };
 }
 
 export type PostWeeklyResult = { ok: true; channelId: string } | { ok: false; reason: string };
@@ -85,25 +119,7 @@ export async function postWeeklyStats(
     if (!resolved.ok) return resolved;
 
     const week = lastWeekBounds(settings.timezone, now);
-    const awardRows = db.reactionMessageStats(guild.id, week.start, week.end);
-    const payload = buildWeeklyStatsMessage({
-      week,
-      timeZone: settings.timezone,
-      weekTotal: db.countMessages(guild.id, week.start, week.end),
-      weekReactions: db.countReactions(guild.id, week.start, week.end),
-      activeMembers: db.distinctActiveUsers(guild.id),
-      total: db.countMessages(guild.id),
-      topMessagers: db.topUsers(guild.id, 5, week.start, week.end),
-      xpByUser: db.getUserXpTotals(guild.id),
-      topChannels: db.topChannels(guild.id, week.start, week.end, 5),
-      topGiven: db.topReactionsGiven(guild.id, 3, week.start, week.end),
-      topReceived: db.topReactionsReceived(guild.id, 3, week.start, week.end),
-      perDay: db.messageCountsPerDay(guild.id, week.start, week.end, settings.timezone),
-      crowdPleasers: crowdPleasers(awardRows, 3),
-      silentSpectators: silentSpectators(awardRows, 3),
-      topVoice: voiceTotals(db.voiceSessionsInRange(guild.id, week.start, week.end, Date.now()), week.start, week.end, 5, guild.afkChannelId),
-      guildIconUrl: guild.iconURL({ size: 128 }),
-    });
+    const payload = buildWeeklyStatsMessage(gatherWeeklyData(guild, db, settings, week, now));
     try {
       await resolved.channel.send(payload);
     } catch (err) {
@@ -122,6 +138,7 @@ export function gatherMonthlyData(
   settings: Settings,
   month: MonthBounds,
   now: Date,
+  typoMinMessages = TYPO_MIN_MESSAGES,
 ): MonthlyRecapData {
   const g = guild.id;
   const tz = settings.timezone;
@@ -160,7 +177,9 @@ export function gatherMonthlyData(
     buddies: voiceBuddies(sessions, month.start, month.end, 3, afk),
     novelists: novelists(rows, 3),
     oneWorders: oneWorders(rows, 3),
-    typoKings: typoKings(db.editDeleteCounts(g, month.start, month.end), 3),
+    typoKings: typoKings(db.editDeleteCounts(g, month.start, month.end), rows, 3, typoMinMessages),
+    photographers: photographers(rows, 3),
+    influencers: influencers(rows, 3),
     guildIconUrl: guild.iconURL({ size: 128 }),
   };
 }
@@ -330,6 +349,16 @@ export function startWeeklyScheduler(client: Client, db: BotDatabase): NodeJS.Ti
 
 const VOICE_XP_TICK_MS = 60_000;
 
+/** Non-bot members per voice channel; states without a channel and bots are skipped. Pure. */
+export function humansPerChannel(states: Iterable<{ channelId: string | null; bot: boolean }>): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const s of states) {
+    if (!s.channelId || s.bot) continue;
+    counts.set(s.channelId, (counts.get(s.channelId) ?? 0) + 1);
+  }
+  return counts;
+}
+
 /**
  * Award voice XP once a minute: every still-open voice session gets 10 XP per
  * newly completed 10-minute block. Sessions in the AFK channel, of bots, or
@@ -353,12 +382,12 @@ export function startVoiceXpTicker(client: Client, db: BotDatabase): NodeJS.Time
           db.setState(`voice:heartbeat:${guild.id}`, String(now));
           const settings = db.getSettings(guild.id);
           if (!settings.levelingEnabled) continue;
-          const counts = new Map<string, number>();
-          for (const vs of guild.voiceStates.cache.values()) {
-            if (!vs.channelId) continue;
-            if (vs.member?.user.bot ?? guild.members.cache.get(vs.id)?.user.bot ?? false) continue;
-            counts.set(vs.channelId, (counts.get(vs.channelId) ?? 0) + 1);
-          }
+          const counts = humansPerChannel(
+            [...guild.voiceStates.cache.values()].map((vs) => ({
+              channelId: vs.channelId,
+              bot: vs.member?.user.bot ?? guild.members.cache.get(vs.id)?.user.bot ?? false,
+            })),
+          );
           for (const row of db.openVoiceSessions(guild.id)) {
             const live = guild.voiceStates.cache.get(row.userId);
             if (!live || live.channelId !== row.channelId) continue;
@@ -390,6 +419,7 @@ export function startVoiceXpTicker(client: Client, db: BotDatabase): NodeJS.Time
 
 const CHALLENGE_TICK_MS = 60_000;
 const CHALLENGE_REFRESH_MS = 5 * 60_000;
+const CHALLENGE_NUDGE_MS = 5 * 60_000;
 
 /**
  * Once a minute: finalize every pending challenge whose deadline passed
@@ -400,6 +430,7 @@ const CHALLENGE_REFRESH_MS = 5 * 60_000;
 export function startChallengeTicker(client: Client, db: BotDatabase): NodeJS.Timeout {
   let running = false; // in-flight guard: skip a tick while the previous one is still running
   const lastRefresh = new Map<number, number>();
+  const lastNudgeCheck = new Map<number, number>();
   const tick = async (): Promise<void> => {
     if (running) return;
     running = true;
@@ -408,6 +439,7 @@ export function startChallengeTicker(client: Client, db: BotDatabase): NodeJS.Ti
       const pending = db.pendingChallenges();
       const liveIds = new Set(pending.map((c) => c.id));
       for (const id of lastRefresh.keys()) if (!liveIds.has(id)) lastRefresh.delete(id);
+      for (const id of lastNudgeCheck.keys()) if (!liveIds.has(id)) lastNudgeCheck.delete(id);
       if (pending.length === 0) return;
       for (const guild of client.guilds.cache.values()) {
         for (const challenge of pending) {
@@ -416,12 +448,18 @@ export function startChallengeTicker(client: Client, db: BotDatabase): NodeJS.Ti
             if (challenge.endsAt <= now) {
               await finalizeChallenge(client, db, challenge, now);
               lastRefresh.delete(challenge.id);
+              lastNudgeCheck.delete(challenge.id);
               continue;
             }
             if (challenge.status === 'upcoming' && challenge.startsAt <= now) {
               await beginChallenge(client, db, challenge, now);
               lastRefresh.set(challenge.id, now);
+              lastNudgeCheck.set(challenge.id, now);
               continue;
+            }
+            if (challenge.status === 'active' && now - (lastNudgeCheck.get(challenge.id) ?? 0) >= CHALLENGE_NUDGE_MS) {
+              lastNudgeCheck.set(challenge.id, now);
+              await checkChallengeNudges(client, db, challenge, now);
             }
             if (now - (lastRefresh.get(challenge.id) ?? 0) < CHALLENGE_REFRESH_MS) continue;
             lastRefresh.set(challenge.id, now);
