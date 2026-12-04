@@ -5,7 +5,7 @@ import { activityHeatmap, conversationStarters, earlyBirds, heatmapPeaks, influe
 import { ChannelType, GatewayIntentBits, MessageFlags, Partials } from 'discord.js';
 import { renderDailyChart, renderDailyChartSvg, renderHeatmap, renderHeatmapSvg } from './chart.js';
 import { awardsText, buildWeeklyStatsMessage } from './weekly.js';
-import { gatherMonthlyData, humansPerChannel, isWeeklyDue, monthlyAction } from './scheduler.js';
+import { gatherMonthlyData, gatherWeeklyData, humansPerChannel, isWeeklyDue, monthlyAction } from './scheduler.js';
 import { buildMonthlyAwardsMessage, buildMonthlyRecapMessage, peakHoursText, type MonthlyRecapData } from './monthly.js';
 import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
@@ -26,7 +26,7 @@ import { bucketPoints, challengeDays, cumulativeSeries, dayIndex, intervalsToDai
 import { DEFAULT_NUDGE_TEXT, HOUR_MS, nextNudge, parseNudgeSettings, parseNudgeText, parseSnapshot, renderNudgeText, snapshotMoved } from './challenges/nudge.js';
 import { ALL_STORES, type FreeGame, type FreeSettings } from './freegames/types.js';
 import { parseFreeForm } from './freegames/form.js';
-import { builderSection, challengeDetailPage, challengeMetaGrid, challengesPage, challengeTabs, chromeParts, CLOUDS_URL, CLOUDS_VERSION, dashboardPage, deployPill, emojiGlyph, emojiHref, emojiList, emojiSection, errorPage, faviconSvg, fmtAgo, channelLeaderboard, healthPills, historyHref, historyPage, leaderboard, levelBadge, levelBar, LIVE_SCRIPT, loginPage, logsPage, logsParts, medalFor, overviewHref, overviewParts, parseExpand, pickEmoji, requestsParts, settingsPage, toggleExpand, weekTabs, youSection, type ChallengeDetailData, type ChallengesPageData, type EmojiSectionData, type HistoryPageData, type OverviewData, type SettingsPageData } from './web/views.js';
+import { builderSection, challengeDetailPage, challengeMetaGrid, challengesPage, challengeTabs, chromeParts, CLOUDS_URL, CLOUDS_VERSION, dashboardPage, deployPill, emojiGlyph, emojiHref, emojiList, emojiSection, errorPage, faviconSvg, fmtAgo, awardsGrid, channelLeaderboard, healthPills, historyHref, historyPage, leaderboard, levelBadge, levelBar, LIVE_SCRIPT, loginPage, monthAwardGroups, weekAwardGroups, logsPage, logsParts, medalFor, overviewHref, overviewParts, parseExpand, pickEmoji, requestsParts, settingsPage, toggleExpand, weekTabs, youSection, type ChallengeDetailData, type ChallengesPageData, type EmojiSectionData, type HistoryPageData, type OverviewData, type SettingsPageData } from './web/views.js';
 import { summarizeDeployments, dokployEnabled, fetchDeployments } from './dokploy.js';
 import { createHash, createHmac } from 'node:crypto';
 import { generateKeyPairSync, sign } from 'node:crypto';
@@ -1374,6 +1374,18 @@ rmSync(dir, { recursive: true, force: true });
       channelNames: { c1: 'gen<eral>' },
       days: Array.from({ length: 7 }, (_, i) => ({ label: `D${i}`, count: i * 5 })),
       heatmap: null,
+      weekly: {
+        week: { start: selected!.start, end: selected!.end, key: selected!.key },
+        timeZone: 'UTC', weekTotal: 120, weekReactions: 30, activeMembers: 6, total: 500,
+        topMessagers: [], xpByUser: {}, topChannels: [], topGiven: [], topReceived: [], perDay: [],
+        crowdPleasers: [{ userId: 'u<1>', messages: 120, received: 30, given: 5, ratio: 2.5 }],
+        silentSpectators: [{ userId: 'u<1>', messages: 3, received: 1, given: 9 }],
+        photographers: [{ userId: 'u<1>', count: 3 }],
+        influencers: [{ userId: 'u<1>', count: 2 }],
+        topVoice: [{ userId: 'u<1>', ms: 90 * 60_000 }],
+        guildIconUrl: null,
+      },
+      monthly: null,
       trend: [{ key: '2026-11-23', label: '23 Nov', messages: 120 }],
       timezone: 'UTC',
       user: { username: 'Two', avatar: null },
@@ -1394,12 +1406,24 @@ rmSync(dir, { recursive: true, force: true });
         hHtml.includes('+20.0% vs previous') && hHtml.includes('no previous period') && hHtml.includes('Sat 28') &&
         (hHtml.match(/class="hist-bar"/g) ?? []).length === 8,
     );
+    check(
+      'historyPage: week detail shows the four awards with escaped names',
+      hHtml.includes('Awards · 23 Nov – 29 Nov 2026') && ['🎭 Crowd pleaser', '👀 Silent spectator', '📸 Photographer', '📣 Influencer'].every((t) => hHtml.includes(t)) &&
+        hHtml.includes('2.5 per msg') && hHtml.includes('&lt;b&gt;evil&lt;/b&gt;') && !hHtml.includes('<b>evil</b>'),
+    );
     const grid = Array.from({ length: 7 }, () => new Array<number>(24).fill(0));
     grid[0]![10] = 5;
+    const monthData: NonNullable<HistoryPageData['monthly']> = {
+      guildId: 'G', month: { start: Date.UTC(2026, 10, 1), end: Date.UTC(2026, 11, 1), key: '2026-11' }, timeZone: 'UTC',
+      monthTotal: 120, monthReactions: 30, activeMembers: 6, voiceMs: 3_600_000, total: 400,
+      topMessagers: [], xpByUser: {}, topChannels: [], topGiven: [{ userId: 'u<1>', count: 5 }], topReceived: [], topVoice: [{ userId: 'u<1>', ms: 3_600_000 }], perDay: [], heatmap: grid,
+      topMessage: { messageId: 'm1', channelId: 'c1', authorId: 'u<1>', count: 7 },
+      crowdPleasers: [], silentSpectators: [], biggestFans: [], nightOwls: [], earlyBirds: [], starters: [], streaks: [], buddies: [], novelists: [], oneWorders: [], typoKings: [], photographers: [], influencers: [], guildIconUrl: null,
+    };
     const monthHtml = historyPage(
       {
         ...histData, kind: 'month', page: 1, pages: 1, total: 1, rows: [], selected: historyPeriod('month', 'UTC', '2026-11', HN),
-        previous: null, next: null, heatmap: grid, days: Array.from({ length: 30 }, (_, i) => ({ label: String(i + 1), count: i })), trend: [],
+        previous: null, next: null, weekly: null, monthly: monthData, heatmap: grid, days: Array.from({ length: 30 }, (_, i) => ({ label: String(i + 1), count: i })), trend: [],
       },
       HN,
     );
@@ -1409,6 +1433,28 @@ rmSync(dir, { recursive: true, force: true });
         monthHtml.includes('<span class="tab" aria-current="page">Months</span>') &&
         monthHtml.includes('November 2026') && monthHtml.includes('weekday × hour'),
     );
+    check(
+      'historyPage: month detail shows Message of the month, its jump link and the award heading',
+      monthHtml.includes('Awards · November 2026') && monthHtml.includes('Message of the month') &&
+        monthHtml.includes('https://discord.com/channels/G/c1/m1') && monthHtml.includes('Busiest day'),
+    );
+
+    const weekGroups = weekAwardGroups(histData.weekly!, { 'u<1>': { name: '<b>evil</b>', avatar: null } });
+    const weekGrid = awardsGrid(weekGroups);
+    check(
+      'weekAwardGroups/awardsGrid: four titled groups, formatted values, escaped names',
+      weekGroups.length === 4 && weekGroups.every((g) => g.lines.length === 1) && weekGrid.includes('2.5 per msg') &&
+        weekGrid.includes('9 reactions') && weekGrid.includes('3 images') && weekGrid.includes('2 links') &&
+        weekGrid.includes('&lt;b&gt;evil&lt;/b&gt;') && !weekGrid.includes('<b>evil</b>'),
+    );
+    const monthGroups = monthAwardGroups(monthData, { 'u<1>': { name: '<b>evil</b>', avatar: null } }, 'G');
+    const monthGrid = awardsGrid(monthGroups);
+    check(
+      'monthAwardGroups/awardsGrid: all award groups, jump link, dash for empty groups',
+      monthGroups.length === 14 && monthGrid.includes('https://discord.com/channels/G/c1/m1') && monthGrid.includes('Message of the month') &&
+        monthGrid.includes('&lt;b&gt;evil&lt;/b&gt;') && (monthGrid.match(/—/g) ?? []).length >= 13,
+    );
+    check('awardsGrid: an empty group shows a dash', awardsGrid([{ title: 'Empty', subtitle: 'nothing', lines: [] }]).includes('—'));
   }
 
   // ---- dashboard shell, settings page, favicon, deployment pill ----
@@ -3585,6 +3631,36 @@ rmSync(dir, { recursive: true, force: true });
     check('gatherMonthlyData output renders through both builders', textsOf(gRecap.components)[0]!.includes('**9** messages') && textsOf(gAwards.components).join('\n').includes('[Jump](https://discord.com/channels/gather-guild/c1/g3)') && textsOf(gAwards.components).join('\n').includes('**100%** edited') && gRecap.files.length === 2);
     const emptyGather = gatherMonthlyData(guildStub, gdb, settings, lastMonthBounds(settings.timezone, new Date('2026-06-01T10:00:00Z')), now);
     check('gatherMonthlyData: a month with no data renders without throwing', emptyGather.monthTotal === 0 && emptyGather.topMessage === null && buildMonthlyRecapMessage(emptyGather).components.length === 1 && buildMonthlyAwardsMessage(emptyGather).components.length === 1);
+
+    // gatherWeeklyData on the same DB: messages, reactions and voice inside one week only.
+    const week = { start: Date.UTC(2026, 10, 9), end: Date.UTC(2026, 10, 16), key: '2026-11-09' };
+    const wAt = (day: number, hour: number, min = 0): number => Date.UTC(2026, 10, day, hour, min);
+    gdb.recordMessage(GM, 'c1', 'u1', wAt(9, 10), 'wk1', 8, 3, 2);
+    for (let i = 0; i < 4; i++) gdb.recordMessage(GM, 'c1', 'u1', wAt(9 + i, 11), `wk1-${i}`, 3);
+    gdb.recordMessage(GM, 'c1', 'u2', wAt(10, 10), 'wk2', 1);
+    for (let i = 0; i < 5; i++) {
+      gdb.recordReaction({ guildId: GM, channelId: 'c1', messageId: 'wk1', authorId: 'u1', reactorId: 'u2', emojiKey: `x${i}`, emojiLabel: 'x', ts: wAt(10, 11) });
+      gdb.recordReaction({ guildId: GM, channelId: 'c1', messageId: 'wk1', authorId: 'u1', reactorId: 'u3', emojiKey: `y${i}`, emojiLabel: 'y', ts: wAt(10, 12) });
+    }
+    gdb.recordVoiceState(GM, 'u1', 'vc1', wAt(12, 10));
+    gdb.recordVoiceState(GM, 'u3', 'vc1', wAt(12, 10));
+    gdb.recordVoiceState(GM, 'u3', null, wAt(12, 11));
+    gdb.recordVoiceState(GM, 'u1', null, wAt(12, 12));
+    const wData = gatherWeeklyData(guildStub, gdb, settings, week, now);
+    check(
+      'gatherWeeklyData: period-only counts, reactions, awards and voice',
+      wData.week.key === '2026-11-09' && wData.weekTotal === 11 && wData.weekReactions === 10 && wData.activeMembers === 3 && wData.total === 17 &&
+        wData.topMessagers[0]?.messages === 5 && wData.crowdPleasers?.[0]?.userId === 'u1' && wData.crowdPleasers?.[0]?.ratio === 2 &&
+        wData.silentSpectators?.length === 2 && wData.photographers?.[0]?.count === 3 && wData.influencers?.[0]?.count === 2 &&
+        wData.topGiven.length === 2 && wData.topGiven[0]?.count === 5 && wData.topReceived[0]?.userId === 'u1' && wData.topReceived[0]?.count === 10 &&
+        wData.topVoice?.[0]?.userId === 'u1' && wData.topVoice?.[0]?.ms === 2 * HR && wData.guildIconUrl === 'https://example.com/g.png',
+      JSON.stringify({ t: wData.weekTotal, a: wData.activeMembers, tm: wData.topMessagers, cp: wData.crowdPleasers, tv: wData.topVoice }),
+    );
+    const emptyWeek = gatherWeeklyData(guildStub, gdb, settings, { start: Date.UTC(2026, 5, 1), end: Date.UTC(2026, 5, 8), key: '2026-06-01' }, now);
+    check(
+      'gatherWeeklyData: a week with no data renders without throwing',
+      emptyWeek.weekTotal === 0 && emptyWeek.weekReactions === 0 && emptyWeek.activeMembers === 0 && (emptyWeek.topVoice ?? []).length === 0 && emptyWeek.topMessagers.length === 0,
+    );
   }
 }
 

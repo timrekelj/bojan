@@ -1,7 +1,10 @@
 import type { BuildJob, BuildUsage, BuilderSettings, ChannelRow, ChatThread, LogRow, Settings, UserRow, UserStats, EmbedLogRow, EmojiRow, EmojiUserRow, ReactionStats, VoiceStats, VoiceChannelRow, CurrentVoiceRow, ActivityAggregateRow, CurrentActivityRow, Challenge, ChallengeEntry, ChallengeEvent, ChallengeGoal, ChallengeSort } from '../db.js';
-import { activityTypeLabel, fmt, fmtDate, fmtDuration, weekRangeLabel } from '../stats.js';
+import { activityTypeLabel, fmt, fmtDate, fmtDuration, fmtHoursMinutes, weekRangeLabel } from '../stats.js';
 import type { HistoryKind, HistoryPeriod } from '../history.js';
 import type { WeekBounds } from '../stats.js';
+import type { WeeklyStatsData } from '../weekly.js';
+import type { MonthlyRecapData } from '../monthly.js';
+import { heatmapPeaks } from '../recap.js';
 import { levelProgress, levelTag, steamLevelColors, steamLevelOutline, steamLevelShape } from '../levels.js';
 import type { AgentStatus } from '../builder/opencode.js';
 import { ALL_STORES, STORE_LABELS, type FreeSettings } from '../freegames/types.js';
@@ -274,6 +277,9 @@ const CSS = `
   .hist-heat { display: grid; grid-template-columns: repeat(24, minmax(0, 1fr)); gap: 2px; margin-top: 4px; overflow-x: auto; }
   .hist-cell { display: block; aspect-ratio: 1; min-width: 6px; border-radius: 2px; background: var(--accent); opacity: calc(.07 + var(--v) * .93); }
   .hist-cell.zero { background: var(--card-2); opacity: 1; }
+  .awards-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 14px 20px; }
+  .award { min-width: 0; }
+  .award-sub { margin: -4px 0 8px; font-size: 12px; }
   tr.sel td { background: var(--accent-soft); }
 
   /* ---- forms ---- */
@@ -1261,6 +1267,10 @@ export interface HistoryPageData {
   channelNames: Record<string, string>;
   days: { label: string; count: number }[];
   heatmap: number[][] | null;
+  /** The selected week's numbers, as used by the Discord weekly post. */
+  weekly: WeeklyStatsData | null;
+  /** The selected month's numbers, as used by the Discord monthly recap/awards. */
+  monthly: MonthlyRecapData | null;
   trend: { key: string; label: string; messages: number }[];
   timezone: string;
   user: { username: string; avatar: string | null };
@@ -1318,6 +1328,66 @@ export function heatGrid(grid: number[][]): string {
   return `<div class="hist-heat" role="img" aria-label="Messages by weekday and hour">${cells.join('')}</div>`;
 }
 
+export interface AwardLine {
+  name: string;
+  value: string;
+  href?: string;
+}
+
+export interface AwardGroup {
+  title: string;
+  subtitle: string;
+  lines: AwardLine[];
+}
+
+const memberName = (members: Members, id: string): string => members[id]?.name ?? id;
+const countLabel = (n: number, one: string, many: string): string => `${fmt(n)} ${n === 1 ? one : many}`;
+const WEEKDAY_LONG = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+
+/** The four weekly awards, mirroring `awardsText` in weekly.ts. Pure. */
+export function weekAwardGroups(w: WeeklyStatsData, members: Members): AwardGroup[] {
+  return [
+    { title: '🎭 Crowd pleaser', subtitle: 'most reactions per message', lines: (w.crowdPleasers ?? []).map((r) => ({ name: memberName(members, r.userId), value: `${r.ratio.toFixed(1)} per msg` })) },
+    { title: '👀 Silent spectator', subtitle: 'reacts a lot, barely talks', lines: (w.silentSpectators ?? []).map((r) => ({ name: memberName(members, r.userId), value: countLabel(r.given, 'reaction', 'reactions') })) },
+    { title: '📸 Photographer', subtitle: 'most images sent', lines: (w.photographers ?? []).map((r) => ({ name: memberName(members, r.userId), value: countLabel(r.count, 'image', 'images') })) },
+    { title: '📣 Influencer', subtitle: 'most social links', lines: (w.influencers ?? []).map((r) => ({ name: memberName(members, r.userId), value: countLabel(r.count, 'link', 'links') })) },
+  ];
+}
+
+/** The monthly awards, mirroring `awardsTexts` in monthly.ts. Pure. */
+export function monthAwardGroups(m: MonthlyRecapData, members: Members, guildId: string, channelNames: Record<string, string> = {}): AwardGroup[] {
+  const name = (id: string): string => memberName(members, id);
+  const channel = (id: string): string => channelNames[id] ? `#${channelNames[id]}` : id;
+  const message: AwardLine[] = m.topMessage
+    ? [{
+        name: name(m.topMessage.authorId),
+        value: `in ${channel(m.topMessage.channelId)} — ${countLabel(m.topMessage.count, 'reaction', 'reactions')}`,
+        href: `https://discord.com/channels/${guildId}/${m.topMessage.channelId}/${m.topMessage.messageId}`,
+      }]
+    : [];
+  return [
+    { title: '⭐ Message of the month', subtitle: 'most reactions on one message', lines: message },
+    { title: '🎭 Crowd pleaser', subtitle: 'most reactions per message', lines: m.crowdPleasers.map((r) => ({ name: name(r.userId), value: `${r.ratio.toFixed(1)} per msg` })) },
+    { title: '👀 Silent spectator', subtitle: 'reacts a lot, barely talks', lines: m.silentSpectators.map((r) => ({ name: name(r.userId), value: countLabel(r.given, 'reaction', 'reactions') })) },
+    { title: '💞 Biggest fan', subtitle: 'reacted most to one person', lines: m.biggestFans.map((r) => ({ name: `${name(r.reactorId)} → ${name(r.authorId)}`, value: fmt(r.count) })) },
+    { title: '🦉 Night owl', subtitle: 'midnight–5am', lines: m.nightOwls.map((r) => ({ name: name(r.userId), value: countLabel(r.count, 'msg', 'msgs') })) },
+    { title: '🐓 Early bird', subtitle: '5–8am', lines: m.earlyBirds.map((r) => ({ name: name(r.userId), value: countLabel(r.count, 'msg', 'msgs') })) },
+    { title: '🗣️ Conversation starter', subtitle: 'first message after 1h+ of silence', lines: m.starters.map((r) => ({ name: name(r.userId), value: countLabel(r.count, 'start', 'starts') })) },
+    { title: '🔥 Streak', subtitle: 'most days in a row', lines: m.streaks.map((r) => ({ name: name(r.userId), value: countLabel(r.days, 'day', 'days') })) },
+    { title: '🤝 Voice buddies', subtitle: 'most time in a call together', lines: m.buddies.map((r) => ({ name: `${name(r.a)} & ${name(r.b)}`, value: fmtHoursMinutes(r.ms) })) },
+    { title: '✍️ Novelist', subtitle: 'longest messages', lines: m.novelists.map((r) => ({ name: name(r.userId), value: `${r.avgWords.toFixed(1)} words/msg` })) },
+    { title: '🤏 One-word replier', subtitle: 'shortest replies', lines: m.oneWorders.map((r) => ({ name: name(r.userId), value: `${Math.round(r.share * 100)}% one-word` })) },
+    { title: '✏️ Typo king', subtitle: 'edits & deletes per message', lines: m.typoKings.map((r) => ({ name: name(r.userId), value: `${Math.round(r.rate * 100)}% edited · ${countLabel(r.edits, 'edit', 'edits')} · ${countLabel(r.deletes, 'delete', 'deletes')}` })) },
+    { title: '📸 Photographer', subtitle: 'most images sent', lines: (m.photographers ?? []).map((r) => ({ name: name(r.userId), value: countLabel(r.count, 'image', 'images') })) },
+    { title: '📣 Influencer', subtitle: 'most social links', lines: (m.influencers ?? []).map((r) => ({ name: name(r.userId), value: countLabel(r.count, 'link', 'links') })) },
+  ];
+}
+
+/** Escaped awards grid; an empty group shows a dash. Pure. */
+export function awardsGrid(groups: AwardGroup[]): string {
+  return `<div class="awards-grid">${groups.map((g) => `<div class="award"><h3 class="mini-h">${escapeHtml(g.title)}</h3><p class="muted award-sub">${escapeHtml(g.subtitle)}</p>${g.lines.length === 0 ? '<p class="muted">—</p>' : `<ul class="mini">${g.lines.map((l) => `<li><span class="name">${l.href ? `<a href="${escapeHtml(l.href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(l.name)}</a>` : escapeHtml(l.name)}</span><span class="val">${escapeHtml(l.value)}</span></li>`).join('')}</ul>`}</div>`).join('')}</div>`;
+}
+
 /** Paginated list of completed periods; the selected one is highlighted. Pure. */
 export function historyPeriodTable(d: HistoryPageData): string {
   const noun = d.kind === 'week' ? 'weeks' : 'months';
@@ -1361,7 +1431,27 @@ export function historyPage(d: HistoryPageData, now: number = Date.now()): strin
       ? `<a class="pager-btn" href="${escapeHtml(historyHref(d.kind, d.next.key))}">Newer →</a>`
       : '<span class="pager-btn" aria-disabled="true">Newer →</span>';
     const trend = d.trend.length > 0 ? `<section class="card" aria-labelledby="h-trend"><div class="card-head"><h2 id="h-trend">Last 12 ${noun}</h2><span class="sub">messages</span></div>${dayBars(d.trend.map((t) => ({ label: t.label, count: t.messages })))}</section>` : '';
-    const heat = d.heatmap ? `<section class="card" aria-labelledby="h-heat"><div class="card-head"><h2 id="h-heat">When people posted</h2><span class="sub">weekday × hour</span></div>${heatGrid(d.heatmap)}</section>` : '';
+    const peaks = d.monthly ? heatmapPeaks(d.monthly.heatmap) : null;
+    const hh = (h: number): string => `${String(h).padStart(2, '0')}:00`;
+    const peakLine = peaks
+      ? `<p class="muted">Busiest day <b>${escapeHtml(WEEKDAY_LONG[peaks.busiestDay]!)}</b> · busiest hour <b>${hh(peaks.busiestHour)}</b> · peak <b>${escapeHtml(WEEKDAY_LONG[peaks.peak.day]!.slice(0, 3))} ${hh(peaks.peak.hour)}</b> (${fmt(peaks.peak.count)} msgs)</p>`
+      : '';
+    const heat = d.heatmap ? `<section class="card" aria-labelledby="h-heat"><div class="card-head"><h2 id="h-heat">When people posted</h2><span class="sub">weekday × hour</span></div>${peakLine}${heatGrid(d.heatmap)}</section>` : '';
+
+    const given = d.weekly?.topGiven ?? d.monthly?.topGiven ?? [];
+    const received = d.weekly?.topReceived ?? d.monthly?.topReceived ?? [];
+    const reactionList = (rows: { userId: string; count: number }[]): string =>
+      rows.length > 0 ? miniList(rows.map((r) => ({ label: memberName(d.members, r.userId), value: fmt(r.count) }))) : '<p class="muted">—</p>';
+    const reactionCard = `<section class="card" aria-labelledby="h-hist-react"><div class="card-head"><h2 id="h-hist-react">Reactions</h2><span class="sub">given &amp; received</span></div><div class="cols"><div><h3 class="mini-h">Given</h3>${reactionList(given)}</div><div><h3 class="mini-h">Received</h3>${reactionList(received)}</div></div></section>`;
+
+    const voice = d.weekly?.topVoice ?? d.monthly?.topVoice ?? [];
+    const voiceCard = `<section class="card" aria-labelledby="h-hist-voice"><div class="card-head"><h2 id="h-hist-voice">Voice time</h2><span class="sub">AFK excluded</span></div>${voice.length > 0 ? miniList(voice.map((r) => ({ label: memberName(d.members, r.userId), value: fmtHoursMinutes(r.ms) }))) : '<p class="muted">—</p>'}</section>`;
+
+    const awardGroups = d.weekly ? weekAwardGroups(d.weekly, d.members) : d.monthly ? monthAwardGroups(d.monthly, d.members, d.monthly.guildId, d.channelNames) : [];
+    const awards = awardGroups.length > 0
+      ? `<section class="card" aria-labelledby="h-awards"><div class="card-head"><h2 id="h-awards">Awards · ${escapeHtml(d.selected.label)}</h2><span class="sub">as posted in Discord</span></div>${awardsGrid(awardGroups)}</section>`
+      : '';
+
     detail = `<section class="card" aria-labelledby="h-history-detail"><div class="card-head"><div><h2 id="h-history-detail">${escapeHtml(d.selected.label)}</h2><span class="sub">Completed ${d.kind}</span></div><nav class="hist-nav" aria-label="Adjacent ${noun}">${older}${newer}</nav></div>
       ${historyKpis(d)}
       <h3 class="hist-h">Messages per day</h3>
@@ -1371,6 +1461,8 @@ export function historyPage(d: HistoryPageData, now: number = Date.now()): strin
       <section class="card" aria-labelledby="h-hist-users"><div class="card-head"><h2 id="h-hist-users">Top members</h2><span class="sub">messages</span></div>${leaderboard(d.topUsers, d.current.messages, d.members, undefined, undefined, 'No messages.')}</section>
       <section class="card" aria-labelledby="h-hist-channels"><div class="card-head"><h2 id="h-hist-channels">Top channels</h2><span class="sub">messages</span></div>${channelLeaderboard(d.topChannels, d.current.messages, d.channelNames, 'No messages.')}</section>
     </div>
+    ${awards}
+    <div class="cols">${reactionCard}${voiceCard}</div>
     ${heat}
     ${trend}`;
   }

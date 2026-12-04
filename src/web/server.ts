@@ -8,10 +8,10 @@ import type { BotDatabase, ChallengeFilter, ChallengeSort, Settings, WebSessionR
 import { config } from '../config.js';
 import { currentWeekBounds, daySeries, lastWeekBounds, monthDaySeries, startOfDay, weekRangeLabel } from '../stats.js';
 import { deltaPercent, historyPeriod, historyPeriods, type HistoryKind } from '../history.js';
-import { activityHeatmap, voiceTotalMs } from '../recap.js';
+import { voiceTotalMs } from '../recap.js';
 import { challengeDetailPage, challengesPage, chromeParts, dashboardPage, errorPage, faviconSvg, historyPage, loginPage, logsPage, logsParts, overviewParts, parsePageSize, pickEmoji, requestsPage, requestsParts, sessionPage, sessionParts, settingsPage, type ChallengeChartsData, type ChallengeDetailData, type ChallengesPageData, type ChallengeTab, type ExpandToken, type HistoryPageData, type LogsPageData, type OverviewData, type PageFlash, type RequestsPageData, type SessionPageData, type SettingsPageData, LB_CAP, LB_LIMIT, parseExpand } from './views.js';
 import { cachedDeployments, dokployEnabled, fetchDeployments, type DeployResult, type DeployStatus, type DokployConfig } from '../dokploy.js';
-import { postMonthlyRecap, postWeeklyStats } from '../scheduler.js';
+import { gatherMonthlyData, gatherWeeklyData, postMonthlyRecap, postWeeklyStats } from '../scheduler.js';
 import { announceEverywhere } from '../freegames/actions.js';
 import { createReplayGuard, FREESTUFF_COMPAT_DATE, handleFreeStuffWebhook } from '../freegames/freestuff.js';
 import { parseFreeForm } from '../freegames/form.js';
@@ -582,7 +582,8 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
   // the current period is not offered here (it lives on Overview).
   const loadHistory = (session: Session, q: { kind: string | undefined; key: string | undefined; page: string | undefined }, deploy: DeployStatus): HistoryPageData => {
     const guild = client.guilds.cache.get(config.guildId);
-    const timezone = db.getSettings(config.guildId).timezone;
+    const settings = db.getSettings(config.guildId);
+    const timezone = settings.timezone;
     const kind: HistoryKind = q.kind === 'month' ? 'month' : 'week';
     const now = Date.now();
     const all = historyPeriods(kind, timezone, db.firstMessageTs(config.guildId), now);
@@ -611,6 +612,8 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
     let topChannels: HistoryPageData['topChannels'] = [];
     let days: HistoryPageData['days'] = [];
     let heatmap: HistoryPageData['heatmap'] = null;
+    let weekly: HistoryPageData['weekly'] = null;
+    let monthly: HistoryPageData['monthly'] = null;
     const trend: HistoryPageData['trend'] = [];
 
     if (selected) {
@@ -634,23 +637,56 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
       for (const day of days) if (day.count > 0 && (!busiestDay || day.count > busiestDay.count)) busiestDay = day;
       topUsers = db.topUsers(config.guildId, 5, selected.start, selected.end);
       topChannels = db.topChannels(config.guildId, selected.start, selected.end, 5);
-      if (kind === 'month') heatmap = activityHeatmap(db.messageActivity(config.guildId, selected.start, selected.end), timezone);
+      const guildPick = guild ?? { id: config.guildId, afkChannelId: null, iconURL: () => null };
+      if (kind === 'week') weekly = gatherWeeklyData(guildPick, db, settings, selected, new Date(now));
+      else {
+        monthly = gatherMonthlyData(guildPick, db, settings, selected, new Date(now));
+        heatmap = monthly.heatmap;
+      }
       for (const p of all.slice(0, 12).reverse()) trend.push({ key: p.key, label: p.short, messages: db.countMessages(config.guildId, p.start, p.end) });
-      for (const row of topUsers) {
-        const m = guild?.members.cache.get(row.userId);
-        const u = m?.user ?? client.users.cache.get(row.userId);
-        if (m) members[row.userId] = { name: m.displayName, avatar: m.displayAvatarURL({ size: 64 }) };
-        else if (u) members[row.userId] = { name: u.displayName, avatar: u.displayAvatarURL({ size: 64 }) };
+
+      const memberIds = new Set<string>(topUsers.map((u) => u.userId));
+      const addIds = (...ids: string[]): void => { for (const id of ids) memberIds.add(id); };
+      if (weekly) {
+        addIds(...weekly.topMessagers.map((r) => r.userId));
+        addIds(...weekly.topGiven.map((r) => r.userId), ...weekly.topReceived.map((r) => r.userId));
+        addIds(...(weekly.crowdPleasers ?? []).map((r) => r.userId), ...(weekly.silentSpectators ?? []).map((r) => r.userId));
+        addIds(...(weekly.photographers ?? []).map((r) => r.userId), ...(weekly.influencers ?? []).map((r) => r.userId));
+        addIds(...(weekly.topVoice ?? []).map((r) => r.userId));
+      }
+      if (monthly) {
+        addIds(...monthly.topMessagers.map((r) => r.userId));
+        addIds(...monthly.topGiven.map((r) => r.userId), ...monthly.topReceived.map((r) => r.userId));
+        addIds(...monthly.crowdPleasers.map((r) => r.userId), ...monthly.silentSpectators.map((r) => r.userId));
+        addIds(...monthly.biggestFans.flatMap((r) => [r.reactorId, r.authorId]));
+        addIds(...monthly.nightOwls.map((r) => r.userId), ...monthly.earlyBirds.map((r) => r.userId));
+        addIds(...monthly.starters.map((r) => r.userId), ...monthly.streaks.map((r) => r.userId));
+        addIds(...monthly.buddies.flatMap((r) => [r.a, r.b]));
+        addIds(...monthly.novelists.map((r) => r.userId), ...monthly.oneWorders.map((r) => r.userId));
+        addIds(...monthly.typoKings.map((r) => r.userId));
+        addIds(...(monthly.photographers ?? []).map((r) => r.userId), ...(monthly.influencers ?? []).map((r) => r.userId));
+        addIds(...monthly.topVoice.map((r) => r.userId));
+        if (monthly.topMessage) addIds(monthly.topMessage.authorId);
+      }
+      for (const id of memberIds) {
+        const m = guild?.members.cache.get(id);
+        const u = m?.user ?? client.users.cache.get(id);
+        if (m) members[id] = { name: m.displayName, avatar: m.displayAvatarURL({ size: 64 }) };
+        else if (u) members[id] = { name: u.displayName, avatar: u.displayAvatarURL({ size: 64 }) };
       }
       for (const row of topChannels) {
         const name = guild?.channels.cache.get(row.channelId)?.name;
         if (name) channelNames[row.channelId] = name;
       }
+      if (monthly?.topMessage) {
+        const name = guild?.channels.cache.get(monthly.topMessage.channelId)?.name;
+        if (name) channelNames[monthly.topMessage.channelId] = name;
+      }
     }
 
     return {
       kind, page, pages, pageSize: HISTORY_PAGE_SIZE, total, rows, selected, previous, next, current, deltas, busiestDay, topUsers, topChannels,
-      members, channelNames, days, heatmap, trend, timezone, user: { username: session.username, avatar: session.avatar }, deploy,
+      members, channelNames, days, heatmap, weekly, monthly, trend, timezone, user: { username: session.username, avatar: session.avatar }, deploy,
     };
   };
 
