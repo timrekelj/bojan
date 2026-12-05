@@ -12,7 +12,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import { BotDatabase, clampLimitThreshold, clampSteps, DEFAULT_CHAT_STEPS, DEFAULT_PLAN_STEPS, DEFAULT_BUILD_STEPS, MAX_STEPS_LIMIT, type ActivityInput, type MessageActivityRow, type WebSessionRow } from './db.js';
 import { buildActivityMessage, buildLeaderboardMessage } from './cards.js';
-import { awardMessageXp, awardReactionXp, awardVoiceXp, buildLevelUpMessage, levelFromXp, levelProgress, levelTag, STEAM_LEVEL_OUTLINES, STEAM_LEVEL_SHAPES, steamLevelColors, steamLevelOutline, steamLevelShape, levelUpText, reactXpAmount, REACT_XP_CHANCE, rollXp, totalXpForLevel, voiceXpBlocks, voiceXpEligible, VOICE_XP_BLOCK_MS, XP_BACKFILL_PER_MESSAGE, XP_COOLDOWN_MS } from './levels.js';
+import { awardMessageXp, awardReactionXp, awardVoiceXp, buildLevelUpMessage, levelFromXp, levelProgress, levelTag, STEAM_LEVEL_OUTLINES, STEAM_LEVEL_SHAPES, steamLevelColors, steamLevelOutline, steamLevelShape, levelUpText, reactXpAmount, REACT_XP_CHANCE, rollXp, totalXpForLevel, voiceXpBlocks, voiceXpEligible, VOICE_XP_BLOCK_MS, weekendXpMultiplier, XP_BACKFILL_PER_MESSAGE, XP_COOLDOWN_MS } from './levels.js';
 import { consumeBotDeleted, markBotDeleted, unmarkBotDeleted } from './botdeletes.js';
 import { fmtHoursMinutes, currentMonthBounds, isMonthlyDue, lastMonthBounds, monthDaySeries, monthLabel, countImageAttachments, countSocialLinks, countWords, crowdPleasers, silentSpectators, daySeries, currentWeekBounds, lastWeekBounds, leaderboardLines, startOfDay, weekKey, weekRangeLabel, zonedToUtcMs } from './stats.js';
 import { deltaPercent, historyPeriod, historyPeriods } from './history.js';
@@ -305,6 +305,32 @@ check(
   JSON.stringify(rWin3),
 );
 
+
+// ---- weekend double XP (Sat/Sun in the guild time zone) -------------------
+// Fixed instants: 2026-12-05 Sat, 2026-12-06 Sun, 2026-12-07 Mon (UTC).
+const SAT_TS = Date.parse('2026-12-05T12:00:00Z');
+const SUN_TS = Date.parse('2026-12-06T12:00:00Z');
+const MON_TS = Date.parse('2026-12-07T12:00:00Z');
+check(
+  'weekend multiplier is 2 on Sat/Sun and 1 on Mon',
+  weekendXpMultiplier('UTC', SAT_TS) === 2 && weekendXpMultiplier('UTC', SUN_TS) === 2 && weekendXpMultiplier('UTC', MON_TS) === 1,
+);
+check('doubled xp roll spans 10-20', rollXp(() => 0, 2) === 10 && rollXp(() => 0.999, 2) === 20);
+const wSat = awardMessageXp(db, G, 'weekendMsg', SAT_TS, 'UTC');
+check('weekend message earns 10-20 xp', wSat !== null && wSat.xpGained >= 10 && wSat.xpGained <= 20, JSON.stringify(wSat));
+check('weekend message cooldown still 30s', awardMessageXp(db, G, 'weekendMsg', SAT_TS + 5_000, 'UTC') === null);
+const wMon = awardMessageXp(db, G, 'weekdayMsg', MON_TS, 'UTC');
+check('weekday message still earns 5-10 xp', wMon !== null && wMon.xpGained >= 5 && wMon.xpGained <= 10, JSON.stringify(wMon));
+db.addUserXp(G, 'weekendReact', 3, SAT_TS);
+const wReact = awardReactionXp(db, G, 'weekendReact', SAT_TS, () => 0, 'UTC');
+check('weekend reaction xp is doubled', wReact !== null && wReact.xpGained === 2 && wReact.xp === 5, JSON.stringify(wReact));
+db.addUserXp(G, 'weekendReact3', totalXpForLevel(3), SAT_TS);
+const wReact3 = awardReactionXp(db, G, 'weekendReact3', SUN_TS, () => 0, 'UTC');
+check('level 3 weekend reaction earns 8 xp', wReact3 !== null && wReact3.xpGained === 8, JSON.stringify(wReact3));
+check(
+  'weekend missed react roll still writes nothing',
+  awardReactionXp(db, G, 'weekendMiss', SAT_TS, () => 0.5, 'UTC') === null && db.getUserXp(G, 'weekendMiss') === null,
+);
 
 // ---- voice XP (10 xp per 10 min in voice) --------------------------------
 check('voice xp blocks: partial blocks are dropped', voiceXpBlocks(0) === 0 && voiceXpBlocks(599_999) === 0 && voiceXpBlocks(VOICE_XP_BLOCK_MS) === 1 && voiceXpBlocks(1_800_000) === 3);

@@ -334,10 +334,10 @@ async function handleCommand(interaction: ChatInputCommandInteraction, db: BotDa
  * levelled up, post the announcement in the configured channel. Best-effort:
  * a failed announcement never breaks message tracking.
  */
-async function handleMessageXp(message: Message, db: BotDatabase, levelupChannelId: string | null): Promise<void> {
+async function handleMessageXp(message: Message, db: BotDatabase, levelupChannelId: string | null, timeZone: string): Promise<void> {
   const guildId = message.guildId;
   if (!guildId) return;
-  const award = awardMessageXp(db, guildId, message.author.id, Date.now());
+  const award = awardMessageXp(db, guildId, message.author.id, Date.now(), timeZone);
   if (!award?.leveledUp || !levelupChannelId) return;
   await announceLevelUp(message.client, guildId, levelupChannelId, {
     userId: message.author.id,
@@ -352,8 +352,8 @@ async function handleMessageXp(message: Message, db: BotDatabase, levelupChannel
  * and, when they levelled up, post the announcement in the configured channel.
  * Best-effort: a failed announcement never breaks reaction tracking.
  */
-async function handleReactionXp(client: Client, db: BotDatabase, guildId: string, user: User | PartialUser, levelupChannelId: string | null): Promise<void> {
-  const award = awardReactionXp(db, guildId, user.id, Date.now());
+async function handleReactionXp(client: Client, db: BotDatabase, guildId: string, user: User | PartialUser, levelupChannelId: string | null, timeZone: string): Promise<void> {
+  const award = awardReactionXp(db, guildId, user.id, Date.now(), Math.random, timeZone);
   if (!award?.leveledUp || !levelupChannelId) return;
   await announceLevelUp(client, guildId, levelupChannelId, {
     userId: user.id,
@@ -443,7 +443,7 @@ export function registerEvents(client: Client, db: BotDatabase, builder: Builder
     db.recordMessage(message.guildId, message.channelId, message.author.id, message.createdTimestamp, message.id, countWords(message.content), countImageAttachments([...message.attachments.values()]), countSocialLinks(message.content ?? ''));
     const settings = db.getSettings(message.guildId);
     if (settings.levelingEnabled) {
-      void handleMessageXp(message, db, settings.levelupChannelId).catch((err) => console.error(`[levels] xp handling failed in guild ${message.guildId}:`, err));
+      void handleMessageXp(message, db, settings.levelupChannelId, settings.timezone).catch((err) => console.error(`[levels] xp handling failed in guild ${message.guildId}:`, err));
     }
     if (settings.embedChannels.length > 0) {
       void maybeConvert(message, db, settings.embedChannels);
@@ -500,7 +500,7 @@ export function registerEvents(client: Client, db: BotDatabase, builder: Builder
         // including reactions on the bot's own messages.
         const settings = db.getSettings(guildId);
         if (settings.levelingEnabled) {
-          void handleReactionXp(client, db, guildId, user, settings.levelupChannelId)
+          void handleReactionXp(client, db, guildId, user, settings.levelupChannelId, settings.timezone)
             .catch((err) => console.error(`[levels] reaction xp failed in guild ${guildId}:`, err));
         }
         if (full.author?.bot || full.webhookId) return;
