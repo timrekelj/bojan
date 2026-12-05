@@ -1,6 +1,6 @@
 import { ContainerBuilder, MessageFlags, TextDisplayBuilder, type Client, type SendableChannels } from 'discord.js';
 import type { BotDatabase, VoiceXpRow } from './db.js';
-import { fmt } from './stats.js';
+import { fmt, localParts } from './stats.js';
 import { BLURPLE } from './weekly.js';
 import { NO_MENTIONS } from './discord.js';
 
@@ -14,9 +14,29 @@ export const XP_COOLDOWN_MS = 30_000;
 export const XP_BACKFILL_PER_MESSAGE = 10;
 
 
-/** Random XP per message, 5–10 inclusive. `rand` is injectable for tests. */
-export function rollXp(rand: () => number = Math.random): number {
-  return XP_MIN + Math.floor(rand() * (XP_MAX - XP_MIN + 1));
+/** XP multiplier applied on Saturdays and Sundays (guild-local). */
+export const WEEKEND_XP_MULTIPLIER = 2;
+
+/** Whether `date` falls on a Saturday or Sunday in `timeZone`. */
+export function isWeekend(timeZone: string, date: Date = new Date()): boolean {
+  const { weekday } = localParts(timeZone, date);
+  return weekday === 0 || weekday === 6;
+}
+
+/** XP multiplier for an instant: `WEEKEND_XP_MULTIPLIER` on Sat/Sun, otherwise 1. */
+export function weekendXpMultiplier(timeZone: string, ts: number): number {
+  return isWeekend(timeZone, new Date(ts)) ? WEEKEND_XP_MULTIPLIER : 1;
+}
+
+/**
+ * Random XP per message over `XP_MIN * multiplier`–`XP_MAX * multiplier`
+ * inclusive, so the weekend multiplier gives 10–20. `rand` is injectable for
+ * tests.
+ */
+export function rollXp(rand: () => number = Math.random, multiplier = 1): number {
+  const min = XP_MIN * multiplier;
+  const max = XP_MAX * multiplier;
+  return min + Math.floor(rand() * (max - min + 1));
 }
 
 /**
@@ -136,14 +156,16 @@ export interface XpAwardResult {
 }
 
 /**
- * Award a random 5–10 XP for one eligible message, unless the member earned
- * XP within the cooldown window (per user). Returns null when on cooldown;
- * XP is stored permanently in the `user_xp` table.
+ * Award a random 5–10 XP (10–20 on weekends) for one eligible message, unless
+ * the member earned XP within the cooldown window (per user). `timeZone`
+ * selects the guild-local weekend; null disables the weekend bonus. Returns
+ * null when on cooldown; XP is stored permanently in the `user_xp` table.
  */
-export function awardMessageXp(db: BotDatabase, guildId: string, userId: string, ts: number): XpAwardResult | null {
+export function awardMessageXp(db: BotDatabase, guildId: string, userId: string, ts: number, timeZone: string | null = null): XpAwardResult | null {
   const row = db.getUserXp(guildId, userId);
   if (row && ts - row.lastXpAt < XP_COOLDOWN_MS) return null;
-  const xpGained = rollXp();
+  const multiplier = timeZone ? weekendXpMultiplier(timeZone, ts) : 1;
+  const xpGained = rollXp(Math.random, multiplier);
   const xp = db.addUserXp(guildId, userId, xpGained, ts);
   const newLevel = levelFromXp(xp);
   return { xpGained, xp, newLevel, leveledUp: newLevel > levelFromXp(row?.xp ?? 0) };
@@ -160,14 +182,15 @@ export function reactXpAmount(level: number): number {
 /**
  * Roll the 1% reaction-XP chance for one eligible reaction. Returns null when
  * the roll misses (no database read or write); a win adds `level + 1` XP for
- * the member's current level, refreshing the same cooldown window as message
- * XP. XP is stored permanently in the `user_xp` table. `rand` is injectable
- * for tests.
+ * the member's current level (doubled on weekends, see `timeZone`), refreshing
+ * the same cooldown window as message XP. XP is stored permanently in the
+ * `user_xp` table. `rand` is injectable for tests.
  */
-export function awardReactionXp(db: BotDatabase, guildId: string, userId: string, ts: number, rand: () => number = Math.random): XpAwardResult | null {
+export function awardReactionXp(db: BotDatabase, guildId: string, userId: string, ts: number, rand: () => number = Math.random, timeZone: string | null = null): XpAwardResult | null {
   if (rand() >= REACT_XP_CHANCE) return null;
   const row = db.getUserXp(guildId, userId);
-  const xpGained = reactXpAmount(levelFromXp(row?.xp ?? 0));
+  const multiplier = timeZone ? weekendXpMultiplier(timeZone, ts) : 1;
+  const xpGained = reactXpAmount(levelFromXp(row?.xp ?? 0)) * multiplier;
   const xp = db.addUserXp(guildId, userId, xpGained, ts);
   const newLevel = levelFromXp(xp);
   return { xpGained, xp, newLevel, leveledUp: newLevel > levelFromXp(row?.xp ?? 0) };
