@@ -24,87 +24,19 @@ export function parseChatReply(text: string): ChatReply {
   return { reply: hasText, visible, missingBlock: false };
 }
 
-export const FEATURE_REQUEST_QUESTION = {
-  name: 'feature_request',
-  instructions:
-    'You get recent thread messages (context) and a "Latest message" to classify. Does the latest message want a change to this Discord bot itself: a new feature, a behavior change or a bug fix? ' +
-    'The thread history supplies the target, so a stated want counts even without an imperative: "the typo-king stat should be based on messages sent", "I want a daily recap", "I don\'t like how X works", "can we make X", "X is unfair/broken". ' +
-    'No "build it" or "ship this" is needed: an explicit ask is not required. ' +
-    'Not a question about how the bot works, not just musing about an idea with no wanted change, not about other software or non-bot topics.',
-  criteria: {
-    true: 'The latest message states a wanted change to this bot (feature, behavior change, bug fix) or tells the bot to build a bot change discussed earlier in the thread.',
-    false: 'A question about how the bot works, small talk, an idea nobody wants implemented, or anything other than this bot.',
-  },
-};
-
 /**
- * Standing rule for the chat assistant: a build starts from the plan card's button. A chat turn only
- * happens when no plan is being made for the message, so it must never promise one.
+ * Standing rule for the chat assistant: builds start only from the admin-only /build command, so the
+ * assistant can never start or promise a plan or build itself.
  */
-export const BUILD_BUTTON_RULE =
-  '[build UI rule] A build starts when someone presses the "Approve & build" button on a plan card; nobody has to say "ship this" after a plan is posted. ' +
-  'If this turn reached you, no plan is being made for this message (see [system status] for why). Never say you will make, post or start a plan or a build. ' +
-  'If the feature-request check scored low, ask for a short go-ahead such as "@bojan build it" (the thread history already supplies the details, so do not ask them to restate the change); ' +
-  'if the check failed, ask them to try again in a moment.';
+export const BUILD_COMMAND_RULE =
+  '[build rule] Builds are started only when an admin runs the /build command with a request; in a thread it can refer to the discussion (for example `/build request: do what we discussed`). ' +
+  'You can never start, make, post or promise a plan or a build yourself. When someone wants a change to the bot, tell them an admin can start it with /build.';
 
-/** Prepend the build UI rule to a chat prompt. */
-export function withBuildUiRule(prompt: string): string {
-  return `${BUILD_BUTTON_RULE}\n\n${prompt}`;
+/** Prepend the build rule to a chat prompt. */
+export function withBuildCommandRule(prompt: string): string {
+  return `${BUILD_COMMAND_RULE}\n\n${prompt}`;
 }
 
-/** Probability from the decision model -> yes/no (null = no decision = no). */
-export function isFeatureRequest(probability: number | null, threshold = 0.5): boolean {
-  return probability !== null && Number.isFinite(probability) && probability >= threshold;
-}
-
-/** The decision model runs only for a directed message from an admin while building is enabled, with text to judge. */
-export function shouldRunDecision(opts: { directed: boolean; admin: boolean; buildingEnabled: boolean; text: string }): boolean {
-  return decisionSkipReason(opts) === null;
-}
-
-export type DecisionSkipReason = 'job_active' | 'building_disabled' | 'not_admin' | 'not_directed' | 'empty';
-
-/** Why the decision model is not asked for this message; null when it runs. */
-export function decisionSkipReason(opts: { directed: boolean; admin: boolean; buildingEnabled: boolean; text: string; jobActive?: boolean }): DecisionSkipReason | null {
-  if (opts.jobActive) return 'job_active';
-  if (!opts.directed) return 'not_directed';
-  if (!opts.buildingEnabled) return 'building_disabled';
-  if (!opts.admin) return 'not_admin';
-  if (opts.text.trim().length === 0) return 'empty';
-  return null;
-}
-
-/** What the feature-request check concluded for a message. */
-export type DecisionOutcome =
-  | { kind: 'feature' }
-  | { kind: 'not_feature'; probability: number | null }
-  | { kind: 'failed'; error: string }
-  | { kind: 'skipped'; reason: DecisionSkipReason };
-
-const SKIP_TEXT: Record<DecisionSkipReason, string> = {
-  job_active: 'a build job is already active in this thread',
-  building_disabled: 'building is disabled in the dashboard',
-  not_admin: 'only admins can request builds',
-  not_directed: 'the message was not addressed to the bot',
-  empty: 'the message had no text to judge',
-};
-
-/** One plain sentence telling the chat agent why this message did not start a feature build. */
-export function formatDecisionNote(outcome: DecisionOutcome, threshold = 0.5): string {
-  const prefix = 'This message was not started as a feature build:';
-  switch (outcome.kind) {
-    case 'feature':
-      return 'This message was started as a feature build.';
-    case 'failed':
-      return `${prefix} the feature-request check failed (${outcome.error}).`;
-    case 'not_feature':
-      return outcome.probability === null
-        ? `${prefix} the check gave no answer.`
-        : `${prefix} the check scored it ${outcome.probability.toFixed(2)}, below ${threshold}.`;
-    case 'skipped':
-      return `${prefix} ${SKIP_TEXT[outcome.reason]}.`;
-  }
-}
 
 /** One line with the OpenCode Go meters; says so when no reading is available. */
 export function formatUsageLine(limits: Partial<GoLimits> | null | undefined, threshold: number, timeZone: string, now = Date.now()): string {
@@ -120,36 +52,8 @@ export function formatUsageLine(limits: Partial<GoLimits> | null | undefined, th
 }
 
 /** The `[system status]` block prepended to chat turns. */
-export function formatSystemStatus(opts: { outcome: DecisionOutcome; limits: Partial<GoLimits> | null | undefined; limitThreshold: number; timeZone: string; now?: number }): string {
-  return `[system status] ${formatUsageLine(opts.limits, opts.limitThreshold, opts.timeZone, opts.now)} ${formatDecisionNote(opts.outcome)}`;
-}
-
-/**
- * Plain decision-model input: recent thread history (oldest first, plain `name: text`, oldest dropped
- * over `maxChars`), the replied-to message (if any) and the latest message to classify.
- */
-export function formatDecisionInput(opts: {
-  text: string;
-  replyTo?: { name: string; text: string } | null;
-  history?: readonly { name: string; text: string }[];
-  maxChars?: number;
-  perMessage?: number;
-}): string {
-  const { maxChars = 6000, perMessage = 500 } = opts;
-  const parts: string[] = [];
-  const lines = (opts.history ?? [])
-    .map((h) => {
-      const flat = h.text.replace(/\s+/g, ' ').trim();
-      return flat.length === 0 ? '' : `${h.name}: ${flat.length > perMessage ? `${flat.slice(0, perMessage - 1)}…` : flat}`;
-    })
-    .filter((l) => l.length > 0);
-  let total = lines.reduce((n, l) => n + l.length + 1, 0);
-  while (lines.length > 0 && total > maxChars) total -= lines.shift()!.length + 1;
-  if (lines.length > 0) parts.push(`Recent thread messages (oldest first, context):\n${lines.join('\n')}`);
-  const ref = opts.replyTo?.text.trim();
-  if (opts.replyTo && ref) parts.push(`The latest message replies to ${opts.replyTo.name}: ${ref}`);
-  parts.push(`Latest message (the one to classify):\n${opts.text.trim()}`);
-  return parts.join('\n\n');
+export function formatSystemStatus(opts: { limits: Partial<GoLimits> | null | undefined; limitThreshold: number; timeZone: string; now?: number }): string {
+  return `[system status] ${formatUsageLine(opts.limits, opts.limitThreshold, opts.timeZone, opts.now)}`;
 }
 
 /** Non-directed thread messages buffered since the bot's last reply, as background for the next directed turn. Empty for none. */
@@ -172,13 +76,6 @@ export function formatThreadContext(lines: readonly string[], opts: { maxLines?:
   while (kept.length > 1 && total > maxChars) total -= kept.shift()!.length + 1;
   if (kept.length === 0) return '';
   return `Other messages in the thread since your last reply (context, not addressed to you):\n${kept.join('\n')}`;
-}
-
-/** The build request text: what the requester wrote, prefixed by the message it replies to. */
-export function featureRequestText(opts: { text: string; replyTo?: { name: string; text: string } | null }): string {
-  const ref = opts.replyTo?.text.trim();
-  const own = opts.text.trim();
-  return opts.replyTo && ref ? `In reply to ${opts.replyTo.name}: ${ref}\n\n${own}` : own;
 }
 
 /** Message id a reply should attach to: the latest directed message, else the last one; null for an empty batch. */
@@ -270,7 +167,7 @@ export function replaceBotMention(content: string, botId: string, botName: strin
 export interface BuildNoteInfo {
   jobId: number;
   title: string | null;
-  event: 'approved' | 'queued' | 'resumed' | 'conflict_fix_started' | 'conflict_fixed' | 'conflict_failed' | 'pr_opened' | 'merged' | 'closed' | 'failed' | 'cancelled';
+  event: 'approved' | 'queued' | 'resumed' | 'conflict_fix_started' | 'conflict_fixed' | 'conflict_failed' | 'ci_fix_started' | 'ci_fixed' | 'ci_failed' | 'merge_failed' | 'pr_mismatch' | 'ci_missing' | 'pr_opened' | 'merged' | 'closed' | 'failed' | 'cancelled';
   plan?: string;
   /** 1-based place in the build queue ('queued'). */
   position?: number;
@@ -297,6 +194,18 @@ export function formatBuildNote(n: BuildNoteInfo): string {
       return `${head} merge conflicts fixed.${pr}`;
     case 'conflict_failed':
       return `${head} could not fix the merge conflicts automatically, needs a manual merge.${pr}${n.reason ? ` ${clip(n.reason.replace(/\s+/g, ' ').trim(), 400)}` : ''}`;
+    case 'ci_fix_started':
+      return `${head} the CI build check failed; trying to fix it automatically.${pr}`;
+    case 'ci_fixed':
+      return `${head} CI fix pushed, waiting for the build check.${pr}`;
+    case 'ci_failed':
+      return `${head} CI is still failing after the automatic fix, needs a manual look.${pr}${n.reason ? ` ${clip(n.reason.replace(/\s+/g, ' ').trim(), 400)}` : ''}`;
+    case 'merge_failed':
+      return `${head} CI passed but GitHub refused to merge the PR.${pr}${n.reason ? ` ${clip(n.reason.replace(/\s+/g, ' ').trim(), 400)}` : ''}`;
+    case 'pr_mismatch':
+      return `${head} the tracked PR does not belong to this job (wrong branch or repository), so the bot will not merge it.${pr}`;
+    case 'ci_missing':
+      return `${head} no CI run was found for the PR after a while; check GitHub Actions. Still waiting.${pr}`;
     case 'pr_opened':
       return `${head} PR opened${pr}${n.summary ? ` — ${clip(n.summary.replace(/\s+/g, ' ').trim(), 600)}` : ''}`;
     case 'merged':

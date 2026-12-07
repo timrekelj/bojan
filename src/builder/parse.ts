@@ -28,7 +28,7 @@ export function parseAgentReply(text: string): ParsedReply {
   return { visible, result: null };
 }
 
-export type PlanStatus = 'needs_input' | 'approved' | 'cancelled';
+export type PlanStatus = 'needs_input' | 'cancelled';
 
 export interface PlanResult {
   status: PlanStatus;
@@ -43,13 +43,13 @@ function str(v: unknown): string {
   return typeof v === 'string' ? v.trim() : '';
 }
 
-/** Validate and normalize a feature-plan result; null when it has no valid status. */
+/** Validate and normalize a feature-plan result; null when it has no valid status. A legacy `approved` becomes `needs_input`: only the plan card's button approves. */
 export function normalizePlanResult(raw: Record<string, unknown> | null): PlanResult | null {
   if (!raw) return null;
   const status = str(raw.status);
   if (!PLAN_STATUSES.includes(status)) return null;
   const questions = Array.isArray(raw.questions) ? raw.questions.map(str).filter((q) => q.length > 0) : [];
-  return { status: status as PlanStatus, title: str(raw.title), plan: str(raw.plan), questions };
+  return { status: status === 'cancelled' ? 'cancelled' : 'needs_input', title: str(raw.title), plan: str(raw.plan), questions };
 }
 
 export type BuildResult = { status: 'pr_opened'; prUrl: string; summary: string } | { status: 'failed'; reason: string };
@@ -85,6 +85,44 @@ export function parsePrUrl(url: string): PrRef | null {
   const m = /^https:\/\/github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/pull\/(\d+)(?:[/?#].*)?$/.exec((url ?? '').trim());
   if (!m) return null;
   return { owner: m[1]!, repo: m[2]!, number: Number(m[3]) };
+}
+
+export interface RepoRef {
+  owner: string;
+  repo: string;
+}
+
+/** `owner/repo` from an https, ssh or scp-style GitHub remote URL (`https://github.com/o/r.git`, `git@github.com:o/r.git`); null otherwise. */
+export function parseRepoUrl(url: string): RepoRef | null {
+  const m = /^(?:https?:\/\/(?:[^@/\s]+@)?github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/.exec((url ?? '').trim());
+  return m ? { owner: m[1]!, repo: m[2]! } : null;
+}
+
+/** True when the PR url points into the given repository (case-insensitive). */
+export function prUrlInRepo(prUrl: string, repo: RepoRef): boolean {
+  const ref = parsePrUrl(prUrl);
+  return ref !== null && ref.owner.toLowerCase() === repo.owner.toLowerCase() && ref.repo.toLowerCase() === repo.repo.toLowerCase();
+}
+
+/**
+ * Which PR a finished build run belongs to. `branchPrUrl` is the OPEN PR GitHub has for the job's branch
+ * (null when there is none or it could not be looked up). A PR on the branch always wins over what the agent
+ * said (it may have crashed, failed or reported another URL after opening it); without one, only a valid
+ * `pr_opened` result counts, and only when it points into `repo` (when given). null = the run produced no PR.
+ */
+export function resolveBuildPr(branchPrUrl: string | null, build: BuildResult | null, visible: string, repo?: RepoRef): { prUrl: string; summary: string; adopted: boolean } | null {
+  if (branchPrUrl) {
+    const agreed = build?.status === 'pr_opened' && build.prUrl === branchPrUrl;
+    const summary = build?.status === 'pr_opened' ? build.summary : visible.trim();
+    return { prUrl: branchPrUrl, summary, adopted: !agreed };
+  }
+  if (build?.status === 'pr_opened' && (!repo || prUrlInRepo(build.prUrl, repo))) return { prUrl: build.prUrl, summary: build.summary, adopted: false };
+  return null;
+}
+
+/** True for a job that failed recently enough (7 days after approval) that an orphaned PR is worth looking for. */
+export function adoptable(job: { status: string; branch: string | null; approvedAt: number | null }, now: number, maxAgeMs = 7 * 24 * 3600_000): boolean {
+  return job.status === 'failed' && job.branch !== null && job.approvedAt !== null && now - job.approvedAt <= maxAgeMs;
 }
 
 export interface ModelRef {

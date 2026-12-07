@@ -250,26 +250,26 @@ and a headless [OpenCode](https://opencode.ai) `chat` agent answers, with web se
 and the message it replies to at first; afterwards every message in the thread is forwarded to it and it decides
 whether to reply. It can read the bot's own code to answer questions about it.
 
-When an admin @mentions the bot with a change request for the bot itself (and building is enabled), a small decision model
-(**Decision model** in the dashboard, default `opencode-go/jev-1.14`) judges just that message and, if it is a feature
-request, the chat hands over to the build flow in the same thread: the bot
-asks a planning agent to plan it, relays questions and replies, and, once the plan is approved,
-lets a build agent implement it, push a `bot/<job>` branch and open a PR with auto-merge. GitHub CI and branch
-protection gate the merge; Dokploy then redeploys from `main`. When the job is finished the thread returns to chat.
-Non-admins are told by the chat agent that an admin can request changes.
+An admin starts a change to the bot with the `/build request:<text>` slash command (when building is enabled). Inside
+a thread the request can refer to the discussion (`/build request: do what we discussed`); in a text channel the bot opens
+a new thread for it. The bot asks a planning agent to plan it, relays questions and replies, and, once the plan is
+approved, lets a build agent implement it, push a `bot/<job>` branch and open a PR. The bot then owns the PR: it waits for the CI check `build`,
+squash-merges the PR through the GitHub API once that check passed, and Dokploy redeploys from `main`. When the job is finished the thread returns to chat.
+The chat agent never starts a build itself; it tells members that an admin can request changes with `/build`.
 
 Requests are planned in parallel (one request per thread at a time). Approved requests build up to **Parallel builds**
 at once (dashboard, 1–5, default 1; more than 1 risks PR conflicts); the rest wait in a FIFO queue and the thread
 shows "queued, #N in line". If the bot or agent container restarts mid-run (Dokploy redeploys both on every merge),
 the interrupted agent session is resumed (up to 2 times) instead of failing. If an open PR gets a merge conflict
 with `main`, the build agent gets one automatic attempt to merge `main` into the branch (no force push); if that
-fails, the thread is asked to merge manually.
+fails, the thread is asked to merge manually. If CI fails, the agent likewise gets one automatic attempt to fix it. If the agent
+opened a PR but then failed or reported nothing, the bot finds the PR by its branch and tracks it anyway.
 
 ```
 Discord thread <-> bot --HTTP (Basic auth)--> opencode container (feature-plan / feature-build agents)
                                                   |  git worktree of this repo, gh CLI
                                                   v
-                                       PR -> CI (.github/workflows/ci.yml) -> auto-merge -> Dokploy redeploy
+                                       PR -> CI (.github/workflows/ci.yml) -> bot merges -> Dokploy redeploy
 ```
 
 The agents are defined in `.opencode/agents/` (`chat` can only search/fetch the web and read files, `feature-plan` is
@@ -278,7 +278,7 @@ read-only, `feature-build` can edit and run shell, all hidden from the normal ag
 `docker-compose.yml`, built from `docker/opencode/`. It publishes no ports; the bot reaches it at
 `http://opencode:4096` on the compose network.
 
-Enable chat and feature requests separately, pick the models (chat `opencode-go/glm-5.3-flash`, decision `opencode-go/jev-1.14`, build `opencode-go/glm-5.3`)
+Enable chat and feature requests separately, pick the models (chat `opencode-go/glm-5.3-flash`, build `opencode-go/glm-5.3`)
 and check agent-server status and OpenCode Go plan usage in the dashboard's **AI assistant** section. The
 **Chat steps** / **Plan steps** / **Build steps** fields there cap how many agent iterations (tool calls and model
 turns) one chat turn, plan turn or build turn may use (defaults 60 / 120 / 300, up to 1000; 0 = unlimited). The bot
@@ -296,32 +296,37 @@ Setup:
    - `OPENCODE_PASSWORD`: a long random shared secret (`openssl rand -hex 32`), shared by the bot and the agent.
      Clients use HTTP Basic auth with user `opencode`. If empty, the agent container idles and self-building is off.
    - `GH_TOKEN`: a fine-grained personal access token limited to this repository, with Contents: Read and write
-     and Pull requests: Read and write.
+     and Pull requests: Read and write, plus Checks: Read and Actions: Read. The agent container uses it to push and open
+     PRs, and the bot uses it to find PRs, read the `build` check and merge. Without it the bot only tracks PRs.
    - `REPO_URL`, `GIT_EMAIL`: optional overrides.
-2. In the GitHub repo settings: enable "Allow auto-merge", and add a branch protection rule (or ruleset) for `main`
-   that requires pull requests and the `build` status check from the CI workflow. Without required checks, auto-merge
-   would merge immediately.
+2. In the GitHub repo settings: "Allow auto-merge" is not needed. Optionally add a branch protection rule (or ruleset)
+   for `main` that requires the `build` status check from the CI workflow. The bot merges only after the `build` check
+   passed on the PR's head commit, even if the token owner could bypass the rule.
 3. Dokploy: put the values in the compose app's Environment tab (it writes `.env` next to the compose file);
    no domain or port is needed for the `opencode` service. Pushes to `main` redeploy both services; the `opencode-workspace`
    and `opencode-state` volumes keep the clone and session history across redeploys.
-4. CI runs `npm run build` as a hard gate. `npm run smoke` is also run, but only failures outside the known
-   weekday-dependent checks (listed in `CLAUDE.md`) fail the job.
+4. CI (`.github/workflows/ci.yml`, on pull requests to and pushes to `main`) runs three kinds of jobs: `test (node 22)` and
+   `test (node 26)` (`npm ci`, `npm run build`, `npm test`, no output filtering), and `docker` (builds the root `Dockerfile`
+   without pushing). A final job named `build` aggregates them: it always runs and fails unless every one of them succeeded.
+   `build` is the required status check in the ruleset and the check the bot waits for before merging, so keep that name.
 
 Security: only server administrators can start a feature request (enforced by the bot). The agent container never
 receives bot secrets (compose passes it only its own five variables, not the whole `.env`; the bot does see
 `GH_TOKEN` and `OPENCODE_API_KEY` through `.env`), has no published port, requires the shared password, and its token can
 only touch this repository. The build agent is denied reading `.env*`, pushing to `main`, force-pushing and editing
-`.github/workflows` or `.opencode/`; branch protection is the real enforcement, so keep it enabled.
+`.github/workflows` or `.opencode/`; branch protection is still worth keeping enabled.
 
-## Offline smoke test
+## Tests
 
 ```bash
-npm run smoke
+npm test
 ```
 
-exercises the database layer, timezone/week math, URL detection and the
-free-games normalizers/filters (inline fixtures) without a
-Discord token.
+runs the offline suite in `test/` (Node's built-in `node:test` through `tsx`): database layer, timezone/week
+math, URL detection, free-games normalizers/filters, dashboard views and routes, the builder helpers and the
+monthly recap, all with inline fixtures and temp databases. It needs no Discord token and no `.env` (dummy
+environment variables are set in `test/setup.ts`), and it never calls Discord, GitHub or OpenCode.
+`npm run smoke` is kept as an alias. Run a single file with `node --import tsx --test test/levels.test.ts`.
 
 ## Layout
 
@@ -346,8 +351,9 @@ src/
   web/assets/         static files served under /assets (copied to dist/ by `npm run build`)
   builder/transcript.ts OpenCode session transcript view model for the dashboard
   dokploy.ts          optional Dokploy deployment status for the dashboard
-  smoke.ts            offline test
 ```
+
+Tests live in `test/` (`*.test.ts` per area, `helpers.ts`, `setup.ts`), typechecked by `tsconfig.test.json`.
 
 ## Notes
 

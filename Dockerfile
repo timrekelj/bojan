@@ -3,8 +3,10 @@ FROM node:26-alpine AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --no-audit --no-fund
-COPY tsconfig.json ./
+# tsconfig.test.json and test/ are needed because `npm run build` also typechecks the tests
+COPY tsconfig.json tsconfig.test.json ./
 COPY src ./src
+COPY test ./test
 RUN npm run build
 
 # Stage 2: runtime — @resvg/resvg-js ships prebuilt musl binaries (no compiler needed),

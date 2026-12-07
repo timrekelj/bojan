@@ -1,5 +1,8 @@
 import { mkdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
+import { parseRepoUrl, type RepoRef } from './builder/parse.js';
+
+const DEFAULT_REPO_URL = 'https://github.com/timrekelj/bojan.git';
 
 function required(name: string): string {
   const v = process.env[name];
@@ -31,6 +34,10 @@ export const config = {
   dokployUrl: process.env.DOKPLOY_URL?.trim().replace(/\/+$/, '') || null,
   dokployApiKey: process.env.DOKPLOY_API_KEY?.trim() || null,
   dokployComposeId: process.env.DOKPLOY_COMPOSE_ID?.trim() || null,
+  /** GitHub token for the PR lifecycle (find, merge). null = the bot only tracks PRs, unauthenticated. */
+  githubToken: process.env.GH_TOKEN?.trim() || null,
+  /** Repository the build agent works in (owner/name parsed from REPO_URL). */
+  githubRepo: parseRepoUrl(optional('REPO_URL', DEFAULT_REPO_URL)) ?? (parseRepoUrl(DEFAULT_REPO_URL) as RepoRef),
   databasePath: resolve(optional('DATABASE_PATH', 'data/bot.db')),
 };
 

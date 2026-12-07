@@ -96,7 +96,49 @@ export function buildConflictFixCard(title: string): BuilderMessage {
 }
 
 export function buildConflictFixedCard(d: { title: string; prUrl: string }): BuilderMessage {
-  return build(GREEN, ['### Conflicts resolved', d.title ? `**${d.title}**` : '', `[Pull request](${d.prUrl}) was updated and still merges automatically once checks pass.`]);
+  return build(GREEN, ['### Conflicts resolved', d.title ? `**${d.title}**` : '', `[Pull request](${d.prUrl}) was updated; I'll merge it once the build check passes.`]);
+}
+
+export function buildCiFixCard(title: string): BuilderMessage {
+  return build(YELLOW, ['### CI failed — trying to fix', title ? `**${title}**` : '', '-# I\'m asking the build agent to fix the failing build check on the same branch. This can take a while.']);
+}
+
+export function buildCiFixedCard(d: { title: string; prUrl: string }): BuilderMessage {
+  return build(GREEN, ['### Fix pushed', d.title ? `**${d.title}**` : '', `[Pull request](${d.prUrl}) was updated; I'll merge it once the build check passes.`]);
+}
+
+export function buildCiManualCard(d: { title: string; prUrl: string; reason?: string }): BuilderMessage {
+  return build(RED, [
+    '### CI is still failing',
+    d.title ? `**${d.title}**` : '',
+    `The build check of [this pull request](${d.prUrl}) is failing and the automatic fix did not help. It needs a manual look.`,
+    d.reason ? clip(d.reason, 1500) : '',
+  ], 3);
+}
+
+export function buildMergeFailedCard(d: { title: string; prUrl: string; message: string }): BuilderMessage {
+  return build(RED, [
+    '### Could not merge the pull request',
+    d.title ? `**${d.title}**` : '',
+    `CI passed, but GitHub refused to merge [the pull request](${d.prUrl}): ${clip(d.message, 800)}`,
+    '-# I keep retrying; merge it manually if this does not clear up.',
+  ], 3);
+}
+
+export function buildPrMismatchCard(d: { title: string; prUrl: string }): BuilderMessage {
+  return build(RED, [
+    '### Not merging: wrong pull request',
+    d.title ? `**${d.title}**` : '',
+    `[This pull request](${d.prUrl}) is not opened from this job's branch in this repository, so I will not merge it. Check which PR belongs to the request.`,
+  ], 2);
+}
+
+export function buildCiMissingCard(d: { title: string; prUrl: string }): BuilderMessage {
+  return build(YELLOW, [
+    '### No CI run found',
+    d.title ? `**${d.title}**` : '',
+    `No \`build\` check has run for [this pull request](${d.prUrl}) yet. Check GitHub Actions. I keep waiting and merge once CI passes.`,
+  ], 2);
 }
 
 export function buildConflictManualCard(d: { title: string; prUrl: string; reason?: string }): BuilderMessage {
@@ -114,7 +156,7 @@ export function buildPrOpenedCard(d: { title: string; prUrl: string; summary: st
     d.title ? `**${d.title}**` : '',
     d.summary,
     `[View the pull request](${d.prUrl})`,
-    '-# It merges automatically once checks pass; I\'ll let you know here.',
+    '-# I\'ll merge it once the build check passes and let you know here.',
     usageLine(d.usage),
   ], 2);
 }

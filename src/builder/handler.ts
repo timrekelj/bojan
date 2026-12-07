@@ -35,7 +35,7 @@ export async function handleBuilderMessage(message: Message, client: Client, db:
           // Only directed (triggering) replies carry images; context-only messages stay text.
           const images = directed && message.attachments.size > 0 ? await downloadImages([message], 'builder') : [];
           if (text.length > 0 || images.length > 0) {
-            runner.handleReply(job, message.member?.displayName ?? message.author.username, text, { sentAt: message.createdTimestamp, messageId: message.id, trigger: directed, images });
+            runner.handleReply(job, message.member?.displayName ?? message.author.username, text, { messageId: message.id, trigger: directed, images });
           }
         }
       }

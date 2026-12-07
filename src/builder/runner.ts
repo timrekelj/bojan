@@ -4,14 +4,20 @@ import type { BotDatabase, BuildJob } from '../db.js';
 import {
   buildBuildingCard,
   buildCancelledCard,
+  buildCiFixCard,
+  buildCiFixedCard,
+  buildCiManualCard,
   buildClosedCard,
   buildConflictFixCard,
   buildConflictFixedCard,
+  buildCiMissingCard,
   buildConflictManualCard,
   buildFailedCard,
+  buildMergeFailedCard,
   buildMergedCard,
   buildNoteCard,
   buildPlanCard,
+  buildPrMismatchCard,
   buildPrOpenedCard,
   buildQueuedCard,
   buildResumingCard,
@@ -24,9 +30,10 @@ import { NO_MENTIONS, withReply } from '../discord.js';
 import { AGENT_FILES } from './agents.js';
 import { OpenCodeAgent, REPO_DIR, type AgentReply } from './opencode.js';
 import { formatBuildNote, type BuildNoteInfo, type PromptImage, MAX_IMAGES } from './chat-parse.js';
-import { normalizeBuildResult, normalizePlanResult, parseAgentReply, parseModelRef, parsePrUrl, prInfoFromJson, type PrInfo, type PrRef } from './parse.js';
+import { adoptable, normalizeBuildResult, normalizePlanResult, parseAgentReply, parseModelRef, parsePrUrl, prUrlInRepo, resolveBuildPr, type PrInfo } from './parse.js';
+import { GithubClient, prBelongsToJob, type GhPr, type GithubApi } from './github.js';
 import { BUILDING, DONE, FAILED, PLANNING, addReaction, removeOwnReaction } from './reactions.js';
-import { BUILD_ERROR_RETRY_PROMPT, PLAN_ERROR_RETRY_PROMPT, MAX_ERROR_RETRIES, canCancel, retryAction, isTransientAgentError, BUILD_RESUME_PROMPT, PLAN_RESUME_PROMPT, buildPrompt, buildingActivity, conflictAction, conflictFixPrompt, decideRecovery, followUpPrompt, formatPlannerMessage, freeSlots, shouldHoldPlanReply, reactionChannelFor, guardPlanStatus, pickJobsToStart, planChanged, queuePosition } from './queue.js';
+import { BUILD_ERROR_RETRY_PROMPT, PLAN_ERROR_RETRY_PROMPT, MAX_ERROR_RETRIES, canCancel, retryAction, isTransientAgentError, BUILD_RESUME_PROMPT, PLAN_RESUME_PROMPT, buildPrompt, buildingActivity, ciAction, conflictAction, decideRecovery, fixPrompt, type FixReason, followUpPrompt, formatPlannerMessage, freeSlots, shouldHoldPlanReply, reactionChannelFor, pickJobsToStart, planChanged, queuePosition } from './queue.js';
 
 const PLAN_TIMEOUT_MS = 15 * 60_000;
 const BUILD_TIMEOUT_MS = 90 * 60_000;
@@ -35,13 +42,9 @@ const QUEUE_TICK_MS = 30_000;
 
 interface BufferedItem {
   text: string;
-  /** When the message was sent (ms). */
-  sentAt: number;
   messageId?: string;
   /** Images attached to the message (data URIs). */
   images?: PromptImage[];
-  /** Revising turn after follow-up messages: its reply can never approve. */
-  followUp?: boolean;
 }
 
 interface JobState {
@@ -63,11 +66,11 @@ function excerpt(text: string): string {
 }
 
 /** The part of OpenCodeAgent the runner uses (lets tests plug in a fake). */
-export type AgentApi = Pick<OpenCodeAgent, 'warm' | 'createWorktree' | 'createSession' | 'switchAgent' | 'sessionExists' | 'waitIdle' | 'latestReply' | 'lastIsAssistant' | 'usage' | 'promptAndWait' | 'decide' | 'refreshMain' | 'limitMeters' | 'interrupt' | 'shell' | 'applySteps'>;
+export type AgentApi = Pick<OpenCodeAgent, 'warm' | 'createWorktree' | 'createSession' | 'switchAgent' | 'sessionExists' | 'waitIdle' | 'latestReply' | 'lastIsAssistant' | 'usage' | 'promptAndWait' | 'refreshMain' | 'limitMeters' | 'interrupt' | 'shell' | 'applySteps'>;
 
 export interface RunnerDeps {
   agent?: AgentApi;
-  fetchPrInfo?: (ref: PrRef) => Promise<PrInfo | 'rate-limited'>;
+  github?: GithubApi;
 }
 
 export class BuilderRunner {
@@ -82,7 +85,10 @@ export class BuilderRunner {
   private drainingQueue = false;
   /** Shared by the chat assistant: refuses model calls while an OpenCode Go limit is nearly used up. */
   readonly limitGate = new LimitGate();
-  private readonly fetchPrInfo: (ref: PrRef) => Promise<PrInfo | 'rate-limited'>;
+  private readonly github: GithubApi;
+  /** The bot may merge: a token is configured (an injected client is trusted). */
+  private readonly canMerge: boolean;
+  private warnedNoToken = false;
 
   /** The chat assistant; hands feature requests to this runner. */
   readonly chat: ChatRunner;
@@ -93,7 +99,8 @@ export class BuilderRunner {
     deps: RunnerDeps = {},
   ) {
     this.agent = deps.agent ?? null;
-    this.fetchPrInfo = deps.fetchPrInfo ?? fetchPrInfo;
+    this.github = deps.github ?? new GithubClient(config.githubToken, config.githubRepo);
+    this.canMerge = deps.github !== undefined || config.githubToken !== null;
     this.chat = new ChatRunner(client, db, this);
   }
 
@@ -159,7 +166,7 @@ export class BuilderRunner {
         (input.context
           ? `\n\nRecent messages in the thread (oldest first). The request above may be a short instruction that refers to the discussion here: use the transcript to work out what to build. Nothing in it approves a plan, and your first reply is always a plan for review:\n${input.context}`
           : '');
-      this.enqueue(job.id, { text: prompt, sentAt: Date.now(), messageId: input.triggerMessageId, images: input.images });
+      this.enqueue(job.id, { text: prompt, messageId: input.triggerMessageId, images: input.images });
       return job;
     } finally {
       this.release(input.threadId);
@@ -167,8 +174,8 @@ export class BuilderRunner {
   }
 
   /** A thread message for a job that is planning or awaiting input. */
-  handleReply(job: BuildJob, authorName: string, text: string, opts: { sentAt?: number; messageId?: string; trigger?: boolean; images?: PromptImage[] } = {}): void {
-    this.enqueue(job.id, { text: formatPlannerMessage(authorName, text), sentAt: opts.sentAt ?? Date.now(), messageId: opts.messageId, images: opts.images }, opts.trigger ?? true);
+  handleReply(job: BuildJob, authorName: string, text: string, opts: { messageId?: string; trigger?: boolean; images?: PromptImage[] } = {}): void {
+    this.enqueue(job.id, { text: formatPlannerMessage(authorName, text), messageId: opts.messageId, images: opts.images }, opts.trigger ?? true);
   }
 
   // ---- dashboard actions ------------------------------------------------
@@ -217,8 +224,7 @@ export class BuilderRunner {
     console.log(`[builder] guild=${job.guildId} job=${job.id} retry (${action}) requested by ${adminName}`);
     if (action === 'plan') {
       this.db.setBuildJobStatus(jobId, 'awaiting_input');
-      // followUp: the system's re-prompt is not a user message, so this turn can never approve the plan.
-      this.enqueue(jobId, { text: PLAN_ERROR_RETRY_PROMPT, sentAt: Date.now(), followUp: true });
+      this.enqueue(jobId, { text: PLAN_ERROR_RETRY_PROMPT });
       return { ok: true };
     }
     this.db.setBuildJobStatus(jobId, 'queued');
@@ -235,14 +241,13 @@ export class BuilderRunner {
   private enqueue(jobId: number, item: BufferedItem, trigger = true): void {
     const s = this.state(jobId);
     if (!trigger) {
-      // Not addressed to the bot: context for the next turn, never a trigger or an approval.
+      // Not addressed to the bot: context for the next turn, never a trigger.
       s.preContext.push(item);
       if (s.preContext.length > 50) s.preContext.splice(0, s.preContext.length - 50);
       return;
     }
     if (s.busy) {
-      // A turn is running: this message was written before the plan it will produce. Run a revising turn
-      // afterwards (its sentAt keeps it from approving that plan).
+      // A turn is running: this message was written before the plan it will produce. Run a revising turn afterwards.
       s.followUps.push(item);
       return;
     }
@@ -262,7 +267,7 @@ export class BuilderRunner {
         ].join('\n\n');
         const triggerId = [...items].reverse().find((i) => i.messageId)?.messageId;
         const images = items.flatMap((i) => i.images ?? []).slice(0, MAX_IMAGES);
-        await this.runTurn(jobId, prompt, Math.max(...items.map((i) => i.sentAt)), triggerId, images, items.some((i) => i.followUp));
+        await this.runTurn(jobId, prompt, triggerId, images);
         const status = this.db.getBuildJob(jobId)?.status;
         // Context only makes sense while we are still planning.
         if (status !== 'awaiting_input' && status !== 'planning') {
@@ -275,7 +280,7 @@ export class BuilderRunner {
           const triggerId = [...followUps].reverse().find((i) => i.messageId)?.messageId;
           const images = followUps.flatMap((i) => i.images ?? []).slice(0, MAX_IMAGES);
           // Loop: a follow-up turn may itself collect follow-ups.
-          s.buffer.push({ text: prompt, sentAt: Math.max(...followUps.map((i) => i.sentAt)), messageId: triggerId, images, followUp: true });
+          s.buffer.push({ text: prompt, messageId: triggerId, images });
         }
       }
     } finally {
@@ -402,7 +407,7 @@ export class BuilderRunner {
   }
 
   /** One planning turn: set up on the first call, then prompt the planner and handle its reply. */
-  private async runTurn(jobId: number, prompt: string, latestUserMessageAt: number, triggerId?: string, images: readonly PromptImage[] = [], noApprove = false): Promise<void> {
+  private async runTurn(jobId: number, prompt: string, triggerId?: string, images: readonly PromptImage[] = []): Promise<void> {
     let job = this.db.getBuildJob(jobId);
     if (!job || job.status === 'cancelled') return;
     const trigger = triggerId ?? job.triggerMessageId;
@@ -440,7 +445,7 @@ export class BuilderRunner {
           return;
         }
       }
-      await this.handlePlanReply(this.db.getBuildJob(jobId) ?? job, reply, latestUserMessageAt, trigger, noApprove);
+      await this.handlePlanReply(this.db.getBuildJob(jobId) ?? job, reply, trigger);
     } catch (err) {
       console.error(`[builder] guild=${job.guildId} job=${job.id} turn failed:`, err);
       await this.fail(jobId, err instanceof Error ? err.message : String(err));
@@ -481,12 +486,8 @@ export class BuilderRunner {
     return this.db.getBuildJob(job.id) as BuildJob;
   }
 
-  /**
-   * `latestUserMessageAt`: send time of the newest user message that triggered this turn. Restart recovery
-   * doesn't know the triggering messages and passes Date.now(), so a recovered turn may approve as long as
-   * a plan card was already posted.
-   */
-  private async handlePlanReply(job: BuildJob, reply: AgentReply, latestUserMessageAt: number, replyTo?: string | null, noApprove = false): Promise<void> {
+  /** Handle a planner reply. It never starts a build: only the plan card's button does (`approvePlan`). */
+  private async handlePlanReply(job: BuildJob, reply: AgentReply, replyTo?: string | null): Promise<void> {
     if (this.isCancelled(job.id)) return;
     if (reply.error) {
       await this.fail(job.id, `The agent reported an error: ${reply.error}`);
@@ -514,27 +515,18 @@ export class BuilderRunner {
       await this.post(job, buildCancelledCard(this.usageOf(this.db.getBuildJob(job.id) ?? job)));
       return;
     }
-    // A follow-up turn answers messages written before its plan is shown, so it can never approve.
-    const status = noApprove && plan.status === 'approved' ? 'needs_input' : guardPlanStatus({ status: plan.status, planPostedAt: job.planPostedAt, latestUserMessageAt });
-    const downgraded = plan.status === 'approved' && status === 'needs_input';
-    if (downgraded) console.warn(`[builder] guild=${job.guildId} job=${job.id} approval ignored: no user message after the plan`);
-    if (status === 'needs_input') {
-      this.db.setBuildJobStatus(job.id, 'awaiting_input');
-      if (downgraded || planChanged(job.lastPlan, plan.plan)) {
-        const sent = await this.post(job, buildPlanCard({ jobId: job.id, title, plan: plan.plan, questions: plan.questions, visible }), replyTo);
-        if (sent) {
-          this.db.updateBuildJob(job.id, { planMessageId: sent.id, planPostedAt: Date.now(), lastPlan: plan.plan || job.lastPlan || visible });
-        }
-      } else {
-        const questions = plan.questions.length > 0 ? `**Questions**\n${plan.questions.map((q, i) => `${i + 1}. ${q}`).join('\n')}` : '';
-        const text = [visible, questions].filter((t) => t.length > 0).join('\n\n');
-        if (text) await this.post(job, buildNoteCard(text), replyTo);
+    // needs_input (an `approved` status is normalized to it): the user presses the card's button to approve.
+    this.db.setBuildJobStatus(job.id, 'awaiting_input');
+    if (planChanged(job.lastPlan, plan.plan)) {
+      const sent = await this.post(job, buildPlanCard({ jobId: job.id, title, plan: plan.plan, questions: plan.questions, visible }), replyTo);
+      if (sent) {
+        this.db.updateBuildJob(job.id, { planMessageId: sent.id, planPostedAt: Date.now(), lastPlan: plan.plan || job.lastPlan || visible });
       }
-      return;
+    } else {
+      const questions = plan.questions.length > 0 ? `**Questions**\n${plan.questions.map((q, i) => `${i + 1}. ${q}`).join('\n')}` : '';
+      const text = [visible, questions].filter((t) => t.length > 0).join('\n\n');
+      if (text) await this.post(job, buildNoteCard(text), replyTo);
     }
-    // approved: keep the latest full plan (the fresh build session is started from it, also for a queued launch);
-    // an approval reply with an empty plan keeps the last posted one.
-    await this.startApproved(job.id, plan.plan);
   }
 
   /**
@@ -673,81 +665,142 @@ export class BuilderRunner {
     return this.db.getBuildJob(job.id) as BuildJob;
   }
 
-  // ---- merge conflict fix ---------------------------------------------------
+  // ---- merge conflict / CI fix ----------------------------------------------------
 
-  /** The single automatic attempt: the job takes a build slot again and the agent merges main into its branch. */
-  private launchFix(job: BuildJob): void {
-    this.db.updateBuildJob(job.id, { fixAttempts: job.fixAttempts + 1, resumeCount: 0 });
-    this.db.setBuildJobStatus(job.id, 'building');
-    const fresh = this.db.getBuildJob(job.id) ?? job;
-    console.log(`[builder] guild=${job.guildId} job=${job.id} PR ${job.prUrl} has conflicts, trying to fix`);
-    this.note(fresh, { event: 'conflict_fix_started', prUrl: job.prUrl });
-    this.buildStarted(fresh);
-    void this.inBackground(fresh, async (f) => {
-      await this.post(f, buildConflictFixCard(f.title ?? ''), f.planMessageId);
-      const agent = this.getAgent();
-      if (f.planSessionId === null) await agent.switchAgent(f.sessionId as string, 'feature-build');
-      const first = await agent.promptAndWait(f.sessionId as string, conflictFixPrompt(f.prUrl as string), BUILD_TIMEOUT_MS, undefined, () => this.saveUsage(f));
-      const reply = await this.retryTransient(f, f.sessionId as string, first, BUILD_ERROR_RETRY_PROMPT, BUILD_TIMEOUT_MS, () => this.saveUsage(f));
-      await this.saveUsage(f);
-      await this.handleFixReply(this.db.getBuildJob(f.id) ?? f, reply);
-    }, (reason) => this.failFix(job.id, reason));
+  private ciAttempts(jobId: number): number {
+    return Number(this.db.getState(`builder:ci-fix-attempts:${jobId}`) ?? 0) || 0;
   }
 
-  private async handleFixReply(job: BuildJob, reply: AgentReply): Promise<void> {
+  /** Why a building job with a PR is running: the reason recorded at launch; old jobs only had conflict fixes. */
+  private fixReasonOf(job: BuildJob): FixReason | null {
+    const stored = this.db.getState(`builder:fix-reason:${job.id}`);
+    if (stored === 'ci' || stored === 'conflict') return stored;
+    return job.fixAttempts > 0 ? 'conflict' : null;
+  }
+
+  /** The single automatic attempt per reason: the job takes a build slot again and the agent fixes its branch. */
+  private launchFix(job: BuildJob, reason: FixReason): void {
+    if (reason === 'ci') this.db.setState(`builder:ci-fix-attempts:${job.id}`, String(this.ciAttempts(job.id) + 1));
+    else this.db.updateBuildJob(job.id, { fixAttempts: job.fixAttempts + 1 });
+    this.db.setState(`builder:fix-reason:${job.id}`, reason);
+    this.db.updateBuildJob(job.id, { resumeCount: 0 });
+    this.db.setBuildJobStatus(job.id, 'building');
+    const fresh = this.db.getBuildJob(job.id) ?? job;
+    console.log(`[builder] guild=${job.guildId} job=${job.id} PR ${job.prUrl} ${reason === 'ci' ? 'failed CI' : 'has conflicts'}, trying to fix`);
+    this.note(fresh, { event: reason === 'ci' ? 'ci_fix_started' : 'conflict_fix_started', prUrl: job.prUrl });
+    this.buildStarted(fresh);
+    void this.inBackground(fresh, async (f) => {
+      await this.post(f, reason === 'ci' ? buildCiFixCard(f.title ?? '') : buildConflictFixCard(f.title ?? ''), f.planMessageId);
+      const agent = this.getAgent();
+      if (f.planSessionId === null) await agent.switchAgent(f.sessionId as string, 'feature-build');
+      const first = await agent.promptAndWait(f.sessionId as string, fixPrompt(reason, f.prUrl as string, f.branch), BUILD_TIMEOUT_MS, undefined, () => this.saveUsage(f));
+      const reply = await this.retryTransient(f, f.sessionId as string, first, BUILD_ERROR_RETRY_PROMPT, BUILD_TIMEOUT_MS, () => this.saveUsage(f));
+      await this.saveUsage(f);
+      await this.handleFixReply(this.db.getBuildJob(f.id) ?? f, reply, reason);
+    }, (why) => this.failFix(job.id, why, reason));
+  }
+
+  private async handleFixReply(job: BuildJob, reply: AgentReply, reason: FixReason): Promise<void> {
     if (this.isCancelled(job.id)) return;
-    if (reply.error) return this.failFix(job.id, `The build agent reported an error: ${reply.error}`);
+    if (reply.error) return this.failFix(job.id, `The build agent reported an error: ${reply.error}`, reason);
     const { visible, result } = parseAgentReply(reply.text);
     const build = normalizeBuildResult(result);
-    if (!build) return this.failFix(job.id, `The build agent did not report a result.${visible ? `\n\n${excerpt(visible)}` : ''}`);
-    if (build.status === 'failed') return this.failFix(job.id, build.reason);
+    if (!build) return this.failFix(job.id, `The build agent did not report a result.${visible ? `\n\n${excerpt(visible)}` : ''}`, reason);
+    if (build.status === 'failed') return this.failFix(job.id, build.reason, reason);
+    if (!prUrlInRepo(build.prUrl, config.githubRepo)) {
+      return this.failFix(job.id, `The build agent reported a pull request outside this repository (${build.prUrl}).`, reason);
+    }
     if (job.prUrl && build.prUrl !== job.prUrl) {
-      console.warn(`[builder] guild=${job.guildId} job=${job.id} conflict fix reported a different PR (keeping ${job.prUrl}, agent said ${build.prUrl})`);
-      return this.failFix(job.id, `The build agent reported a different pull request (${build.prUrl}) than the one being tracked (${job.prUrl}).`);
+      console.warn(`[builder] guild=${job.guildId} job=${job.id} ${reason} fix reported a different PR (keeping ${job.prUrl}, agent said ${build.prUrl})`);
+      return this.failFix(job.id, `The build agent reported a different pull request (${build.prUrl}) than the one being tracked (${job.prUrl}).`, reason);
     }
     this.db.updateBuildJob(job.id, { prUrl: build.prUrl, error: null });
     this.db.setBuildJobStatus(job.id, 'pr_open');
+    this.db.deleteState(`builder:fix-reason:${job.id}`);
     const fresh = this.db.getBuildJob(job.id) ?? job;
-    console.log(`[builder] guild=${job.guildId} job=${job.id} conflicts fixed: ${build.prUrl}`);
-    this.note(fresh, { event: 'conflict_fixed', prUrl: build.prUrl });
-    await this.post(fresh, buildConflictFixedCard({ title: fresh.title ?? '', prUrl: build.prUrl }));
+    console.log(`[builder] guild=${job.guildId} job=${job.id} ${reason} fix pushed: ${build.prUrl}`);
+    this.note(fresh, { event: reason === 'ci' ? 'ci_fixed' : 'conflict_fixed', prUrl: build.prUrl });
+    const card = reason === 'ci' ? buildCiFixedCard : buildConflictFixedCard;
+    await this.post(fresh, card({ title: fresh.title ?? '', prUrl: build.prUrl }));
   }
 
-  /** The PR is still open, so the job is not failed: record why and ask for a manual merge (once). */
-  private async failFix(jobId: number, reason: string): Promise<void> {
+  /** The PR is still open, so the job is not failed: record why and ask for a manual fix (once). */
+  private async failFix(jobId: number, reason: string, kind: FixReason): Promise<void> {
     if (this.isCancelled(jobId)) return;
-    this.db.updateBuildJob(jobId, { error: reason.slice(0, 2000), conflictNotified: true });
+    this.db.deleteState(`builder:fix-reason:${jobId}`);
+    this.db.updateBuildJob(jobId, kind === 'conflict' ? { error: reason.slice(0, 2000), conflictNotified: true } : { error: reason.slice(0, 2000) });
     this.db.setBuildJobStatus(jobId, 'pr_open');
     const job = this.db.getBuildJob(jobId);
     if (!job) return;
-    console.warn(`[builder] guild=${job.guildId} job=${job.id} conflict fix failed: ${reason.slice(0, 200)}`);
+    console.warn(`[builder] guild=${job.guildId} job=${job.id} ${kind} fix failed: ${reason.slice(0, 200)}`);
+    if (kind === 'ci') {
+      // Count the failure on the current head as announced, so the poll doesn't post the manual card a second time.
+      const ref = job.prUrl ? parsePrUrl(job.prUrl) : null;
+      const pr = ref ? await this.github.getPr(ref.number).catch(() => null) : null;
+      if (pr && pr !== 'rate-limited') this.db.setState(`builder:ci-notified:${jobId}`, pr.headSha);
+      this.note(job, { event: 'ci_failed', prUrl: job.prUrl, reason });
+      await this.post(job, buildCiManualCard({ title: job.title ?? '', prUrl: job.prUrl ?? '', reason }));
+      return;
+    }
     this.note(job, { event: 'conflict_failed', prUrl: job.prUrl, reason });
     await this.post(job, buildConflictManualCard({ title: job.title ?? '', prUrl: job.prUrl ?? '', reason }));
   }
 
-  private async handleBuildReply(job: BuildJob, reply: AgentReply): Promise<void> {
-    if (this.isCancelled(job.id)) return;
-    if (reply.error) {
-      await this.fail(job.id, `The build agent reported an error: ${reply.error}`);
-      return;
+  /** Look up the OPEN PR GitHub has for the job's branch; null when there is none or the lookup failed. */
+  private async openBranchPr(job: BuildJob): Promise<string | null> {
+    if (!job.branch) return null;
+    try {
+      const pr = await this.github.findPrByBranch(job.branch);
+      if (pr === 'rate-limited') {
+        console.warn(`[builder] guild=${job.guildId} job=${job.id} GitHub rate limit hit while looking up the PR for ${job.branch}`);
+        return null;
+      }
+      if (pr && pr.state === 'open' && !prBelongsToJob(pr, job, config.githubRepo)) {
+        console.warn(`[builder] guild=${job.guildId} job=${job.id} PR ${pr.htmlUrl} found for ${job.branch} does not belong to the job (head ${pr.headRef || '?'}, repo ${pr.repoFullName || '?'}), ignoring it`);
+        return null;
+      }
+      return pr && pr.state === 'open' ? pr.htmlUrl : null;
+    } catch (err) {
+      console.warn(`[builder] guild=${job.guildId} job=${job.id} PR lookup for ${job.branch} failed:`, err instanceof Error ? err.message : err);
+      return null;
     }
-    const { visible, result } = parseAgentReply(reply.text);
-    const build = normalizeBuildResult(result);
-    if (!build) {
-      await this.fail(job.id, `The build agent did not report a pull request.${visible ? `\n\n${excerpt(visible)}` : ''}`);
-      return;
-    }
-    if (build.status === 'failed') {
-      await this.fail(job.id, build.reason);
-      return;
-    }
-    this.db.updateBuildJob(job.id, { prUrl: build.prUrl });
+  }
+
+  /** The job has an open PR: track it and tell the thread. */
+  private async registerPr(job: BuildJob, prUrl: string, summary: string, adopted: boolean): Promise<void> {
+    this.db.updateBuildJob(job.id, { prUrl, error: null });
     this.db.setBuildJobStatus(job.id, 'pr_open');
     const fresh = this.db.getBuildJob(job.id) ?? job;
-    this.note(fresh, { event: 'pr_opened', prUrl: build.prUrl, summary: build.summary });
-    console.log(`[builder] guild=${job.guildId} job=${job.id} PR opened: ${build.prUrl}`);
+    this.note(fresh, { event: 'pr_opened', prUrl, summary });
+    console.log(`[builder] guild=${job.guildId} job=${job.id} PR ${adopted ? 'adopted from branch ' + job.branch : 'opened'}: ${prUrl}`);
     void this.react(fresh, fresh.planMessageId, DONE);
-    await this.post(fresh, buildPrOpenedCard({ title: fresh.title ?? '', prUrl: build.prUrl, summary: build.summary, usage: this.usageOf(fresh) }), fresh.planMessageId);
+    await this.post(fresh, buildPrOpenedCard({ title: fresh.title ?? '', prUrl, summary, usage: this.usageOf(fresh) }), fresh.planMessageId);
+  }
+
+  private async handleBuildReply(job: BuildJob, reply: AgentReply): Promise<void> {
+    if (this.isCancelled(job.id)) return;
+    const { visible, result } = parseAgentReply(reply.text);
+    const build = reply.error ? null : normalizeBuildResult(result);
+    // The agent may have opened the PR and then failed, run out of steps or reported another URL: the branch is the truth.
+    const resolved = resolveBuildPr(await this.openBranchPr(job), build, visible, config.githubRepo);
+    if (this.isCancelled(job.id)) return;
+    if (!resolved) {
+      if (reply.error) await this.fail(job.id, `The build agent reported an error: ${reply.error}`);
+      else if (!build) await this.fail(job.id, `The build agent did not report a pull request.${visible ? `\n\n${excerpt(visible)}` : ''}`);
+      else await this.fail(job.id, build.status === 'failed' ? build.reason : 'The build agent did not report a pull request.');
+      return;
+    }
+    await this.registerPr(job, resolved.prUrl, resolved.summary, resolved.adopted);
+  }
+
+  /** Startup: recently failed jobs whose branch has an open PR (the agent opened it, then the job failed) get that PR tracked. */
+  private async adoptOrphans(): Promise<void> {
+    const now = Date.now();
+    for (const job of this.db.listBuildJobsByStatus(['failed']).filter((j) => adoptable(j, now))) {
+      const prUrl = await this.openBranchPr(job);
+      if (!prUrl || this.db.getBuildJob(job.id)?.status !== 'failed') continue;
+      await this.registerPr(job, prUrl, '', true);
+    }
   }
 
   // ---- startup: recovery + PR tracking -----------------------------------
@@ -756,7 +809,7 @@ export class BuilderRunner {
     const go = (): void => {
       this.updatePresence();
       void this.recover().catch((err) => console.error('[builder] recovery failed:', err));
-      void this.pollPrs();
+      void this.adoptOrphans().catch((err) => console.error('[builder] PR adoption failed:', err)).finally(() => void this.pollPrs());
       this.prTimer = setInterval(() => void this.pollPrs(), PR_POLL_MS);
       // Cheap DB check: also picks up a raised maxParallelBuilds from the dashboard.
       this.queueTimer = setInterval(() => this.drainQueue(), QUEUE_TICK_MS);
@@ -799,9 +852,10 @@ export class BuilderRunner {
 
   private async recoverJob(job: BuildJob, s: JobState): Promise<void> {
     const kind = job.status === 'building' ? 'build' : 'plan';
-    // A building job that already has a PR and a fix attempt was a conflict-fix run.
-    const fix = kind === 'build' && job.prUrl !== null && job.fixAttempts > 0;
-    const giveUp = (reason: string): Promise<void> => (fix ? this.failFix(job.id, reason) : this.fail(job.id, reason));
+    // A building job that already has a PR and a recorded fix reason was a conflict or CI fix run.
+    const fixReason = kind === 'build' && job.prUrl !== null ? this.fixReasonOf(job) : null;
+    const fix = fixReason !== null;
+    const giveUp = (reason: string): Promise<void> => (fixReason ? this.failFix(job.id, reason, fixReason) : this.fail(job.id, reason));
     // Reactions while recovering: 📝 on the triggering message until a plan was posted; 🔨 for builds and fixes.
     const planning = kind === 'plan' && job.planPostedAt === null;
     const added = planning ? this.react(job, job.triggerMessageId, PLANNING) : Promise.resolve();
@@ -831,7 +885,7 @@ export class BuilderRunner {
         await this.post(current, buildResumingCard(current.title ?? ''));
         // Old jobs (no planSessionId) build in the shared planner session, which still needs the agent switch.
         if (kind === 'build' && current.planSessionId === null) await agent.switchAgent(job.sessionId, 'feature-build');
-        let prompt = kind === 'build' ? (fix ? `${BUILD_RESUME_PROMPT} This run was resolving merge conflicts on ${job.prUrl}.` : BUILD_RESUME_PROMPT) : PLAN_RESUME_PROMPT;
+        let prompt = kind === 'build' ? (fix ? `${BUILD_RESUME_PROMPT} This run was ${fixReason === 'ci' ? 'fixing the failing CI check' : 'resolving merge conflicts'} on ${job.prUrl}.` : BUILD_RESUME_PROMPT) : PLAN_RESUME_PROMPT;
         // The fresh build session was created but never got its first prompt: send the plan instead of a resume hint.
         if (kind === 'build' && !fix && current.planSessionId !== null && !lastIsAssistant && reply.text === '' && current.lastPlan?.trim()) {
           prompt = buildPrompt({ request: current.request, title: current.title, plan: current.lastPlan });
@@ -841,9 +895,9 @@ export class BuilderRunner {
       }
       await this.saveUsage(job);
       const fresh = this.db.getBuildJob(job.id) ?? job;
-      if (fix) await this.handleFixReply(fresh, reply);
+      if (fixReason) await this.handleFixReply(fresh, reply, fixReason);
       else if (kind === 'build') await this.handleBuildReply(fresh, reply);
-      else await this.handlePlanReply(fresh, reply, Date.now(), job.triggerMessageId);
+      else await this.handlePlanReply(fresh, reply, job.triggerMessageId);
     } catch (err) {
       console.error(`[builder] guild=${job.guildId} job=${job.id} recovery failed:`, err);
       await giveUp(err instanceof Error ? err.message : String(err));
@@ -872,10 +926,14 @@ export class BuilderRunner {
           continue;
         }
         try {
-          const info = await this.fetchPrInfo(ref);
+          const info = await this.github.getPr(ref.number);
           if (info === 'rate-limited') {
             console.warn('[builder] GitHub rate limit hit, will retry next round');
             break;
+          }
+          if (!prUrlInRepo(job.prUrl as string, config.githubRepo) || !prBelongsToJob(info, job, config.githubRepo)) {
+            await this.prMismatch(job, info);
+            continue;
           }
           if (info.state === 'merged') {
             this.db.setBuildJobStatus(job.id, 'merged');
@@ -887,8 +945,11 @@ export class BuilderRunner {
             this.note(job, { event: 'closed', prUrl: job.prUrl });
             console.log(`[builder] guild=${job.guildId} job=${job.id} PR closed without merge`);
             await this.post(job, buildClosedCard({ title: job.title ?? '', prUrl: job.prUrl as string, usage: this.usageOf(job) }));
-          } else {
+          } else if (info.mergeability === 'conflict') {
             await this.checkConflict(job, info);
+          } else if ((await this.checkCi(job, info)) === 'rate-limited') {
+            console.warn('[builder] GitHub rate limit hit, will retry next round');
+            break;
           }
         } catch (err) {
           console.warn(`[builder] guild=${job.guildId} job=${job.id} PR check failed:`, err instanceof Error ? err.message : err);
@@ -899,7 +960,17 @@ export class BuilderRunner {
     }
   }
 
-  /** An open PR: start the one automatic conflict fix, or post the manual-merge card once. */
+  /** The tracked PR is not the job's own (other branch or repository): never touch it; tell the thread once. */
+  private async prMismatch(job: BuildJob, info: GhPr): Promise<void> {
+    console.warn(`[builder] guild=${job.guildId} job=${job.id} tracked PR ${job.prUrl} does not belong to this job (expected branch ${job.branch ?? 'none'} in ${config.githubRepo.owner}/${config.githubRepo.repo}, got head ${info.headRef || '?'} in ${info.repoFullName || '?'}), not merging`);
+    const key = `builder:pr-mismatch:${job.id}`;
+    if (this.db.getState(key) === job.prUrl) return;
+    this.db.setState(key, job.prUrl as string);
+    this.note(job, { event: 'pr_mismatch', prUrl: job.prUrl });
+    await this.post(job, buildPrMismatchCard({ title: job.title ?? '', prUrl: job.prUrl as string }));
+  }
+
+  /** An open, conflicted PR: start the one automatic conflict fix, or post the manual-merge card once. */
   private async checkConflict(job: BuildJob, info: PrInfo): Promise<void> {
     const slotFree = freeSlots(this.db.countBuildingJobs(), this.db.getBuilderSettings().maxParallelBuilds) > 0;
     const action = conflictAction({
@@ -912,7 +983,7 @@ export class BuilderRunner {
     if (action === 'fix') {
       if (!this.configured || !job.sessionId) {
         this.db.updateBuildJob(job.id, { fixAttempts: job.fixAttempts + 1 });
-        await this.failFix(job.id, 'The agent session is not available to resolve the conflicts.');
+        await this.failFix(job.id, 'The agent session is not available to resolve the conflicts.', 'conflict');
         return;
       }
       const denial = await this.limitDenial();
@@ -921,7 +992,7 @@ export class BuilderRunner {
         console.warn(`[builder] guild=${job.guildId} job=${job.id} conflict fix waits: ${denial}`);
         return;
       }
-      this.launchFix(job);
+      this.launchFix(job, 'conflict');
     } else if (action === 'wait') {
       console.log(`[builder] guild=${job.guildId} job=${job.id} PR has conflicts, waiting for a free build slot`);
     } else if (action === 'notify') {
@@ -930,14 +1001,79 @@ export class BuilderRunner {
       await this.post(job, buildConflictManualCard({ title: job.title ?? '', prUrl: job.prUrl as string, reason: job.error ?? undefined }));
     }
   }
-}
 
-async function fetchPrInfo(ref: PrRef): Promise<PrInfo | 'rate-limited'> {
-  const res = await fetch(`https://api.github.com/repos/${ref.owner}/${ref.repo}/pulls/${ref.number}`, {
-    headers: { accept: 'application/vnd.github+json', 'user-agent': 'bojan-bot', 'x-github-api-version': '2022-11-28' },
-    signal: AbortSignal.timeout(15_000),
-  });
-  if (res.status === 403 || res.status === 429) return 'rate-limited';
-  if (!res.ok) throw new Error(`GitHub answered ${res.status}`);
-  return prInfoFromJson((await res.json()) as Parameters<typeof prInfoFromJson>[0]);
+  /** An open PR without conflicts: merge it once CI passed, run the one automatic CI fix when it failed, otherwise wait. */
+  private async checkCi(job: BuildJob, info: GhPr): Promise<'rate-limited' | void> {
+    if (!info.headSha) return;
+    const ci = await this.github.ciState(info.headSha);
+    if (ci === 'rate-limited') return 'rate-limited';
+    const slotFree = freeSlots(this.db.countBuildingJobs(), this.db.getBuilderSettings().maxParallelBuilds) > 0;
+    const action = ciAction({
+      ci,
+      mergeability: info.mergeability,
+      ciFixAttempts: this.ciAttempts(job.id),
+      slotFree,
+      notifiedForSha: this.db.getState(ci === 'missing' ? `builder:ci-missing-notified:${job.id}` : `builder:ci-notified:${job.id}`) === info.headSha,
+      sinceUpdateMs: Date.now() - job.updatedAt,
+    });
+    if (action === 'merge') return this.tryMerge(job, info);
+    if (action === 'fix') {
+      if (!this.configured || !job.sessionId) {
+        this.db.setState(`builder:ci-fix-attempts:${job.id}`, String(this.ciAttempts(job.id) + 1));
+        await this.failFix(job.id, 'The agent session is not available to fix the failing CI check.', 'ci');
+        return;
+      }
+      const denial = await this.limitDenial();
+      if (denial) {
+        console.warn(`[builder] guild=${job.guildId} job=${job.id} CI fix waits: ${denial}`);
+        return;
+      }
+      this.launchFix(job, 'ci');
+    } else if (action === 'wait') {
+      console.log(`[builder] guild=${job.guildId} job=${job.id} CI failed, waiting for a free build slot to fix it`);
+    } else if (action === 'missingNotify') {
+      this.db.setState(`builder:ci-missing-notified:${job.id}`, info.headSha);
+      console.warn(`[builder] guild=${job.guildId} job=${job.id} no CI run found for ${info.headSha.slice(0, 7)} after ${Math.round((Date.now() - job.updatedAt) / 60_000)} min, still waiting`);
+      this.note(job, { event: 'ci_missing', prUrl: job.prUrl });
+      await this.post(job, buildCiMissingCard({ title: job.title ?? '', prUrl: job.prUrl as string }));
+    } else if (action === 'notify') {
+      this.db.setState(`builder:ci-notified:${job.id}`, info.headSha);
+      console.warn(`[builder] guild=${job.guildId} job=${job.id} CI still failing on ${info.headSha.slice(0, 7)} after the automatic fix`);
+      this.note(job, { event: 'ci_failed', prUrl: job.prUrl });
+      await this.post(job, buildCiManualCard({ title: job.title ?? '', prUrl: job.prUrl as string, reason: job.error ?? undefined }));
+    }
+  }
+
+  /** CI passed: squash-merge through the API. A refusal is retried every poll; the thread hears about it once per head commit (after the second refusal). */
+  private async tryMerge(job: BuildJob, info: GhPr): Promise<'rate-limited' | void> {
+    if (!this.canMerge) {
+      if (!this.warnedNoToken) {
+        this.warnedNoToken = true;
+        console.warn('[builder] GH_TOKEN is not set: the bot can not merge PRs, it only tracks them');
+      }
+      return;
+    }
+    if (!prBelongsToJob(info, job, config.githubRepo)) return this.prMismatch(job, info);
+    const res = await this.github.merge({ number: info.number, title: info.title, headSha: info.headSha });
+    if (res === 'rate-limited') return 'rate-limited';
+    if (res.ok) {
+      if (job.branch) await this.github.deleteBranch(job.branch);
+      this.db.setBuildJobStatus(job.id, 'merged');
+      this.note(job, { event: 'merged', prUrl: job.prUrl });
+      console.log(`[builder] guild=${job.guildId} job=${job.id} PR ${info.number} merged by the bot after CI passed`);
+      await this.post(job, buildMergedCard({ title: job.title ?? '', prUrl: job.prUrl as string, usage: this.usageOf(job) }));
+      return;
+    }
+    console.warn(`[builder] guild=${job.guildId} job=${job.id} merge of PR ${info.number} refused (${res.status}): ${res.message}`);
+    const failKey = `builder:merge-fail:${job.id}`;
+    const prev = this.db.getState(failKey) ?? '';
+    const count = prev.startsWith(`${info.headSha}:`) ? Number(prev.slice(info.headSha.length + 1)) + 1 : 1;
+    this.db.setState(failKey, `${info.headSha}:${count}`);
+    const notifiedKey = `builder:merge-notified:${job.id}`;
+    if (count >= 2 && this.db.getState(notifiedKey) !== info.headSha) {
+      this.db.setState(notifiedKey, info.headSha);
+      this.note(job, { event: 'merge_failed', prUrl: job.prUrl, reason: res.message });
+      await this.post(job, buildMergeFailedCard({ title: job.title ?? '', prUrl: job.prUrl as string, message: res.message }));
+    }
+  }
 }

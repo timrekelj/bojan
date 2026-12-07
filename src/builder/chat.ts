@@ -1,33 +1,24 @@
 // General chat assistant: an @mention opens a thread backed by one OpenCode session (agent `chat`).
-// A directed (@mention) message from an admin, while building is enabled, is first checked by a decision
-// model (feature request or not): a feature request goes to the build runner, anything else to the chat session.
+// Builds are never started from chat: an admin runs the /build command (see command.ts).
 import { PermissionFlagsBits, type Client, type Message, type SendableChannels } from 'discord.js';
 import { config } from '../config.js';
 import { ACTIVE_BUILD_STATUSES, type BotDatabase, type ChatThread } from '../db.js';
 import {
   chatThreadNameFor,
   chunkMessage,
-  featureRequestText,
-  FEATURE_REQUEST_QUESTION,
-  decisionSkipReason,
   formatChatMessage,
-  formatDecisionInput,
   formatSystemStatus,
   formatInitialPrompt,
   formatJobStatus,
   formatThreadContext,
   sinceLastBotMessage,
-  formatTranscript,
-  isFeatureRequest,
   parseChatReply,
   pickReplyTarget,
   replaceBotMention,
-  shouldRunDecision,
-  withBuildUiRule,
+  withBuildCommandRule,
   withLanguageRule,
   withNotes,
   type ChatMessageInfo,
-  type DecisionOutcome,
   type PromptImage,
 } from './chat-parse.js';
 import { downloadImages } from './images.js';
@@ -42,7 +33,6 @@ import { NO_MENTIONS, withReply } from '../discord.js';
 const DEBOUNCE_MS = 3_000;
 const CHAT_TIMEOUT_MS = 5 * 60_000;
 const TYPING_MS = 8_000;
-const DECISION_TIMEOUT_MS = 15_000;
 
 export function isAdminMessage(message: Message): boolean {
   const member = message.member;
@@ -53,12 +43,9 @@ export function isAdminMessage(message: Message): boolean {
 interface Pending {
   /** Prompt text for the chat agent ("<name> (<id>): text" lines or the initial-mention wrapper). */
   text: string;
-  /** What the author wrote, bot mention replaced; no prefix or wrapper. */
-  plain: string;
   /** Plain text of the message this one replies to. */
   replyTo?: { name: string; text: string };
   authorId: string;
-  admin: boolean;
   /** The message mentions the bot or replies to one of its messages. */
   directed: boolean;
   messageId: string;
@@ -255,10 +242,8 @@ export class ChatRunner {
     const prompt = formatInitialPrompt({ channelName, trigger, referenced });
     const pending: Pending = {
       text: prompt,
-      plain: trigger.text,
       replyTo: referenced ? { name: referenced.name, text: referenced.text } : undefined,
       authorId: message.author.id,
-      admin: isAdminMessage(message),
       directed: true,
       messageId: message.id,
       channelId: message.channelId,
@@ -307,9 +292,7 @@ export class ChatRunner {
     // Thinking reaction right away so the member sees the bot noticed the message.
     const item: Pending = {
       text: formatChatMessage(info),
-      plain: info.text,
       authorId: message.author.id,
-      admin: isAdminMessage(message),
       directed,
       messageId: message.id,
       channelId: message.channelId,
@@ -412,18 +395,11 @@ export class ChatRunner {
         await this.say(threadId, denial, this.replyTarget(threadId, batch));
         return;
       }
-      // Feature requests never reach the chat agent; pending build notes stay for the next chat turn.
-      const requester = this.requesterOf(batch);
-      const outcome = await this.detectFeatureRequest(threadId, batch, requester);
-      if (outcome.kind === 'feature') {
-        await this.handoff(threadId, requester, featureRequestText({ text: requester.plain, replyTo: requester.replyTo }), requester.imageMessages);
-        return;
-      }
       const notes = this.db.pendingChatNotes(threadId);
-      const status = [this.systemStatusBlock(outcome), this.jobStatusBlock(threadId)].filter((s) => s.length > 0).join('\n');
+      const status = [this.systemStatusBlock(), this.jobStatusBlock(threadId)].filter((s) => s.length > 0).join('\n');
       const ctxBlock = formatThreadContext(await this.fetchContext(threadId, batch));
       const body = [ctxBlock, batch.map((b) => b.text).join('\n')].filter((p) => p.length > 0).join('\n\n');
-      const prompt = withNotes(status ? [status, ...notes] : notes, withBuildUiRule(withLanguageRule(body, this.chatLanguages())));
+      const prompt = withNotes(status ? [status, ...notes] : notes, withBuildCommandRule(withLanguageRule(body, this.chatLanguages())));
       const images = await downloadImages(batch.flatMap((b) => b.imageMessages), 'chat');
       const parsed = await this.askChat(threadId, chat.sessionId, chat.model, prompt, images, () => this.db.consumeChatNotes(threadId, notes.length));
       if (parsed.reply) await this.say(threadId, parsed.visible, this.replyTarget(threadId, batch));
@@ -446,15 +422,10 @@ export class ChatRunner {
         await this.say(threadId, denial, pending.messageId);
         return;
       }
-      const outcome = await this.detectFeatureRequest(threadId, [pending], pending);
-      if (outcome.kind === 'feature') {
-        await this.handoff(threadId, pending, featureRequestText({ text: pending.plain, replyTo: pending.replyTo }), pending.imageMessages);
-        return;
-      }
       const { sessionId, modelRef } = await this.newSession(key);
       this.db.createChatThread({ threadId: key, guildId: config.guildId, channelId: message.channel.isThread() ? (message.channel.parentId ?? threadId) : threadId, sessionId, startedBy: message.author.id, model: modelRef, oneOff: true });
       const images = await downloadImages(pending.imageMessages, 'chat');
-      const parsed = await this.askChat(key, sessionId, modelRef, withBuildUiRule(withLanguageRule(withNotes([this.systemStatusBlock(outcome)], pending.text), this.chatLanguages())), images);
+      const parsed = await this.askChat(key, sessionId, modelRef, withBuildCommandRule(withLanguageRule(withNotes([this.systemStatusBlock()], pending.text), this.chatLanguages())), images);
       if (parsed.reply) await this.say(threadId, parsed.visible, pending.messageId);
     } catch (err) {
       console.error(`[chat] guild=${config.guildId} thread=${threadId} one-off failed:`, err);
@@ -478,7 +449,7 @@ export class ChatRunner {
     let parsed = parseChatReply(reply.text);
     if (parsed.missingBlock) {
       console.warn(`[chat] guild=${config.guildId} thread=${chatKey} reply had no json block, asking again`);
-      reply = await agent.promptAndWait(sessionId, withBuildUiRule(withLanguageRule('Reply now with only your message to the thread, followed by the json block.', this.chatLanguages())), CHAT_TIMEOUT_MS);
+      reply = await agent.promptAndWait(sessionId, withBuildCommandRule(withLanguageRule('Reply now with only your message to the thread, followed by the json block.', this.chatLanguages())), CHAT_TIMEOUT_MS);
       await this.saveUsage(chatKey, sessionId, modelRef);
       if (reply.error) throw new Error(`The agent reported an error: ${reply.error}`);
       parsed = parseChatReply(reply.text);
@@ -487,47 +458,9 @@ export class ChatRunner {
     return parsed;
   }
 
-  /** The requester is whoever mentioned the bot last in the batch (else the last author). */
-  private requesterOf(batch: Pending[]): Pending {
-    return [...batch].reverse().find((b) => b.directed) ?? batch[batch.length - 1]!;
-  }
-
-  /**
-   * Ask the decision model whether the requester's plain message is a feature request. Runs only for a
-   * directed admin message while building is enabled; any failure means "no".
-   */
-  private async detectFeatureRequest(threadId: string, batch: Pending[], requester: Pending): Promise<DecisionOutcome> {
-    const buildingEnabled = this.db.getBuilderSettings().enabled && this.builder.configured;
-    // A job is already active in this thread: never start another; the chat agent answers (it sees the status block).
-    const job = this.db.getBuildJobByThread(threadId);
-    const reason = decisionSkipReason({
-      jobActive: !!job && ACTIVE_BUILD_STATUSES.includes(job.status),
-      directed: requester.directed && batch.some((b) => b.directed),
-      admin: requester.admin,
-      buildingEnabled,
-      text: requester.plain,
-    });
-    if (reason) return { kind: 'skipped', reason };
-    try {
-      const modelRef = this.db.getBuilderSettings().chatDecisionModel;
-      const model = parseModelRef(modelRef);
-      if (!model) throw new Error(`Invalid decision model setting "${modelRef}"`);
-      const history = await this.recentEntries(threadId, requester, 30);
-      const input = formatDecisionInput({ text: requester.plain, replyTo: requester.replyTo, history });
-      const probability = await this.getAgent().decide(model, input, FEATURE_REQUEST_QUESTION, DECISION_TIMEOUT_MS);
-      const yes = isFeatureRequest(probability);
-      console.log(`[chat] guild=${config.guildId} thread=${threadId} decision feature_request=${probability ?? 'none'} -> ${yes}`);
-      return yes ? { kind: 'feature' } : { kind: 'not_feature', probability };
-    } catch (err) {
-      console.warn(`[chat] guild=${config.guildId} thread=${threadId} decision failed:`, err instanceof Error ? err.message : err);
-      return { kind: 'failed', error: err instanceof Error ? err.message : String(err) };
-    }
-  }
-
-  /** `[system status]` block: OpenCode Go usage (last cached reading) and why the message did not start a build. */
-  private systemStatusBlock(outcome: DecisionOutcome): string {
+  /** `[system status]` block: OpenCode Go usage (last cached reading). */
+  private systemStatusBlock(): string {
     return formatSystemStatus({
-      outcome,
       limits: this.builder.lastLimits(),
       limitThreshold: this.db.getBuilderSettings().limitThreshold,
       timeZone: this.db.getSettings(config.guildId).timezone,
@@ -557,63 +490,6 @@ export class ChatRunner {
     } catch (err) {
       console.warn(`[chat] guild=${config.guildId} thread=${threadId} could not read thread context:`, err instanceof Error ? err.message : err);
       return [];
-    }
-  }
-
-  /**
-   * Recent messages of the thread (oldest first, bot mention replaced). With `before` set to a message
-   * of the thread, only the messages sent before it. Empty when the thread can't be read.
-   */
-  private async recentEntries(threadId: string, requester: Pending, limit: number): Promise<ChatMessageInfo[]> {
-    const bot = this.client.user;
-    if (!bot || requester.channelId !== threadId) return [];
-    try {
-      const channel = await this.client.channels.fetch(threadId);
-      if (!channel || !channel.isThread()) return [];
-      const recent = await channel.messages.fetch({ limit, before: requester.messageId });
-      return [...recent.values()]
-        .reverse()
-        .map((m) => ({ name: displayName(m), id: m.author.id, text: replaceBotMention(m.content, bot.id, this.botName()) }))
-        .filter((e) => e.text.trim().length > 0);
-    } catch (err) {
-      console.warn(`[chat] guild=${config.guildId} thread=${threadId} could not read history:`, err instanceof Error ? err.message : err);
-      return [];
-    }
-  }
-
-  /** Start a build job for a request the gate already approved (directed, admin, building enabled). */
-  private async handoff(threadId: string, requester: Pending, request: string, imageMessages: readonly Message[]): Promise<void> {
-    // Only a message inside the thread itself can be replied to.
-    const replyTo = requester.channelId === threadId ? requester.messageId : null;
-    const slot = this.builder.reserve(threadId);
-    if (!slot.ok) {
-      await this.say(threadId, slot.active ? "There's already a feature request in progress in this thread." : "I'm already setting up a request in this thread. Please ask again in a minute.", replyTo);
-      return;
-    }
-    try {
-      const channel = await this.client.channels.fetch(threadId).catch(() => null);
-      if (!channel || !channel.isThread()) throw new Error('not a thread');
-      const recent = await channel.messages.fetch({ limit: 50 });
-      const entries: ChatMessageInfo[] = [...recent.values()]
-        .reverse()
-        .map((m) => ({ name: m.author.bot ? m.author.displayName : displayName(m), id: m.author.id, text: m.content }))
-        .filter((e) => e.text.trim().length > 0);
-      const requesterName = [...recent.values()].find((m) => m.author.id === requester.authorId);
-      this.builder.startJob({
-        threadId,
-        channelId: channel.parentId ?? threadId,
-        requesterId: requester.authorId,
-        requesterName: requesterName ? displayName(requesterName) : requester.authorId,
-        request,
-        triggerMessageId: requester.messageId,
-        context: formatTranscript(entries),
-        images: await downloadImages(imageMessages, 'builder'),
-      });
-      await this.say(threadId, "Got it, I'll make a plan for this.", replyTo);
-    } catch (err) {
-      this.builder.release(threadId);
-      console.error(`[chat] guild=${config.guildId} thread=${threadId} could not hand off to the builder:`, err);
-      await this.say(threadId, 'Sorry, I could not start that request.', replyTo);
     }
   }
 }
