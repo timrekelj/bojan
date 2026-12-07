@@ -1,12 +1,17 @@
-import type { BuildJob, BuildUsage, BuilderSettings, ChannelRow, ChatThread, LogRow, Settings, UserRow, UserStats, EmbedLogRow, EmojiRow, EmojiUserRow, ReactionStats, VoiceStats, VoiceChannelRow, CurrentVoiceRow, ActivityAggregateRow, CurrentActivityRow, Challenge, ChallengeEntry, ChallengeEvent, ChallengeGoal, ChallengeSort } from '../db.js';
-import { activityTypeLabel, fmt, fmtDate, fmtDuration, weekRangeLabel } from '../stats.js';
+import type { BuildJob, BuildUsage, BuilderSettings, ChannelRow, ChatThread, LogRow, Settings, UserRow, UserStats, EmbedLogRow, EmojiRow, EmojiUserRow, ReactionStats, VoiceStats, VoiceChannelRow, CurrentVoiceRow, ActivityAggregateRow, CurrentActivityRow, Challenge, ChallengeEntry, ChallengeEvent, ChallengeGoal, ChallengeSort, DbColumnInfo, DbStats, DbTableStats } from '../db.js';
+import { activityTypeLabel, fmt, fmtDate, fmtDuration, fmtHoursMinutes, weekRangeLabel } from '../stats.js';
+import type { HistoryKind, HistoryPeriod } from '../history.js';
 import type { WeekBounds } from '../stats.js';
+import type { WeeklyStatsData } from '../weekly.js';
+import type { MonthlyRecapData } from '../monthly.js';
+import { heatmapPeaks } from '../recap.js';
 import { levelProgress, levelTag, steamLevelColors, steamLevelOutline, steamLevelShape } from '../levels.js';
 import type { AgentStatus } from '../builder/opencode.js';
 import { ALL_STORES, STORE_LABELS, type FreeSettings } from '../freegames/types.js';
 import type { DeployStatus } from '../dokploy.js';
 import type { TranscriptEntry, TranscriptPart } from '../builder/transcript.js';
-import { CHALLENGE_EVENT_LABELS, challengeEventText, formatChallengeTarget, formatChallengeValue, MAX_CHALLENGE_GOALS, PUSHUP_FLAG_THRESHOLD, type ChallengeStatus, type ChallengeWizardStep, type ChallengeDraft, type ProgressRow } from '../challenges/form.js';
+import { CHALLENGE_EVENT_LABELS, challengeEventText, formatChallengeTarget, formatChallengeValue, goalTargetValue, MAX_CHALLENGE_GOALS, MAX_SET_VALUE, PUSHUP_FLAG_THRESHOLD, type ChallengeStatus, type ChallengeWizardStep, type ChallengeDraft, type ProgressRow } from '../challenges/form.js';
+import { dayLabel, progressChartSvg } from '../challenges/series.js';
 import { DEFAULT_NUDGE_TEXT } from '../challenges/nudge.js';
 import { CHALLENGE_AGGREGATIONS, aggregationLabel, CHALLENGE_METRICS, goalName, isManualMetric, isTimeMetric, metricLabel, metricTargetUnit, type ChallengeAggregation, type ChallengeMetric } from '../challenges/types.js';
 import { canCancel, retryAction } from '../builder/queue.js';
@@ -155,6 +160,18 @@ const CSS = `
   .ch-meta { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px 20px; margin: 0 0 16px; padding: 12px 0 0; border-top: 1px solid var(--line); }
   .ch-meta dt { color: var(--muted); font-size: 12px; font-weight: 500; }
   .ch-meta dd { margin: 2px 0 0; font-size: 13.5px; overflow-wrap: anywhere; }
+  .chart-card { border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; background: var(--card-2); min-width: 0; }
+  .chart-card-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 10px; margin-bottom: 8px; }
+  .chart-card-head b { overflow-wrap: anywhere; }
+  .chart-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+  .chart { margin: 0; min-width: 0; }
+  .chart svg { display: block; width: 100%; height: auto; }
+  .chart .ch-area { fill: var(--accent-soft); }
+  .chart .ch-line { stroke: var(--accent); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; vector-effect: non-scaling-stroke; }
+  .chart .ch-target { stroke: var(--muted); stroke-width: 1.5; vector-effect: non-scaling-stroke; }
+  .chart .ch-base { stroke: var(--line); }
+  .chart .ch-axis { fill: var(--muted); font-size: 9px; font-variant-numeric: tabular-nums; }
+  .chart figcaption { margin-top: 2px; color: var(--muted); font-size: 11px; text-align: right; font-variant-numeric: tabular-nums; }
   h2 { font-size: 15.5px; line-height: 1.3; font-weight: 600; letter-spacing: -.01em; }
   h3 { font-size: 13px; font-weight: 600; }
   .sub, .muted { color: var(--muted); font-size: 13px; }
@@ -247,6 +264,23 @@ const CSS = `
   .emojilb .num { color: var(--text-2); font-size: 13px; font-variant-numeric: tabular-nums; }
   .emojilb img { width: 20px; height: 20px; vertical-align: middle; }
   .emojitoggle, .lbtoggle { margin: 10px 0 0; font-size: 13px; }
+
+  /* ---- history ---- */
+  .hist-nav { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .hist-nav .sub { min-width: 0; }
+  .hist-h { margin: 20px 0 0; color: var(--muted); font-size: 11.5px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; }
+  .hist-bars { display: flex; align-items: stretch; gap: 4px; height: 180px; margin-top: 10px; }
+  .hist-bar { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+  .hist-track { flex: 1; display: flex; align-items: flex-end; min-height: 0; border-radius: 4px; background: var(--card-2); }
+  .hist-track i { display: block; width: 100%; min-height: 2px; border-radius: 4px 4px 0 0; background: var(--accent); }
+  .hist-bar b { overflow: hidden; color: var(--muted); font-size: 10.5px; font-weight: 500; line-height: 1.2; text-align: center; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .hist-heat { display: grid; grid-template-columns: repeat(24, minmax(0, 1fr)); gap: 2px; margin-top: 4px; overflow-x: auto; }
+  .hist-cell { display: block; aspect-ratio: 1; min-width: 6px; border-radius: 2px; background: var(--accent); opacity: calc(.07 + var(--v) * .93); }
+  .hist-cell.zero { background: var(--card-2); opacity: 1; }
+  .awards-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 14px 20px; }
+  .award { min-width: 0; }
+  .award-sub { margin: -4px 0 8px; font-size: 12px; }
+  tr.sel td { background: var(--accent-soft); }
 
   /* ---- forms ---- */
   .stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
@@ -556,7 +590,7 @@ e.preventDefault();var u=new URL(a.href);history.replaceState(null,'',u.pathname
 })()`;
 
 // ---- shell ---------------------------------------------------------------------
-export type PageId = 'overview' | 'challenges' | 'settings' | 'requests' | 'logs';
+export type PageId = 'overview' | 'history' | 'challenges' | 'settings' | 'requests' | 'logs' | 'database';
 
 export interface ChromeData {
   user: { username: string; avatar: string | null };
@@ -567,10 +601,12 @@ export interface ChromeData {
 const ICON = (path: string): string => `<svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${path}</svg>`;
 const NAV: { id: PageId; href: string; label: string; icon: string }[] = [
   { id: 'overview', href: '/dashboard', label: 'Overview', icon: ICON('<rect x="3" y="3" width="6" height="6" rx="1.5"/><rect x="11" y="3" width="6" height="6" rx="1.5"/><rect x="3" y="11" width="6" height="6" rx="1.5"/><rect x="11" y="11" width="6" height="6" rx="1.5"/>') },
+  { id: 'history', href: '/dashboard/history', label: 'History', icon: ICON('<circle cx="10" cy="10" r="7"/><path d="M10 6v4.2l2.6 1.6"/>') },
   { id: 'challenges', href: '/dashboard/challenges', label: 'Challenges', icon: ICON('<path d="M6.5 3.5h7v4a3.5 3.5 0 0 1-7 0z"/><path d="M6.5 5H3.5v1.2A3 3 0 0 0 6.5 9.2M13.5 5h3v1.2a3 3 0 0 1-3 3M10 11v3.5M7 17.5h6"/>') },
   { id: 'settings', href: '/dashboard/settings', label: 'Settings', icon: ICON('<path d="M3 6h7M14 6h3M3 14h3M10 14h7"/><circle cx="12" cy="6" r="2"/><circle cx="8" cy="14" r="2"/>') },
   { id: 'requests', href: '/dashboard/requests', label: 'Requests', icon: ICON('<path d="M4 4.5h12a1.5 1.5 0 0 1 1.5 1.5v6.5A1.5 1.5 0 0 1 16 14h-5.5L7 17v-3H4a1.5 1.5 0 0 1-1.5-1.5V6A1.5 1.5 0 0 1 4 4.5z"/><path d="M6.5 8h7M6.5 10.8h4"/>') },
   { id: 'logs', href: '/dashboard/logs', label: 'Logs', icon: ICON('<rect x="2.5" y="3.5" width="15" height="13" rx="2"/><path d="m6 8 2.5 2L6 12M10.5 12.5h3.5"/>') },
+  { id: 'database', href: '/dashboard/database', label: 'Database', icon: ICON('<ellipse cx="10" cy="4.5" rx="6" ry="2.5"/><path d="M4 4.5v11c0 1.4 2.7 2.5 6 2.5s6-1.1 6-2.5v-11M4 10c0 1.4 2.7 2.5 6 2.5s6-1.1 6-2.5"/>') },
 ];
 const LOGOUT_ICON = ICON('<path d="M8 3.5H5A1.5 1.5 0 0 0 3.5 5v10A1.5 1.5 0 0 0 5 16.5h3M12.5 13.5 16 10l-3.5-3.5M16 10H7.5"/>');
 
@@ -783,7 +819,7 @@ export interface ChallengesPageData {
   deploy?: DeployStatus;
 }
 
-export type ChallengeTab = 'overview' | 'progress' | 'entries' | 'activity';
+export type ChallengeTab = 'overview' | 'progress' | 'charts' | 'entries' | 'activity';
 
 /** Ranked rows of one goal. */
 export interface ChallengeGoalStanding {
@@ -796,6 +832,22 @@ export interface ChallengeEntryView {
   goal: ChallengeGoal;
 }
 
+/** One participant card on the Charts tab. */
+export interface ChallengeChartsMember {
+  userId: string;
+  name: string;
+  rank: number;
+  /** Mean share across goals, 0..1. */
+  share: number;
+}
+
+/** Daily cumulative series of every participant, one array per goal aligned to `days`. */
+export interface ChallengeChartsData {
+  days: number[];
+  byGoal: Record<number, Record<string, number[]>>;
+  members: ChallengeChartsMember[];
+}
+
 export interface ChallengeDetailData {
   challenge: Challenge;
   status: ChallengeStatus;
@@ -804,6 +856,8 @@ export interface ChallengeDetailData {
   /** Every goal with its full ranked leaderboard. */
   goals: ChallengeGoalStanding[];
   progress: { page: number; pages: number; pageSize: number; total: number };
+  /** Daily cumulative progress for the Charts tab; null on every other tab. */
+  charts: ChallengeChartsData | null;
   entries: { rows: ChallengeEntryView[]; page: number; pages: number; pageSize: number; total: number; flaggedOnly: boolean };
   events: { rows: ChallengeEvent[]; page: number; pages: number; pageSize: number; total: number };
   timezone: string;
@@ -1187,6 +1241,246 @@ export function rangeSummary(page: number, pageSize: number, shown: number, tota
   return `${fmt(from)}–${fmt(from + shown - 1)} of ${fmt(total)}`;
 }
 
+// ---- history -------------------------------------------------------------------
+export interface HistoryPeriodRow {
+  key: string;
+  label: string;
+  messages: number;
+  members: number;
+}
+
+export interface HistoryPageData {
+  kind: HistoryKind;
+  page: number;
+  pages: number;
+  pageSize: number;
+  total: number; // completed periods
+  rows: HistoryPeriodRow[]; // current page of the period list
+  selected: HistoryPeriod | null;
+  previous: HistoryPeriod | null; // older
+  next: HistoryPeriod | null; // newer
+  current: { messages: number; members: number; reactions: number; voiceMs: number } | null;
+  deltas: { messages: number | null; members: number | null; reactions: number | null; voiceMs: number | null };
+  busiestDay: { label: string; count: number } | null;
+  topUsers: UserRow[];
+  topChannels: ChannelRow[];
+  members: Members;
+  channelNames: Record<string, string>;
+  days: { label: string; count: number }[];
+  heatmap: number[][] | null;
+  /** The selected week's numbers, as used by the Discord weekly post. */
+  weekly: WeeklyStatsData | null;
+  /** The selected month's numbers, as used by the Discord monthly recap/awards. */
+  monthly: MonthlyRecapData | null;
+  trend: { key: string; label: string; messages: number }[];
+  timezone: string;
+  user: { username: string; avatar: string | null };
+  deploy?: DeployStatus;
+}
+
+/** History URL for a kind, optionally a period key and a page. Pure. */
+export function historyHref(kind: HistoryKind, key?: string, page?: number): string {
+  const q = new URLSearchParams({ kind });
+  if (key) q.set('key', key);
+  if (page && page > 1) q.set('page', String(page));
+  return `/dashboard/history?${q.toString()}`;
+}
+
+const deltaNote = (pct: number | null): string | undefined => (pct === null ? 'no previous period' : `${pct >= 0 ? '+' : ''}${pct.toFixed(1)}% vs previous`);
+
+/** KPI cards for the selected period, each with its change against the previous one. Pure. */
+export function historyKpis(d: HistoryPageData): string {
+  if (!d.current) return '';
+  const c = d.current;
+  return `<div class="kpis">${[
+    kpi(fmt(c.messages), 'Messages', deltaNote(d.deltas.messages)),
+    kpi(fmt(c.members), 'Active members', deltaNote(d.deltas.members)),
+    kpi(fmt(c.reactions), 'Reactions', deltaNote(d.deltas.reactions)),
+    kpi(c.voiceMs > 0 ? fmtDuration(c.voiceMs) : '—', 'Voice time', deltaNote(d.deltas.voiceMs)),
+    kpi(d.busiestDay ? d.busiestDay.label : '—', 'Busiest day', d.busiestDay ? `${fmt(d.busiestDay.count)} messages` : 'no messages'),
+  ].join('')}</div>`;
+}
+
+/** Inline CSS bars, one per day, tallest scaled to 100%. Pure. */
+export function dayBars(days: { label: string; count: number }[]): string {
+  if (days.length === 0) return '';
+  const max = Math.max(1, ...days.map((d) => d.count));
+  return `<div class="hist-bars" role="img" aria-label="Messages per day">${days
+    .map((d) => {
+      const pct = d.count === 0 ? 0 : Math.max(2, (d.count / max) * 100);
+      const title = `${d.label}: ${fmt(d.count)} message${d.count === 1 ? '' : 's'}`;
+      return `<div class="hist-bar" title="${escapeHtml(title)}"><span class="hist-track"><i style="height:${pct.toFixed(1)}%"></i></span><b>${escapeHtml(d.label)}</b></div>`;
+    })
+    .join('')}</div>`;
+}
+
+/** 7 x 24 weekday-by-hour grid as a theme-aware heatmap. Pure. */
+export function heatGrid(grid: number[][]): string {
+  const max = Math.max(1, ...grid.flat());
+  const names = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+  const cells: string[] = [];
+  for (let day = 0; day < 7; day++) {
+    for (let hour = 0; hour < 24; hour++) {
+      const count = grid[day]?.[hour] ?? 0;
+      const title = `${names[day]} ${String(hour).padStart(2, '0')}:00 — ${fmt(count)} message${count === 1 ? '' : 's'}`;
+      cells.push(`<i class="hist-cell${count === 0 ? ' zero' : ''}" style="--v:${(count / max).toFixed(3)}" title="${escapeHtml(title)}"></i>`);
+    }
+  }
+  return `<div class="hist-heat" role="img" aria-label="Messages by weekday and hour">${cells.join('')}</div>`;
+}
+
+export interface AwardLine {
+  name: string;
+  value: string;
+  href?: string;
+}
+
+export interface AwardGroup {
+  title: string;
+  subtitle: string;
+  lines: AwardLine[];
+}
+
+const memberName = (members: Members, id: string): string => members[id]?.name ?? id;
+const countLabel = (n: number, one: string, many: string): string => `${fmt(n)} ${n === 1 ? one : many}`;
+const WEEKDAY_LONG = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+
+/** The four weekly awards, mirroring `awardsText` in weekly.ts. Pure. */
+export function weekAwardGroups(w: WeeklyStatsData, members: Members): AwardGroup[] {
+  return [
+    { title: '🎭 Crowd pleaser', subtitle: 'most reactions per message', lines: (w.crowdPleasers ?? []).map((r) => ({ name: memberName(members, r.userId), value: `${r.ratio.toFixed(1)} per msg` })) },
+    { title: '👀 Silent spectator', subtitle: 'reacts a lot, barely talks', lines: (w.silentSpectators ?? []).map((r) => ({ name: memberName(members, r.userId), value: countLabel(r.given, 'reaction', 'reactions') })) },
+    { title: '📸 Photographer', subtitle: 'most images sent', lines: (w.photographers ?? []).map((r) => ({ name: memberName(members, r.userId), value: countLabel(r.count, 'image', 'images') })) },
+    { title: '📣 Influencer', subtitle: 'most social links', lines: (w.influencers ?? []).map((r) => ({ name: memberName(members, r.userId), value: countLabel(r.count, 'link', 'links') })) },
+  ];
+}
+
+/** The monthly awards, mirroring `awardsTexts` in monthly.ts. Pure. */
+export function monthAwardGroups(m: MonthlyRecapData, members: Members, guildId: string, channelNames: Record<string, string> = {}): AwardGroup[] {
+  const name = (id: string): string => memberName(members, id);
+  const channel = (id: string): string => channelNames[id] ? `#${channelNames[id]}` : id;
+  const message: AwardLine[] = m.topMessage
+    ? [{
+        name: name(m.topMessage.authorId),
+        value: `in ${channel(m.topMessage.channelId)} — ${countLabel(m.topMessage.count, 'reaction', 'reactions')}`,
+        href: `https://discord.com/channels/${guildId}/${m.topMessage.channelId}/${m.topMessage.messageId}`,
+      }]
+    : [];
+  return [
+    { title: '⭐ Message of the month', subtitle: 'most reactions on one message', lines: message },
+    { title: '🎭 Crowd pleaser', subtitle: 'most reactions per message', lines: m.crowdPleasers.map((r) => ({ name: name(r.userId), value: `${r.ratio.toFixed(1)} per msg` })) },
+    { title: '👀 Silent spectator', subtitle: 'reacts a lot, barely talks', lines: m.silentSpectators.map((r) => ({ name: name(r.userId), value: countLabel(r.given, 'reaction', 'reactions') })) },
+    { title: '💞 Biggest fan', subtitle: 'reacted most to one person', lines: m.biggestFans.map((r) => ({ name: `${name(r.reactorId)} → ${name(r.authorId)}`, value: fmt(r.count) })) },
+    { title: '🦉 Night owl', subtitle: 'midnight–5am', lines: m.nightOwls.map((r) => ({ name: name(r.userId), value: countLabel(r.count, 'msg', 'msgs') })) },
+    { title: '🐓 Early bird', subtitle: '5–8am', lines: m.earlyBirds.map((r) => ({ name: name(r.userId), value: countLabel(r.count, 'msg', 'msgs') })) },
+    { title: '🗣️ Conversation starter', subtitle: 'first message after 1h+ of silence', lines: m.starters.map((r) => ({ name: name(r.userId), value: countLabel(r.count, 'start', 'starts') })) },
+    { title: '🔥 Streak', subtitle: 'most days in a row', lines: m.streaks.map((r) => ({ name: name(r.userId), value: countLabel(r.days, 'day', 'days') })) },
+    { title: '🤝 Voice buddies', subtitle: 'most time in a call together', lines: m.buddies.map((r) => ({ name: `${name(r.a)} & ${name(r.b)}`, value: fmtHoursMinutes(r.ms) })) },
+    { title: '✍️ Novelist', subtitle: 'longest messages', lines: m.novelists.map((r) => ({ name: name(r.userId), value: `${r.avgWords.toFixed(1)} words/msg` })) },
+    { title: '🤏 One-word replier', subtitle: 'shortest replies', lines: m.oneWorders.map((r) => ({ name: name(r.userId), value: `${Math.round(r.share * 100)}% one-word` })) },
+    { title: '✏️ Typo king', subtitle: 'edits & deletes per message', lines: m.typoKings.map((r) => ({ name: name(r.userId), value: `${Math.round(r.rate * 100)}% edited · ${countLabel(r.edits, 'edit', 'edits')} · ${countLabel(r.deletes, 'delete', 'deletes')}` })) },
+    { title: '📸 Photographer', subtitle: 'most images sent', lines: (m.photographers ?? []).map((r) => ({ name: name(r.userId), value: countLabel(r.count, 'image', 'images') })) },
+    { title: '📣 Influencer', subtitle: 'most social links', lines: (m.influencers ?? []).map((r) => ({ name: name(r.userId), value: countLabel(r.count, 'link', 'links') })) },
+  ];
+}
+
+/** Escaped awards grid; an empty group shows a dash. Pure. */
+export function awardsGrid(groups: AwardGroup[]): string {
+  return `<div class="awards-grid">${groups.map((g) => `<div class="award"><h3 class="mini-h">${escapeHtml(g.title)}</h3><p class="muted award-sub">${escapeHtml(g.subtitle)}</p>${g.lines.length === 0 ? '<p class="muted">—</p>' : `<ul class="mini">${g.lines.map((l) => `<li><span class="name">${l.href ? `<a href="${escapeHtml(l.href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(l.name)}</a>` : escapeHtml(l.name)}</span><span class="val">${escapeHtml(l.value)}</span></li>`).join('')}</ul>`}</div>`).join('')}</div>`;
+}
+
+/** Paginated list of completed periods; the selected one is highlighted. Pure. */
+export function historyPeriodTable(d: HistoryPageData): string {
+  const noun = d.kind === 'week' ? 'weeks' : 'months';
+  if (d.rows.length === 0) return emptyState(`No completed ${noun} yet.`);
+  const rows = d.rows.map((r) => {
+    const href = historyHref(d.kind, r.key);
+    const selected = r.key === d.selected?.key;
+    return `<tr data-href="${escapeHtml(href)}"${selected ? ' class="sel"' : ''}><td><a class="row-link" href="${escapeHtml(href)}"${selected ? ' aria-current="true"' : ''}>${escapeHtml(r.label)}</a></td><td class="r">${fmt(r.messages)}</td><td class="r">${fmt(r.members)}</td></tr>`;
+  });
+  const pager = pagerHtml({
+    page: d.page,
+    pages: d.pages,
+    summary: `Showing ${rangeSummary(d.page, d.pageSize, d.rows.length, d.total)}`,
+    href: (p) => historyHref(d.kind, d.selected?.key, p),
+    label: `Completed ${noun} pages`,
+    showSingle: d.total > 0,
+  });
+  return `<div class="tbl"><table><thead><tr><th scope="col">Period</th><th scope="col" class="r">Messages</th><th scope="col" class="r">Active members</th></tr></thead><tbody>${rows.join('')}</tbody></table></div>${pager}`;
+}
+
+/** History page: completed week/month list plus the selected period, recomputed from the stats tables. */
+export function historyPage(d: HistoryPageData, now: number = Date.now()): string {
+  const noun = d.kind === 'week' ? 'weeks' : 'months';
+  const tab = (kind: HistoryKind, label: string): string =>
+    kind === d.kind
+      ? `<span class="tab" aria-current="page">${escapeHtml(label)}</span>`
+      : `<a class="tab" href="${escapeHtml(historyHref(kind))}">${escapeHtml(label)}</a>`;
+  const tabs = `<nav class="tabs" aria-label="History period">${tab('week', 'Weeks')}${tab('month', 'Months')}</nav>`;
+
+  const list = `<section class="card" aria-labelledby="h-periods"><div class="card-head"><h2 id="h-periods">Completed ${noun}</h2><span class="sub">${escapeHtml(fmt(d.total))} total</span></div>
+    <p class="card-sub">Recomputed from the recorded messages, reactions and voice sessions on every load. The current, in-progress ${d.kind} stays on Overview.</p>
+    ${historyPeriodTable(d)}
+  </section>`;
+
+  let detail = '';
+  if (d.selected && d.current) {
+    const older = d.previous
+      ? `<a class="pager-btn" href="${escapeHtml(historyHref(d.kind, d.previous.key))}">← Older</a>`
+      : '<span class="pager-btn" aria-disabled="true">← Older</span>';
+    const newer = d.next
+      ? `<a class="pager-btn" href="${escapeHtml(historyHref(d.kind, d.next.key))}">Newer →</a>`
+      : '<span class="pager-btn" aria-disabled="true">Newer →</span>';
+    const trend = d.trend.length > 0 ? `<section class="card" aria-labelledby="h-trend"><div class="card-head"><h2 id="h-trend">Last 12 ${noun}</h2><span class="sub">messages</span></div>${dayBars(d.trend.map((t) => ({ label: t.label, count: t.messages })))}</section>` : '';
+    const peaks = d.monthly ? heatmapPeaks(d.monthly.heatmap) : null;
+    const hh = (h: number): string => `${String(h).padStart(2, '0')}:00`;
+    const peakLine = peaks
+      ? `<p class="muted">Busiest day <b>${escapeHtml(WEEKDAY_LONG[peaks.busiestDay]!)}</b> · busiest hour <b>${hh(peaks.busiestHour)}</b> · peak <b>${escapeHtml(WEEKDAY_LONG[peaks.peak.day]!.slice(0, 3))} ${hh(peaks.peak.hour)}</b> (${fmt(peaks.peak.count)} msgs)</p>`
+      : '';
+    const heat = d.heatmap ? `<section class="card" aria-labelledby="h-heat"><div class="card-head"><h2 id="h-heat">When people posted</h2><span class="sub">weekday × hour</span></div>${peakLine}${heatGrid(d.heatmap)}</section>` : '';
+
+    const given = d.weekly?.topGiven ?? d.monthly?.topGiven ?? [];
+    const received = d.weekly?.topReceived ?? d.monthly?.topReceived ?? [];
+    const reactionList = (rows: { userId: string; count: number }[]): string =>
+      rows.length > 0 ? miniList(rows.map((r) => ({ label: memberName(d.members, r.userId), value: fmt(r.count) }))) : '<p class="muted">—</p>';
+    const reactionCard = `<section class="card" aria-labelledby="h-hist-react"><div class="card-head"><h2 id="h-hist-react">Reactions</h2><span class="sub">given &amp; received</span></div><div class="cols"><div><h3 class="mini-h">Given</h3>${reactionList(given)}</div><div><h3 class="mini-h">Received</h3>${reactionList(received)}</div></div></section>`;
+
+    const voice = d.weekly?.topVoice ?? d.monthly?.topVoice ?? [];
+    const voiceCard = `<section class="card" aria-labelledby="h-hist-voice"><div class="card-head"><h2 id="h-hist-voice">Voice time</h2><span class="sub">AFK excluded</span></div>${voice.length > 0 ? miniList(voice.map((r) => ({ label: memberName(d.members, r.userId), value: fmtHoursMinutes(r.ms) }))) : '<p class="muted">—</p>'}</section>`;
+
+    const awardGroups = d.weekly ? weekAwardGroups(d.weekly, d.members) : d.monthly ? monthAwardGroups(d.monthly, d.members, d.monthly.guildId, d.channelNames) : [];
+    const awards = awardGroups.length > 0
+      ? `<section class="card" aria-labelledby="h-awards"><div class="card-head"><h2 id="h-awards">Awards · ${escapeHtml(d.selected.label)}</h2><span class="sub">as posted in Discord</span></div>${awardsGrid(awardGroups)}</section>`
+      : '';
+
+    detail = `<section class="card" aria-labelledby="h-history-detail"><div class="card-head"><div><h2 id="h-history-detail">${escapeHtml(d.selected.label)}</h2><span class="sub">Completed ${d.kind}</span></div><nav class="hist-nav" aria-label="Adjacent ${noun}">${older}${newer}</nav></div>
+      ${historyKpis(d)}
+      <h3 class="hist-h">Messages per day</h3>
+      ${dayBars(d.days)}
+    </section>
+    <div class="cols">
+      <section class="card" aria-labelledby="h-hist-users"><div class="card-head"><h2 id="h-hist-users">Top members</h2><span class="sub">messages</span></div>${leaderboard(d.topUsers, d.current.messages, d.members, undefined, undefined, 'No messages.')}</section>
+      <section class="card" aria-labelledby="h-hist-channels"><div class="card-head"><h2 id="h-hist-channels">Top channels</h2><span class="sub">messages</span></div>${channelLeaderboard(d.topChannels, d.current.messages, d.channelNames, 'No messages.')}</section>
+    </div>
+    ${awards}
+    <div class="cols">${reactionCard}${voiceCard}</div>
+    ${heat}
+    ${trend}`;
+  }
+
+  return layout(
+    {
+      active: 'history',
+      title: 'History',
+      sub: '<p class="hero-sub">Every completed week and month, rebuilt on demand from the recorded stats. Nothing is snapshotted.</p>',
+      live: 'quiet',
+      body: `${tabs}${list}${detail}`,
+      now,
+    },
+    { user: d.user, deploy: d.deploy },
+  );
+}
+
 function embedPager(d: OverviewData): string {
   const { page, pages, total, pageSize } = d.embedPage;
   const href = (p: number, size: number): string => {
@@ -1272,7 +1566,7 @@ function generalForm(d: SettingsPageData): string {
     <section class="card" id="embeds" aria-labelledby="h-embedset"><div class="card-head"><h2 id="h-embedset">Link embeds</h2><span class="sub">${fmt(s.embedChannels.length)} of ${fmt(d.channels.length)} channels</span></div><p class="card-sub">Social links posted in the selected channels are converted to rich embeds.</p>
       <div class="rows">${d.channels.length === 0 ? '<div class="row block"><p class="muted">No text channels found.</p></div>' : chipRow('embedChannelsLbl', 'Channels', '', embedChips, d.channels.length > 40)}</div>
     </section>
-    <section class="card" id="leveling" aria-labelledby="h-leveling"><div class="card-head"><h2 id="h-leveling">Leveling</h2></div><p class="card-sub">Members earn a random 5–10 XP per message, at most once every 30 seconds. Every reaction has a 1% chance to win level + 1 XP (lvl 0 → 1, lvl 49 → 50). Each level needs more XP than the last.</p>
+    <section class="card" id="leveling" aria-labelledby="h-leveling"><div class="card-head"><h2 id="h-leveling">Leveling</h2></div><p class="card-sub">Members earn a random 5–10 XP per message, at most once every 30 seconds. Every reaction has a 1% chance to win level + 1 XP (lvl 0 → 1, lvl 49 → 50). Each level needs more XP than the last. On Saturdays and Sundays (guild time zone) everything doubles: 10–20 XP per message and reaction XP ×2.</p>
       <div class="rows">
         ${toggleRow('levelingEnabled', s.levelingEnabled, 'Award XP for messages and reactions', 'XP is stored permanently per member.')}
         ${row({ id: 'levelupChannel', label: 'Level-up announcements', help: 'Where level-ups are posted (e.g. #bot-testing). Silent = track XP without announcing.', control: selectEl('levelupChannel', 'levelupChannel', `<option value="">— silent —</option>${chanOpts(s.levelupChannelId)}`) })}
@@ -1359,6 +1653,7 @@ export function challengeTabs(id: number, tab: ChallengeTab): string {
   const labels: [ChallengeTab, string][] = [
     ['overview', 'Overview'],
     ['progress', 'Progress'],
+    ['charts', 'Charts'],
     ['entries', 'Entries'],
     ['activity', 'Activity'],
   ];
@@ -1612,17 +1907,11 @@ function addGoalForm(c: Challenge, goalCount: number): string {
   </details>`;
 }
 
-/** Inline admin edit/delete form of one entry. */
-function entryForm(d: ChallengeDetailData, row: ChallengeEntryView): string {
+/** Editable cells of one entry inside the batch save form. */
+function entryCells(d: ChallengeDetailData, row: ChallengeEntryView): string {
   const { entry, goal } = row;
-  return `<form method="post" action="/challenge-entry">
-    <input type="hidden" name="challengeId" value="${d.challenge.id}">
-    <input type="hidden" name="entryId" value="${entry.id}">
-    <input type="number" name="value" min="1" max="5000" value="${entry.value}" aria-label="Value for ${escapeHtml(entry.displayName)}">
-    <input type="text" name="reason" maxlength="300" placeholder="Reason (optional)" aria-label="Reason for changing ${escapeHtml(entry.displayName)}'s entry">
-    <button type="submit" name="op" value="update" class="btn ghost">Save</button>
-    <button type="submit" name="op" value="delete" class="btn ghost" onclick="return confirm('Delete this entry?')">Delete</button>
-  </form>`;
+  const name = escapeHtml(entry.displayName);
+  return `<td class="dim" data-label="Time">${escapeHtml(fmtDate(entry.createdAt, d.timezone))}</td><td data-label="Member" class="name">${name}</td><td data-label="Goal">${escapeHtml(goalName(goal))}</td><td data-label="Value"><input type="number" name="value_${entry.id}" min="1" max="${MAX_SET_VALUE}" step="1" inputmode="numeric" value="${entry.value}" aria-label="Value for ${name}"></td><td data-label="Review">${entry.flagged ? '<span class="badge error">Flagged</span>' : '<span class="badge">OK</span>'}</td><td data-label="Reason"><input type="text" name="reason_${entry.id}" maxlength="300" placeholder="Reason (optional)" aria-label="Reason for changing ${name}'s entry"></td><td data-label="Delete"><label class="check"><input type="checkbox" name="del_${entry.id}" value="1" data-entry-remove aria-label="Delete ${name}'s entry"> Delete</label></td>`;
 }
 
 /** One challenge: overview goals, per-goal progress, manual entries and the event log. */
@@ -1670,7 +1959,7 @@ export function challengeDetailPage(d: ChallengeDetailData, now: number = Date.n
   const goalCards = d.goals
     .map(
       ({ goal, rows }) =>
-        `<h3 class="group-h" id="h-goal-${goal.id}">${escapeHtml(goalHeading(goal))}</h3>${progressTable(rows.slice(0, 3), goal.metric, goal.target, 'No participants yet.')}${
+        `<h3 class="group-h" id="h-goal-${goal.id}">${escapeHtml(goalHeading(goal))}</h3>${progressTable(rows, goal.metric, goal.target, 'No participants yet.')}${
           d.status !== 'ended' && isManualMetric(goal.metric) ? goalScoringForm(c, goal) : ''
         }`,
     )
@@ -1701,16 +1990,60 @@ export function challengeDetailPage(d: ChallengeDetailData, now: number = Date.n
     .join('');
   const progress = `<h2 id="h-progress">Progress</h2>${progressGoals || emptyState('No goals yet.')}${progressPager}`;
 
-  const entryRows = d.entries.rows
-    .map(
-      ({ entry, goal }) =>
-        `<tr><td class="dim" data-label="Time">${escapeHtml(fmtDate(entry.createdAt, d.timezone))}</td><td data-label="Member" class="name">${escapeHtml(entry.displayName)}</td><td data-label="Goal">${escapeHtml(goalName(goal))}</td><td data-label="Value">${escapeHtml(formatChallengeValue(goal.metric, entry.value))}</td><td data-label="Review">${entry.flagged ? '<span class="badge error">Flagged</span>' : '<span class="badge">OK</span>'}</td><td data-label="Admin">${entryForm(d, { entry, goal })}</td></tr>`,
-    )
+  const chartsPager = pagerHtml({
+    page: d.progress.page,
+    pages: d.progress.pages,
+    summary: `Showing ${rangeSummary(d.progress.page, d.progress.pageSize, Math.min(d.progress.pageSize, Math.max(0, d.progress.total - (d.progress.page - 1) * d.progress.pageSize)), d.progress.total)}`,
+    href: (p) => `${challengeHref(c.id, 'charts', p)}#h-charts`,
+    label: 'Charts pages',
+    showSingle: d.progress.total > 0,
+  });
+  const chartDays = d.charts?.days ?? [];
+  const startLabel = chartDays.length > 0 ? dayLabel(chartDays[0]!) : '';
+  const endLabel = chartDays.length > 0 ? dayLabel(chartDays[chartDays.length - 1]!) : '';
+  const chartMembers = d.charts ? d.charts.members.slice((d.progress.page - 1) * d.progress.pageSize, d.progress.page * d.progress.pageSize) : [];
+  const chartCards = chartMembers
+    .map((m) => {
+      const goalCharts = d.goals
+        .map(({ goal }) => {
+          const values = d.charts?.byGoal[goal.id]?.[m.userId] ?? chartDays.map(() => 0);
+          return progressChartSvg(values, {
+            title: goalName(goal),
+            target: goalTargetValue(goal),
+            startLabel,
+            endLabel,
+            format: (value) => formatChallengeValue(goal.metric, value),
+          });
+        })
+        .join('');
+      return `<section class="chart-card" aria-label="Chart for ${escapeHtml(m.name)}"><div class="chart-card-head"><b>#${m.rank} ${escapeHtml(m.name)}</b><span class="muted">${escapeHtml(`${Math.round(m.share * 100)}% overall`)}</span></div>${
+        goalCharts || '<p class="muted">No goals yet.</p>'
+      }</section>`;
+    })
     .join('');
+  const chartsEmpty = !d.charts
+    ? 'Charts are not available.'
+    : chartDays.length === 0
+      ? 'Charts appear once the challenge starts.'
+      : d.charts.members.length === 0
+        ? 'No participants yet.'
+        : 'No goals yet.';
+  const charts = `<h2 id="h-charts">Charts</h2>
+    <p class="card-sub">Cumulative progress for each participant over the UTC challenge days. A dashed line marks each goal's target.</p>
+    ${chartCards ? `<div class="chart-grid">${chartCards}</div>` : emptyState(chartsEmpty)}
+    ${chartsPager}`;
+
+  const entryRows = d.entries.rows.map((row) => `<tr>${entryCells(d, row)}</tr>`).join('');
   const entriesTable =
     entryRows.length === 0
       ? emptyState(d.entries.flaggedOnly ? 'No flagged entries.' : 'No entries yet.')
-      : `<div class="tbl"><table><thead><tr><th scope="col">Time</th><th scope="col">Member</th><th scope="col">Goal</th><th scope="col">Value</th><th scope="col">Review</th><th scope="col">Admin</th></tr></thead><tbody>${entryRows}</tbody></table></div>`;
+      : `<form method="post" action="/challenge-entry">
+    <input type="hidden" name="challengeId" value="${c.id}">
+    <input type="hidden" name="page" value="${d.entries.page}">
+    <input type="hidden" name="flagged" value="${d.entries.flaggedOnly ? '1' : '0'}">
+    <div class="tbl"><table><thead><tr><th scope="col">Time</th><th scope="col">Member</th><th scope="col">Goal</th><th scope="col">Value</th><th scope="col">Review</th><th scope="col">Reason</th><th scope="col">Delete</th></tr></thead><tbody>${entryRows}</tbody></table></div>
+    <div class="savebar"><span class="muted">Edits on this page are saved together.</span><button type="submit" onclick="return !document.querySelectorAll('input[data-entry-remove]:checked').length || confirm('Delete the checked entries? Value edits on this page are saved too.')">Save changes</button></div>
+  </form>`;
   const entryFilters = ([false, true] as const)
     .map((flagged) => {
       const label = flagged ? 'Flagged only' : 'All entries';
@@ -1730,7 +2063,7 @@ export function challengeDetailPage(d: ChallengeDetailData, now: number = Date.n
       <p class="muted"><a href="/dashboard/challenges">← All challenges</a></p>
       ${challengeTabs(c.id, d.tab)}
       ${d.flash ? `<div class="flash" role="${d.flash.kind === 'error' ? 'alert' : 'status'}">${escapeHtml(d.flash.message)}</div>` : ''}
-      ${d.tab === 'progress' ? progress : d.tab === 'entries' ? entries : d.tab === 'activity' ? activity : overview}
+      ${d.tab === 'progress' ? progress : d.tab === 'charts' ? charts : d.tab === 'entries' ? entries : d.tab === 'activity' ? activity : overview}
     </section>
     ${d.flash ? CLEAR_CHALLENGE_FLASH_SCRIPT : ''}`;
   return layout(
@@ -1877,6 +2210,110 @@ export function logsPage(d: LogsPageData, now: number = Date.now()): string {
     ${region('live-logs', parts)}
   </section>`;
   return layout({ active: 'logs', title: 'Logs', sub: '<p class="hero-sub">What the bot printed to its console, newest first.</p>', live: 'status', body, now }, { user: d.user, deploy: d.deploy });
+}
+
+// ---- database ---------------------------------------------------------------------
+export interface DatabasePageData {
+  stats: DbStats;
+  tables: DbTableStats[];
+  /** Selected table, null when none is chosen. */
+  table: string | null;
+  columns: DbColumnInfo[];
+  rows: Record<string, unknown>[];
+  page: number;
+  pages: number;
+  pageSize: number;
+  /** Rows in the selected table, all pages. */
+  total: number;
+  user: { username: string; avatar: string | null };
+  deploy?: DeployStatus;
+  flash?: PageFlash;
+}
+
+/** Link to the Database page for a table; page 1 and the default size are omitted. */
+export function databaseHref(table: string | null, page = 1, size = DEFAULT_PAGE_SIZE): string {
+  const q = new URLSearchParams();
+  if (table) q.set('table', table);
+  if (page > 1) q.set('page', String(page));
+  if (size !== DEFAULT_PAGE_SIZE) q.set('size', String(size));
+  const qs = q.toString();
+  return `/dashboard/database${qs ? '?' + qs : ''}`;
+}
+
+/** "1.20 MB" for a byte count; null (size unavailable) is a dash. */
+function dbSizeLabel(bytes: number | null): string {
+  if (bytes === null) return '—';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / 1024 / 1024).toFixed(2)} MB`;
+}
+
+/** How a raw SQLite value is shown in the table browser. Pure. */
+export function formatDbValue(v: unknown): string {
+  if (v === null || v === undefined) return '—';
+  if (typeof v === 'string') return v.length > 120 ? `${v.slice(0, 120)}…` : v;
+  if (v instanceof Uint8Array) return `<blob ${v.byteLength} bytes>`;
+  return String(v);
+}
+
+/** Columns whose values are masked in the browser (`web_sessions.access_token`). */
+export function isSensitiveColumn(table: string | null, column: string): boolean {
+  return table === 'web_sessions' && column === 'access_token';
+}
+
+/** Regions of the Database page, keyed by element id. Pure. */
+export function databaseParts(d: DatabasePageData): Record<string, string> {
+  const s = d.stats;
+  const stats = `<div class="kpis six">${[
+    kpi(dbSizeLabel(s.fileBytes), 'Database file', `${fmt(s.fileBytes)} bytes`),
+    kpi(dbSizeLabel(s.walBytes), 'WAL file', s.walBytes > 0 ? 'Write-ahead log' : 'Idle / checkpointed'),
+    kpi(fmt(s.pageCount), 'Pages', `${dbSizeLabel(s.pageSize)} each`),
+    kpi(fmt(s.freelistPages), 'Free pages', s.pageCount > 0 ? `${((s.freelistPages / s.pageCount) * 100).toFixed(1)}% of pages` : '—'),
+    kpi(fmt(s.tables.length), 'Tables', `${fmt(s.indexes)} indexes`),
+    kpi(s.journalMode, 'Journal mode', 'SQLite'),
+  ].join('')}</div>`;
+  const tableRows = d.tables.map(
+    (t) => `<tr><td><a href="${escapeHtml(databaseHref(t.name))}"${t.name === d.table ? ' aria-current="page"' : ''}>${escapeHtml(t.name)}</a></td><td class="r">${fmt(t.rows)}</td><td class="r dim">${dbSizeLabel(t.bytes)}</td></tr>`,
+  );
+  const tables = `<div class="tbl"><table><thead><tr><th scope="col">Table</th><th scope="col" class="r">Rows</th><th scope="col" class="r">Size</th></tr></thead><tbody>${tableRows.join('')}</tbody></table></div>`;
+  const schema =
+    d.table && d.columns.length > 0
+      ? `<div class="tbl"><table><thead><tr><th scope="col">Column</th><th scope="col">Type</th><th scope="col">Not null</th><th scope="col">Primary key</th></tr></thead><tbody>${d.columns
+          .map((c) => `<tr><td>${escapeHtml(c.name)}</td><td class="dim">${escapeHtml(c.type || '—')}</td><td class="dim">${c.notNull ? 'yes' : '—'}</td><td class="dim">${c.pk ? 'yes' : '—'}</td></tr>`)
+          .join('')}</tbody></table></div>`
+      : emptyState('Select a table to see its schema.');
+  const pager = pagerHtml({
+    page: d.page,
+    pages: d.pages,
+    summary: `Showing ${rangeSummary(d.page, d.pageSize, d.rows.length, d.total)}`,
+    href: (p) => databaseHref(d.table, p, d.pageSize) + '#h-db-rows',
+    label: 'Table row pages',
+    showSingle: true,
+    size: { current: d.pageSize, href: (size) => databaseHref(d.table, 1, size) + '#h-db-rows' },
+  });
+  const rows =
+    d.table && d.columns.length > 0
+      ? `<div class="tbl"><table><thead><tr>${d.columns.map((c) => `<th scope="col">${escapeHtml(c.name)}</th>`).join('')}</tr></thead><tbody>${d.rows
+          .map((row) => `<tr>${d.columns.map((c) => `<td>${isSensitiveColumn(d.table, c.name) ? '••••' : escapeHtml(formatDbValue(row[c.name]))}</td>`).join('')}</tr>`)
+          .join('')}</tbody></table></div>${d.total === 0 ? '' : pager}`
+      : emptyState(d.table ? 'This table has no columns.' : 'Select a table to browse its rows.');
+  return { 'live-db-stats': stats, 'live-db-tables': tables, 'live-db-schema': schema, 'live-db-rows': rows };
+}
+
+export function databasePage(d: DatabasePageData, now: number = Date.now()): string {
+  const parts = databaseParts(d);
+  const hiddenTable = d.table ? `<input type="hidden" name="table" value="${escapeHtml(d.table)}">` : '';
+  const action = (name: 'vacuum' | 'optimize' | 'checkpoint', label: string, note: string): string =>
+    `<li><span class="name">${label}<br><small class="muted">${note}</small></span><form method="post" action="/database-maintenance">${hiddenTable}<input type="hidden" name="action" value="${name}"><button class="btn ghost" type="submit">Run</button></form></li>`;
+  const body = `${actionFlashHtml(d.flash)}
+  <section class="card" aria-labelledby="h-db-stats"><div class="card-head"><h2 id="h-db-stats">Storage</h2><span class="sub">live SQLite database</span></div>${parts['live-db-stats']}</section>
+  <section class="card" aria-labelledby="h-db-tables"><div class="card-head"><h2 id="h-db-tables">Tables</h2><span class="sub">${fmt(d.tables.length)} total</span></div>${parts['live-db-tables']}</section>
+  <section class="card" aria-labelledby="h-db-schema"><div class="card-head"><h2 id="h-db-schema">Schema${d.table ? ` · ${escapeHtml(d.table)}` : ''}</h2></div>${parts['live-db-schema']}</section>
+  <section class="card" aria-labelledby="h-db-rows"><div class="card-head"><h2 id="h-db-rows">Rows${d.table ? ` · ${escapeHtml(d.table)}` : ''}</h2><span class="sub">${d.table ? `${fmt(d.total)} rows` : 'read-only'}</span></div>${parts['live-db-rows']}</section>
+  <section class="card" aria-labelledby="h-db-maint"><div class="card-head"><h2 id="h-db-maint">Maintenance</h2><span class="sub">the browser is read-only</span></div>
+    <ul class="mini">${action('optimize', 'Optimize', 'Update query-planner statistics.')}${action('checkpoint', 'Checkpoint WAL', 'Fold the write-ahead log back into the database file.')}${action('vacuum', 'Vacuum', 'Rebuild the file and reclaim free pages.')}<li><span class="name">Backup<br><small class="muted">Download a consistent snapshot of the database.</small></span><a class="btn ghost" href="/dashboard/database/backup">Download</a></li></ul>
+  </section>`;
+  return layout({ active: 'database', title: 'Database', sub: '<p class="hero-sub">Row counts, storage use and a read-only browser for every table.</p>', live: 'quiet', body, now }, { user: d.user, deploy: d.deploy });
 }
 
 // ---- chats + feature requests -----------------------------------------------------

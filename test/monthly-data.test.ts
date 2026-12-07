@@ -52,6 +52,7 @@ section("monthly recap data layer");
   );
   check('messageActivity: NULL words come back as null', act[2]!.words === null && act[4]!.words === null && act[1]!.words === 0);
   check('countActiveMembers: distinct authors, exclusive end, guild scoped', mdb.countActiveMembers(MG, M0, M1) === 3 && mdb.countActiveMembers(MG, M0 - 1, M1 + 1) === 4 && mdb.countActiveMembers(MG, M0, M0 + 3) === 2 && mdb.countActiveMembers('nobody', M0, M1) === 0);
+  check('firstMessageTs: oldest message per guild, null with no history', mdb.firstMessageTs(MG) === M0 - 1 && mdb.firstMessageTs('other-monthly-guild') === M0 && mdb.firstMessageTs('nobody') === null);
 
   // voice: closed inside, closed overlapping start, open, closed outside, closed ending exactly at from
   mdb.recordVoiceState(MG, 'v1', 'vc1', M0 + 100);

@@ -6,8 +6,10 @@ import { steamLevelColors, totalXpForLevel } from '../src/levels.js';
 import { currentWeekBounds, lastWeekBounds } from '../src/stats.js';
 import { PUSHUP_FLAG_THRESHOLD } from '../src/challenges/form.js';
 import { ALL_STORES } from '../src/freegames/types.js';
-import { builderSection, challengeDetailPage, challengeMetaGrid, challengesPage, challengeTabs, chromeParts, CLOUDS_URL, dashboardPage, deployPill, emojiGlyph, emojiHref, emojiList, emojiSection, errorPage, faviconSvg, fmtAgo, channelLeaderboard, healthPills, leaderboard, levelBar, LIVE_SCRIPT, loginPage, logsPage, logsParts, medalFor, overviewHref, overviewParts, parseExpand, pickEmoji, settingsPage, toggleExpand, weekTabs, youSection, type ChallengeDetailData, type ChallengesPageData, type EmojiSectionData, type OverviewData, type SettingsPageData } from '../src/web/views.js';
-import { pagerHtml, rangeSummary } from '../src/web/views.js';
+import { builderSection, challengeDetailPage, challengeMetaGrid, challengesPage, challengeTabs, chromeParts, CLOUDS_URL, dashboardPage, deployPill, emojiGlyph, emojiHref, emojiList, emojiSection, errorPage, faviconSvg, fmtAgo, channelLeaderboard, awardsGrid, healthPills, historyHref, historyPage, leaderboard, levelBar, LIVE_SCRIPT, loginPage, monthAwardGroups, weekAwardGroups, logsPage, logsParts, medalFor, overviewHref, overviewParts, parseExpand, pickEmoji, settingsPage, toggleExpand, weekTabs, youSection, type ChallengeDetailData, type ChallengesPageData, type EmojiSectionData, type HistoryPageData, type OverviewData, type SettingsPageData } from '../src/web/views.js';
+import { pagerHtml, rangeSummary, databaseHref, databasePage, formatDbValue, isSensitiveColumn } from '../src/web/views.js';
+import { deltaPercent, historyPeriod, historyPeriods } from '../src/history.js';
+import { bucketPoints, challengeDays, cumulativeSeries, dayIndex, intervalsToDaily, progressChartSvg } from '../src/challenges/series.js';
 
 const now = Date.now();
 
@@ -198,6 +200,140 @@ section("userRank and dashboard views");
     { total: 100, timezone: 'UTC', channelNames: {}, username: 'Nine' },
   );
   check('youSection: no level row without xp', !youNoXp.includes('levelrow') && !youNoXp.includes('progressbar'));
+section("history: completed periods, deltas, page");
+  {
+    const HN = Date.UTC(2026, 11, 3, 12); // Thursday 3 Dec 2026
+    const weeks = historyPeriods('week', 'UTC', Date.UTC(2026, 10, 4), HN); // history starts Wed 4 Nov
+    check(
+      'historyPeriods weeks: completed only, newest first, partial oldest period',
+      weeks.map((p) => p.key).join() === '2026-11-23,2026-11-16,2026-11-09,2026-11-02' &&
+        weeks[0]!.label === '23 Nov – 29 Nov 2026' && weeks[0]!.short === '23 Nov' && weeks[3]!.key === '2026-11-02',
+      JSON.stringify(weeks),
+    );
+    const months = historyPeriods('month', 'UTC', Date.UTC(2026, 8, 15), HN);
+    check(
+      'historyPeriods months: completed only, newest first, partial oldest month',
+      months.map((p) => p.key).join() === '2026-11,2026-10,2026-09' && months[0]!.label === 'November 2026' && months[0]!.short.replace(/[’']/g, '') === 'Nov 26',
+      JSON.stringify(months),
+    );
+    check(
+      'historyPeriods: empty with no data or when data starts in the current period',
+      historyPeriods('week', 'UTC', null, HN).length === 0 &&
+        historyPeriods('week', 'UTC', Date.UTC(2026, 11, 1), HN).length === 0 &&
+        historyPeriods('month', 'UTC', Date.UTC(2026, 11, 1), HN).length === 0,
+    );
+    check(
+      'historyPeriod: real Monday only, completed only, valid month only',
+      historyPeriod('week', 'UTC', '2026-11-23', HN)?.label === '23 Nov – 29 Nov 2026' &&
+        historyPeriod('week', 'UTC', '2026-11-24', HN) === null &&
+        historyPeriod('week', 'UTC', '2026-13-01', HN) === null &&
+        historyPeriod('week', 'UTC', '2026-11-30', HN) === null &&
+        historyPeriod('month', 'UTC', '2026-11', HN)?.label === 'November 2026' &&
+        historyPeriod('month', 'UTC', '2026-12', HN) === null &&
+        historyPeriod('month', 'UTC', '2026-13', HN) === null,
+    );
+    check('deltaPercent: percent change, null without a baseline', deltaPercent(150, 100) === 50 && deltaPercent(50, 100) === -50 && deltaPercent(1, 0) === null && deltaPercent(0, 0) === null);
+    check('historyHref: kind, key and page', historyHref('week') === '/dashboard/history?kind=week' && historyHref('month', '2026-11', 2) === '/dashboard/history?kind=month&key=2026-11&page=2' && historyHref('week', '2026-11-23', 1) === '/dashboard/history?kind=week&key=2026-11-23');
+
+    const selected = historyPeriod('week', 'UTC', '2026-11-23', HN);
+    const histData: HistoryPageData = {
+      kind: 'week', page: 2, pages: 3, pageSize: 20, total: 41,
+      rows: [{ key: '2026-11-23', label: '23 Nov – 29 Nov 2026', messages: 120, members: 6 }],
+      selected,
+      previous: historyPeriod('week', 'UTC', '2026-11-16', HN),
+      next: null,
+      current: { messages: 120, members: 6, reactions: 30, voiceMs: 5 * 3_600_000 },
+      deltas: { messages: 20, members: null, reactions: -10, voiceMs: 0 },
+      busiestDay: { label: 'Sat 28', count: 40 },
+      topUsers: [{ userId: 'u<1>', messages: 120 }],
+      topChannels: [{ channelId: 'c1', count: 90 }],
+      members: { 'u<1>': { name: '<b>evil</b>', avatar: null } },
+      channelNames: { c1: 'gen<eral>' },
+      days: Array.from({ length: 7 }, (_, i) => ({ label: `D${i}`, count: i * 5 })),
+      heatmap: null,
+      weekly: {
+        week: { start: selected!.start, end: selected!.end, key: selected!.key },
+        timeZone: 'UTC', weekTotal: 120, weekReactions: 30, activeMembers: 6, total: 500,
+        topMessagers: [], xpByUser: {}, topChannels: [], topGiven: [], topReceived: [], perDay: [],
+        crowdPleasers: [{ userId: 'u<1>', messages: 120, received: 30, given: 5, ratio: 2.5 }],
+        silentSpectators: [{ userId: 'u<1>', messages: 3, received: 1, given: 9 }],
+        photographers: [{ userId: 'u<1>', count: 3 }],
+        influencers: [{ userId: 'u<1>', count: 2 }],
+        topVoice: [{ userId: 'u<1>', ms: 90 * 60_000 }],
+        guildIconUrl: null,
+      },
+      monthly: null,
+      trend: [{ key: '2026-11-23', label: '23 Nov', messages: 120 }],
+      timezone: 'UTC',
+      user: { username: 'Two', avatar: null },
+    };
+    const hHtml = historyPage(histData, HN);
+    check(
+      'historyPage: nav active, period links, pager and adjacent navigation',
+      hHtml.includes('href="/dashboard/history" aria-current="page"') &&
+        hHtml.includes('/dashboard/history?kind=week&amp;key=2026-11-23') &&
+        hHtml.includes('/dashboard/history?kind=month') &&
+        hHtml.includes('Page 2 of 3') && hHtml.includes('page=3') &&
+        hHtml.includes('href="/dashboard/history?kind=week&amp;key=2026-11-16">← Older</a>') &&
+        hHtml.includes('<span class="pager-btn" aria-disabled="true">Newer →</span>'),
+    );
+    check(
+      'historyPage: names and labels escaped, KPIs and bars rendered',
+      hHtml.includes('&lt;b&gt;evil&lt;/b&gt;') && !hHtml.includes('<b>evil</b>') && hHtml.includes('gen&lt;eral&gt;') &&
+        hHtml.includes('+20.0% vs previous') && hHtml.includes('no previous period') && hHtml.includes('Sat 28') &&
+        (hHtml.match(/class="hist-bar"/g) ?? []).length === 8,
+    );
+    check(
+      'historyPage: week detail shows the four awards with escaped names',
+      hHtml.includes('Awards · 23 Nov – 29 Nov 2026') && ['🎭 Crowd pleaser', '👀 Silent spectator', '📸 Photographer', '📣 Influencer'].every((t) => hHtml.includes(t)) &&
+        hHtml.includes('2.5 per msg') && hHtml.includes('&lt;b&gt;evil&lt;/b&gt;') && !hHtml.includes('<b>evil</b>'),
+    );
+    const grid = Array.from({ length: 7 }, () => new Array<number>(24).fill(0));
+    grid[0]![10] = 5;
+    const monthData: NonNullable<HistoryPageData['monthly']> = {
+      guildId: 'G', month: { start: Date.UTC(2026, 10, 1), end: Date.UTC(2026, 11, 1), key: '2026-11' }, timeZone: 'UTC',
+      monthTotal: 120, monthReactions: 30, activeMembers: 6, voiceMs: 3_600_000, total: 400,
+      topMessagers: [], xpByUser: {}, topChannels: [], topGiven: [{ userId: 'u<1>', count: 5 }], topReceived: [], topVoice: [{ userId: 'u<1>', ms: 3_600_000 }], perDay: [], heatmap: grid,
+      topMessage: { messageId: 'm1', channelId: 'c1', authorId: 'u<1>', count: 7 },
+      crowdPleasers: [], silentSpectators: [], biggestFans: [], nightOwls: [], earlyBirds: [], starters: [], streaks: [], buddies: [], novelists: [], oneWorders: [], typoKings: [], photographers: [], influencers: [], guildIconUrl: null,
+    };
+    const monthHtml = historyPage(
+      {
+        ...histData, kind: 'month', page: 1, pages: 1, total: 1, rows: [], selected: historyPeriod('month', 'UTC', '2026-11', HN),
+        previous: null, next: null, weekly: null, monthly: monthData, heatmap: grid, days: Array.from({ length: 30 }, (_, i) => ({ label: String(i + 1), count: i })), trend: [],
+      },
+      HN,
+    );
+    check(
+      'historyPage: month heatmap has 168 cells and the month tab is active',
+      (monthHtml.match(/class="hist-cell/g) ?? []).length === 168 &&
+        monthHtml.includes('<span class="tab" aria-current="page">Months</span>') &&
+        monthHtml.includes('November 2026') && monthHtml.includes('weekday × hour'),
+    );
+    check(
+      'historyPage: month detail shows Message of the month, its jump link and the award heading',
+      monthHtml.includes('Awards · November 2026') && monthHtml.includes('Message of the month') &&
+        monthHtml.includes('https://discord.com/channels/G/c1/m1') && monthHtml.includes('Busiest day'),
+    );
+
+    const weekGroups = weekAwardGroups(histData.weekly!, { 'u<1>': { name: '<b>evil</b>', avatar: null } });
+    const weekGrid = awardsGrid(weekGroups);
+    check(
+      'weekAwardGroups/awardsGrid: four titled groups, formatted values, escaped names',
+      weekGroups.length === 4 && weekGroups.every((g) => g.lines.length === 1) && weekGrid.includes('2.5 per msg') &&
+        weekGrid.includes('9 reactions') && weekGrid.includes('3 images') && weekGrid.includes('2 links') &&
+        weekGrid.includes('&lt;b&gt;evil&lt;/b&gt;') && !weekGrid.includes('<b>evil</b>'),
+    );
+    const monthGroups = monthAwardGroups(monthData, { 'u<1>': { name: '<b>evil</b>', avatar: null } }, 'G');
+    const monthGrid = awardsGrid(monthGroups);
+    check(
+      'monthAwardGroups/awardsGrid: all award groups, jump link, dash for empty groups',
+      monthGroups.length === 14 && monthGrid.includes('https://discord.com/channels/G/c1/m1') && monthGrid.includes('Message of the month') &&
+        monthGrid.includes('&lt;b&gt;evil&lt;/b&gt;') && (monthGrid.match(/—/g) ?? []).length >= 13,
+    );
+    check('awardsGrid: an empty group shows a dash', awardsGrid([{ title: 'Empty', subtitle: 'nothing', lines: [] }]).includes('—'));
+  }
+
 section("dashboard shell, settings page, favicon, deployment pill");
   const T = 1_800_000_000_000;
   const emptyYouData = { allRank: null, currentWeekRank: null, lastWeekRank: null, xp: null, stats: { userId: 'u2', messages: 0, firstTs: null, lastTs: null }, reactions: { given: 0, received: 0 }, voice: { totalMs: 0, sessions: 0 }, activityMs: 0, topActivities: [], topVoice: [], emojiGiven: [], emojiReceived: [], nowPlaying: [], inVoice: null };
@@ -464,15 +600,56 @@ section("dashboard shell, settings page, favicon, deployment pill");
     chStep3NoTarget.includes('Squats · <b>no target</b>') && chStep3NoTarget.includes('<input type="hidden" name="target" value="0">'),
   );
 
+  const serDay = 86_400_000;
+  const serStart = Date.UTC(2027, 0, 5);
+  const serD0 = dayIndex(serStart);
+  check(
+    'challengeDays: clips at now, includes the whole end day once ended, empty before the start',
+    JSON.stringify(challengeDays(serStart, serStart + 3 * serDay, serStart + serDay + 3_600_000)) === JSON.stringify([serD0, serD0 + 1]) &&
+      challengeDays(serStart, serStart + 3 * serDay, serStart - 1).length === 0 &&
+      JSON.stringify(challengeDays(serStart, serStart + 3 * serDay, serStart + 10 * serDay)) === JSON.stringify([serD0, serD0 + 1, serD0 + 2]),
+  );
+  const serPoints = [
+    { userId: 'u1', ts: serStart + 1, value: 5 },
+    { userId: 'u1', ts: serStart + 2, value: 7 },
+    { userId: 'u1', ts: serStart + serDay + 1, value: 2 },
+    { userId: 'u2', ts: serStart, value: 4 },
+  ];
+  const serSum = bucketPoints(serPoints, 'sum');
+  const serMax = bucketPoints(serPoints, 'max');
+  check('bucketPoints: sums every set per user and UTC day, or keeps the best one', serSum.u1?.[serD0] === 12 && serSum.u1?.[serD0 + 1] === 2 && serSum.u2?.[serD0] === 4 && serMax.u1?.[serD0] === 7 && serMax.u1?.[serD0 + 1] === 2);
+  const serSplit = intervalsToDaily(
+    [
+      { userId: 'u1', start: serStart + 20 * 3_600_000, end: serStart + 26 * 3_600_000 },
+      { userId: 'u2', start: serStart - 5 * 3_600_000, end: serStart + 3_600_000 },
+    ],
+    serStart,
+    serStart + 2 * serDay,
+  );
+  check('intervalsToDaily: splits sessions at UTC midnights and clips them to the window', serSplit.u1?.[serD0] === 4 * 3_600_000 && serSplit.u1?.[serD0 + 1] === 2 * 3_600_000 && serSplit.u2?.[serD0] === 3_600_000);
+  const serCum = cumulativeSeries(serSum, [serD0, serD0 + 1, serD0 + 2], 'sum');
+  const serCumMax = cumulativeSeries(serMax, [serD0, serD0 + 1, serD0 + 2], 'max');
+  check(
+    'cumulativeSeries: running totals aligned to the challenge days',
+    JSON.stringify(serCum.u1) === JSON.stringify([12, 14, 14]) && JSON.stringify(serCum.u2) === JSON.stringify([4, 4, 4]) &&
+      JSON.stringify(serCumMax.u1) === JSON.stringify([7, 7, 7]) && Object.keys(serCum).length === 2,
+  );
+  const serSvg = progressChartSvg([0, 5, 12], { title: 'Ana <x>', target: 10, startLabel: '1 <Dec>', endLabel: '3 Dec', format: (v) => String(v) });
+  check(
+    'progressChartSvg: area, line, dashed target, escaped text and an accessible label',
+    serSvg.includes('class="ch-line"') && serSvg.includes('class="ch-area"') && serSvg.includes('class="ch-target"') && serSvg.includes('stroke-dasharray') &&
+      serSvg.includes('role="img"') && serSvg.includes('Ana &lt;x&gt;') && serSvg.includes('1 &lt;Dec&gt;') && !serSvg.includes('Ana <x>') &&
+      serSvg.includes('12 / 10') && !progressChartSvg([1, 2], { title: 'No target', target: 0, startLabel: 'a', endLabel: 'b', format: (v) => String(v) }).includes('ch-target'),
+  );
   const chDetail: ChallengeDetailData = {
     challenge: { id: 7, guildId: G, name: 'Skelce <x>', description: 'Do konca leta.', metric: 'messages', activityName: null, label: null, target: 500, startsAt: T - 1000, endsAt: T + 86_400_000, channelId: 'c1', messageId: 'm', threadId: null, rewardRoleId: 'r1', status: 'active', createdBy: 'admin <a>', createdAt: T, endedAt: null },
     status: 'active',
     tab: 'overview',
-    joined: 2,
+    joined: 4,
     goals: [
       {
         goal: { id: 11, challengeId: 7, metric: 'messages', activityName: null, label: null, target: 500, aggregation: 'sum', position: 0, createdAt: T },
-        rows: [{ userId: 'u1', name: 'Ana <x>', value: 120, rank: 1 }, { userId: 'u2', name: 'Bojan', value: 0, rank: 2 }],
+        rows: [{ userId: 'u1', name: 'Ana <x>', value: 120, rank: 1 }, { userId: 'u2', name: 'Bojan', value: 0, rank: 2 }, { userId: 'u3', name: 'Cena', value: 5, rank: 3 }, { userId: 'u4', name: 'David <y>', value: 0, rank: 4 }],
       },
       {
         goal: { id: 12, challengeId: 7, metric: 'pushups', activityName: null, label: null, target: 100, aggregation: 'max', position: 1, createdAt: T },
@@ -484,6 +661,18 @@ section("dashboard shell, settings page, favicon, deployment pill");
       },
     ],
     progress: { page: 1, pages: 2, pageSize: 10, total: 12 },
+    charts: {
+      days: [dayIndex(T - 1000), dayIndex(T - 1000) + 1],
+      byGoal: {
+        11: { u1: [10, 120], u2: [0, 0] },
+        12: { u1: [0, 80] },
+        13: { u1: [40, 40] },
+      },
+      members: [
+        { userId: 'u2', name: 'Bojan', rank: 2, share: 0.1 },
+        { userId: 'u1', name: 'Ana <x>', rank: 1, share: 0.8 },
+      ],
+    },
     entries: {
       rows: [
         { entry: { id: 9, challengeId: 7, goalId: 12, userId: 'u1', displayName: 'Ana <x>', value: 120, flagged: true, createdAt: T }, goal: { id: 12, challengeId: 7, metric: 'pushups', activityName: null, label: null, target: 100, aggregation: 'max', position: 1, createdAt: T } },
@@ -518,7 +707,7 @@ section("dashboard shell, settings page, favicon, deployment pill");
     'challengeDetailPage: tabs with aria-current, per-goal overview, escaped names, actions, flash script',
     chDet.includes('aria-label="Challenge sections"') && chDet.includes('<span class="tab" aria-current="page">Overview</span>') &&
       chDet.includes('href="/dashboard/challenges/7?tab=progress"') && chDet.includes('href="/dashboard/challenges/7?tab=entries"') && chDet.includes('href="/dashboard/challenges/7?tab=activity"') &&
-      chDet.includes('Goal standings') && chDet.includes('Messages') && chDet.includes('Push-ups') && chDet.includes('Ana &lt;x&gt;') && chDet.includes('120 / 500') && chDet.includes('120 / 100') &&
+      chDet.includes('Goal standings') && chDet.includes('Messages') && chDet.includes('Push-ups') && chDet.includes('Ana &lt;x&gt;') && chDet.includes('David &lt;y&gt;') && chDet.includes('120 / 500') && chDet.includes('120 / 100') &&
       chDet.includes('class="ch-meta"') && (chDet.match(/<dt>/g) ?? []).length === 8 &&
       chDet.includes('@Champ') && chDet.includes('action="/challenge-reward"') && chDet.includes('id="challengeRewardRole"') &&
       chDet.includes('action="/challenge-goal-add"') && chDet.includes('id="challengeGoalMetric"') && chDet.includes('id="challengeGoalLabel"') && chDet.includes('Admin &lt;a&gt;') && chDet.includes('#general') &&
@@ -552,15 +741,28 @@ section("dashboard shell, settings page, favicon, deployment pill");
       (chProg.match(/target 500/g) ?? []).length === 1 && (chProg.match(/target 100/g) ?? []).length === 1 &&
       chProg.includes('120 / 500') && chProg.includes('Page 1 of 2') && chProg.includes('Next'),
   );
+  const chCharts = challengeDetailPage({ ...chDetail, tab: 'charts' }, T);
+  check(
+    'challengeDetailPage: charts tab renders one SVG per member goal, escaped names, target line and pager',
+    chCharts.includes('<span class="tab" aria-current="page">Charts</span>') && chCharts.includes('id="h-charts"') &&
+      chCharts.includes('class="chart-card"') && chCharts.includes('Ana &lt;x&gt;') && !chCharts.includes('Ana <x>') &&
+      chCharts.includes('80% overall') && chCharts.includes('class="ch-line"') && chCharts.includes('class="ch-area"') && chCharts.includes('class="ch-target"') &&
+      chCharts.includes('stroke-dasharray="5 4"') && chCharts.includes('role="img"') && chCharts.includes('aria-label="Messages') &&
+      chCharts.includes('href="/dashboard/challenges/7?tab=charts&amp;page=2#h-charts"') && chCharts.includes('Page 1 of 2'),
+  );
+  const chChartsEmpty = challengeDetailPage({ ...chDetail, tab: 'charts', charts: { days: [dayIndex(T)], byGoal: {}, members: [] } }, T);
+  check('challengeDetailPage: charts tab empty state', chChartsEmpty.includes('id="h-charts"') && chChartsEmpty.includes('No participants yet.') && !chChartsEmpty.includes('class="chart-card"'));
   const chEntries = challengeDetailPage({ ...chDetail, tab: 'entries' }, T);
   check('challenge entries tab: flagged sets count and the threshold comes from the constant', chEntries.includes(`above ${PUSHUP_FLAG_THRESHOLD}`) && chEntries.includes('still count towards the leaderboard until an admin corrects or deletes them'));
   check('challenge overview shows the creator display name, escaped', chDet.includes('Admin &lt;a&gt;'));
   check(
-    'challengeDetailPage: entries tab shows flagged badge and escaped admin edit/delete form',
+    'challengeDetailPage: entries tab is one batch form with a single Save changes button',
     chEntries.includes('<span class="tab" aria-current="page">Entries</span>') && chEntries.includes('id="h-entries"') && chEntries.includes('All entries') &&
       chEntries.includes('href="/dashboard/challenges/7?tab=entries&amp;flagged=1"') && chEntries.includes('Flagged') && chEntries.includes('Ana &lt;x&gt;') &&
-      chEntries.includes('action="/challenge-entry"') && chEntries.includes('name="entryId" value="9"') && chEntries.includes('name="value" min="1" max="5000" value="120"') &&
-      chEntries.includes('name="reason" maxlength="300"') && chEntries.includes('value="delete"') && !chEntries.includes('Ana <x>'),
+      (chEntries.match(/action="\/challenge-entry"/g) ?? []).length === 1 &&
+      chEntries.includes('name="value_9" min="1" max="5000" step="1" inputmode="numeric" value="120"') && chEntries.includes('name="reason_9" maxlength="300"') &&
+      chEntries.includes('name="del_9" value="1" data-entry-remove') && chEntries.includes('name="page" value="1"') && chEntries.includes('name="flagged" value="0"') &&
+      chEntries.includes('Save changes') && !chEntries.includes('value="update"') && !chEntries.includes('value="delete"') && !chEntries.includes('Ana <x>'),
   );
   const chAct = challengeDetailPage({ ...chDetail, tab: 'activity' }, T);
   check(
@@ -618,6 +820,34 @@ section("dashboard shell, settings page, favicon, deployment pill");
   check('loginPage / errorPage: auth card on the cloud background, escaped, no chrome or polling', loginHtml.includes('class="sky"') && loginHtml.includes(CLOUDS_URL) && loginHtml.includes('<img class="mark" src="/bot-avatar" width="56" height="56" alt="">') && loginHtml.includes('href="https://discord.com/oauth2/authorize?a=1&amp;b=&quot;2&quot;"') && !loginHtml.includes('class="chrome"') && !loginHtml.includes(LIVE_SCRIPT) && errorPage('no <b>').includes('no &lt;b&gt;') && errorPage('x').includes('href="/login"'));
   check('LIVE_SCRIPT: polls the live endpoint, handles 401 and failures, safe to inline', LIVE_SCRIPT.includes("'/dashboard/live?'") && LIVE_SCRIPT.includes('15000') && LIVE_SCRIPT.includes('r.status===401') && LIVE_SCRIPT.includes('Reconnecting') && LIVE_SCRIPT.includes('Session expired') && LIVE_SCRIPT.includes('visibilitychange') && !LIVE_SCRIPT.includes('</script'));
 
+}
+
+section("database page: stats, table browsing helpers and rendering");
+{
+  const ddir = tempDir('bojan-dbpage-');
+  const pdb = new BotDatabase(join(ddir, 'page.db'));
+  pdb.recordMessage('g', 'c', 'u', 1, 'm1', 1);
+  pdb.recordMessage('g', 'c', 'u', 2, 'm2', 1);
+  pdb.saveWebSession({ sid: 's1', userId: 'u', username: 'u', avatar: '', accessToken: 'secret-token', createdAt: 1, expiresAt: 2 });
+  pdb.setState('html', '<script>alert(1)</script>');
+  const stats = pdb.dbStats();
+  check(
+    'dbStats: messages count, file bytes, page size and tables',
+    stats.tables.find((t) => t.name === 'messages')?.rows === 2 && stats.fileBytes > 0 && stats.pageSize > 0 && stats.pageCount > 0 && stats.journalMode.length > 0 && stats.tables.some((t) => t.name === 'web_sessions'),
+    JSON.stringify(stats),
+  );
+  check('dbTable: unknown tables are rejected', pdb.dbTable('nope') === null);
+  check('dbTableRows: paging works, unknown names return no rows', pdb.dbTableRows('messages', 2, 0).length === 2 && pdb.dbTableRows('messages', 1, 1).length === 1 && pdb.dbTableRows('nope', 2, 0).length === 0);
+  check('dbMaintenance: optimize succeeds, unknown actions fail', pdb.dbMaintenance('optimize').ok && !pdb.dbMaintenance('drop' as never).ok);
+  check('databaseHref: table/page/size params', databaseHref('messages') === '/dashboard/database?table=messages' && databaseHref('messages', 2, 50) === '/dashboard/database?table=messages&page=2&size=50' && databaseHref(null) === '/dashboard/database');
+  check('formatDbValue: null, truncation, blob and numbers', formatDbValue(null) === '—' && formatDbValue('x'.repeat(200)).length === 121 && formatDbValue(new Uint8Array([1, 2])) === '<blob 2 bytes>' && formatDbValue(0) === '0');
+  check('isSensitiveColumn: only web_sessions.access_token', isSensitiveColumn('web_sessions', 'access_token') && !isSensitiveColumn('web_sessions', 'sid') && !isSensitiveColumn('messages', 'access_token'));
+  const web = pdb.dbTable('web_sessions')!;
+  const webHtml = databasePage({ stats, tables: stats.tables, table: 'web_sessions', columns: web.columns, rows: pdb.dbTableRows('web_sessions', 10, 0), page: 1, pages: 2, pageSize: 10, total: 11, user: { username: 'Admin', avatar: null } });
+  const state = pdb.dbTable('bot_state')!;
+  const stateHtml = databasePage({ stats, tables: stats.tables, table: 'bot_state', columns: state.columns, rows: pdb.dbTableRows('bot_state', 10, 0), page: 1, pages: 1, pageSize: 10, total: 1, user: { username: 'Admin', avatar: null } });
+  check('databasePage: masks tokens, renders the pager and escaped cells', webHtml.includes('••••') && !webHtml.includes('secret-token') && webHtml.includes('Page 1 of 2') && webHtml.includes('id="h-db-tables"') && stateHtml.includes('&lt;script&gt;alert(1)&lt;/script&gt;') && !stateHtml.includes('<script>alert(1)</script>'));
+  pdb.close();
 }
 
 runChecks("dashboard views");

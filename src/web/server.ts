@@ -1,15 +1,19 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { readFileSync, unlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { Hono, type Context, type Next } from 'hono';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { serve } from '@hono/node-server';
 import { ChannelType, PermissionFlagsBits, type Client, type ForumChannel, type SendableChannels } from 'discord.js';
-import type { BotDatabase, ChallengeFilter, ChallengeSort, Settings, WebSessionRow } from '../db.js';
+import type { BotDatabase, ChallengeFilter, ChallengeSort, DbMaintenanceAction, Settings, WebSessionRow } from '../db.js';
 import { config } from '../config.js';
-import { currentWeekBounds, lastWeekBounds, startOfDay, weekRangeLabel } from '../stats.js';
-import { challengeDetailPage, challengesPage, chromeParts, dashboardPage, errorPage, faviconSvg, loginPage, logsPage, logsParts, overviewParts, parsePageSize, pickEmoji, requestsPage, requestsParts, sessionPage, sessionParts, settingsPage, type ChallengeDetailData, type ChallengesPageData, type ChallengeTab, type ExpandToken, type LogsPageData, type OverviewData, type PageFlash, type RequestsPageData, type SessionPageData, type SettingsPageData, LB_CAP, LB_LIMIT, parseExpand } from './views.js';
+import { currentWeekBounds, daySeries, lastWeekBounds, monthDaySeries, startOfDay, weekRangeLabel } from '../stats.js';
+import { deltaPercent, historyPeriod, historyPeriods, type HistoryKind } from '../history.js';
+import { voiceTotalMs } from '../recap.js';
+import { challengeDetailPage, challengesPage, chromeParts, dashboardPage, databasePage, errorPage, faviconSvg, historyPage, loginPage, logsPage, logsParts, overviewParts, parsePageSize, pickEmoji, requestsPage, requestsParts, sessionPage, sessionParts, settingsPage, type ChallengeChartsData, type ChallengeDetailData, type ChallengesPageData, type ChallengeTab, type DatabasePageData, type ExpandToken, type HistoryPageData, type LogsPageData, type OverviewData, type PageFlash, type RequestsPageData, type SessionPageData, type SettingsPageData, LB_CAP, LB_LIMIT, parseExpand } from './views.js';
 import { cachedDeployments, dokployEnabled, fetchDeployments, type DeployResult, type DeployStatus, type DokployConfig } from '../dokploy.js';
-import { postMonthlyRecap, postWeeklyStats } from '../scheduler.js';
+import { gatherMonthlyData, gatherWeeklyData, postMonthlyRecap, postWeeklyStats } from '../scheduler.js';
 import { announceEverywhere } from '../freegames/actions.js';
 import { createReplayGuard, FREESTUFF_COMPAT_DATE, handleFreeStuffWebhook } from '../freegames/freestuff.js';
 import { parseFreeForm } from '../freegames/form.js';
@@ -19,7 +23,8 @@ import type { BuilderRunner } from '../builder/runner.js';
 import { OpenCodeAgent, probeAgent, type AgentStatus } from '../builder/opencode.js';
 import { fetchTranscript } from '../builder/transcript.js';
 import { buildColorMessage, COLOR_MARKER, sortColorRoles } from '../colors.js';
-import { challengeStatus, challengeWindow, emptyDraft, entryChangeError, formatChallengeTarget, goalScoringError, MAX_CHALLENGE_GOALS, MAX_SET_VALUE, parseEntryValue, rewardRoleError, parseGoal, parseWizardStep, rankProgress, shouldFlagEntry, type ChallengeDraft, type ChallengeWizardStep } from '../challenges/form.js';
+import { challengeStatus, challengeWindow, emptyDraft, entryChangeError, formatChallengeTarget, goalScoringError, MAX_CHALLENGE_GOALS, MAX_SET_VALUE, parseEntryEdits, parseEntryValue, rewardRoleError, parseGoal, parseWizardStep, rankProgress, overallRankProgress, shouldFlagEntry, type ChallengeDraft, type ChallengeWizardStep, type EntryEdit } from '../challenges/form.js';
+import { bucketPoints, challengeDays, cumulativeSeries, intervalsToDaily } from '../challenges/series.js';
 import { createAndPostChallenge, finalizeChallenge, isForumChannelType, refreshChallengeCard } from '../challenges/actions.js';
 import { parseNudgeText } from '../challenges/nudge.js';
 import { aggregationLabel, goalName, isChallengeAggregation, isManualMetric } from '../challenges/types.js';
@@ -573,6 +578,120 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
     };
   };
 
+  const HISTORY_PAGE_SIZE = 20;
+
+  // Completed weeks/months are recomputed from the message/reaction/voice tables on every load;
+  // the current period is not offered here (it lives on Overview).
+  const loadHistory = (session: Session, q: { kind: string | undefined; key: string | undefined; page: string | undefined }, deploy: DeployStatus): HistoryPageData => {
+    const guild = client.guilds.cache.get(config.guildId);
+    const settings = db.getSettings(config.guildId);
+    const timezone = settings.timezone;
+    const kind: HistoryKind = q.kind === 'month' ? 'month' : 'week';
+    const now = Date.now();
+    const all = historyPeriods(kind, timezone, db.firstMessageTs(config.guildId), now);
+    const total = all.length;
+    const pages = Math.max(1, Math.ceil(total / HISTORY_PAGE_SIZE));
+    const page = parsePage(q.page, pages);
+    const selected = (q.key ? historyPeriod(kind, timezone, q.key, now) : null) ?? all[0] ?? null;
+    const index = selected ? all.findIndex((p) => p.key === selected.key) : -1;
+    const previous = index >= 0 ? all[index + 1] ?? null : null;
+    const next = index > 0 ? all[index - 1] ?? null : null;
+
+    const offset = (page - 1) * HISTORY_PAGE_SIZE;
+    const rows: HistoryPageData['rows'] = all.slice(offset, offset + HISTORY_PAGE_SIZE).map((p) => ({
+      key: p.key,
+      label: p.label,
+      messages: db.countMessages(config.guildId, p.start, p.end),
+      members: db.countActiveMembers(config.guildId, p.start, p.end),
+    }));
+
+    const members: HistoryPageData['members'] = {};
+    const channelNames: Record<string, string> = {};
+    const deltas: HistoryPageData['deltas'] = { messages: null, members: null, reactions: null, voiceMs: null };
+    let current: HistoryPageData['current'] = null;
+    let busiestDay: HistoryPageData['busiestDay'] = null;
+    let topUsers: HistoryPageData['topUsers'] = [];
+    let topChannels: HistoryPageData['topChannels'] = [];
+    let days: HistoryPageData['days'] = [];
+    let heatmap: HistoryPageData['heatmap'] = null;
+    let weekly: HistoryPageData['weekly'] = null;
+    let monthly: HistoryPageData['monthly'] = null;
+    const trend: HistoryPageData['trend'] = [];
+
+    if (selected) {
+      const periodStats = (p: { start: number; end: number }): NonNullable<HistoryPageData['current']> => ({
+        messages: db.countMessages(config.guildId, p.start, p.end),
+        members: db.countActiveMembers(config.guildId, p.start, p.end),
+        reactions: db.countReactions(config.guildId, p.start, p.end),
+        voiceMs: voiceTotalMs(db.voiceSessionsInRange(config.guildId, p.start, p.end, now), p.start, p.end, guild?.afkChannelId),
+      });
+      current = periodStats(selected);
+      if (previous) {
+        const prev = periodStats(previous);
+        deltas.messages = deltaPercent(current.messages, prev.messages);
+        deltas.members = deltaPercent(current.members, prev.members);
+        deltas.reactions = deltaPercent(current.reactions, prev.reactions);
+        deltas.voiceMs = deltaPercent(current.voiceMs, prev.voiceMs);
+      }
+      const series = kind === 'week' ? daySeries({ start: selected.start, end: selected.end, key: selected.key }, timezone) : monthDaySeries({ start: selected.start, end: selected.end, key: selected.key });
+      const counts = new Map(db.messageCountsPerDay(config.guildId, selected.start, selected.end, timezone).map((d) => [d.day, d.count]));
+      days = series.map((s) => ({ label: s.label, count: counts.get(s.key) ?? 0 }));
+      for (const day of days) if (day.count > 0 && (!busiestDay || day.count > busiestDay.count)) busiestDay = day;
+      topUsers = db.topUsers(config.guildId, 5, selected.start, selected.end);
+      topChannels = db.topChannels(config.guildId, selected.start, selected.end, 5);
+      const guildPick = guild ?? { id: config.guildId, afkChannelId: null, iconURL: () => null };
+      if (kind === 'week') weekly = gatherWeeklyData(guildPick, db, settings, selected, new Date(now));
+      else {
+        monthly = gatherMonthlyData(guildPick, db, settings, selected, new Date(now));
+        heatmap = monthly.heatmap;
+      }
+      for (const p of all.slice(0, 12).reverse()) trend.push({ key: p.key, label: p.short, messages: db.countMessages(config.guildId, p.start, p.end) });
+
+      const memberIds = new Set<string>(topUsers.map((u) => u.userId));
+      const addIds = (...ids: string[]): void => { for (const id of ids) memberIds.add(id); };
+      if (weekly) {
+        addIds(...weekly.topMessagers.map((r) => r.userId));
+        addIds(...weekly.topGiven.map((r) => r.userId), ...weekly.topReceived.map((r) => r.userId));
+        addIds(...(weekly.crowdPleasers ?? []).map((r) => r.userId), ...(weekly.silentSpectators ?? []).map((r) => r.userId));
+        addIds(...(weekly.photographers ?? []).map((r) => r.userId), ...(weekly.influencers ?? []).map((r) => r.userId));
+        addIds(...(weekly.topVoice ?? []).map((r) => r.userId));
+      }
+      if (monthly) {
+        addIds(...monthly.topMessagers.map((r) => r.userId));
+        addIds(...monthly.topGiven.map((r) => r.userId), ...monthly.topReceived.map((r) => r.userId));
+        addIds(...monthly.crowdPleasers.map((r) => r.userId), ...monthly.silentSpectators.map((r) => r.userId));
+        addIds(...monthly.biggestFans.flatMap((r) => [r.reactorId, r.authorId]));
+        addIds(...monthly.nightOwls.map((r) => r.userId), ...monthly.earlyBirds.map((r) => r.userId));
+        addIds(...monthly.starters.map((r) => r.userId), ...monthly.streaks.map((r) => r.userId));
+        addIds(...monthly.buddies.flatMap((r) => [r.a, r.b]));
+        addIds(...monthly.novelists.map((r) => r.userId), ...monthly.oneWorders.map((r) => r.userId));
+        addIds(...monthly.typoKings.map((r) => r.userId));
+        addIds(...(monthly.photographers ?? []).map((r) => r.userId), ...(monthly.influencers ?? []).map((r) => r.userId));
+        addIds(...monthly.topVoice.map((r) => r.userId));
+        if (monthly.topMessage) addIds(monthly.topMessage.authorId);
+      }
+      for (const id of memberIds) {
+        const m = guild?.members.cache.get(id);
+        const u = m?.user ?? client.users.cache.get(id);
+        if (m) members[id] = { name: m.displayName, avatar: m.displayAvatarURL({ size: 64 }) };
+        else if (u) members[id] = { name: u.displayName, avatar: u.displayAvatarURL({ size: 64 }) };
+      }
+      for (const row of topChannels) {
+        const name = guild?.channels.cache.get(row.channelId)?.name;
+        if (name) channelNames[row.channelId] = name;
+      }
+      if (monthly?.topMessage) {
+        const name = guild?.channels.cache.get(monthly.topMessage.channelId)?.name;
+        if (name) channelNames[monthly.topMessage.channelId] = name;
+      }
+    }
+
+    return {
+      kind, page, pages, pageSize: HISTORY_PAGE_SIZE, total, rows, selected, previous, next, current, deltas, busiestDay, topUsers, topChannels,
+      members, channelNames, days, heatmap, weekly, monthly, trend, timezone, user: { username: session.username, avatar: session.avatar }, deploy,
+    };
+  };
+
   const loadLogs = (session: Session, q: { level: string | undefined; tag: string | undefined; page: string | undefined; size?: string | undefined }, deploy: DeployStatus): LogsPageData => {
     const level = q.level === 'warn' || q.level === 'error' ? q.level : 'all';
     const tag = q.tag?.trim().slice(0, 64) || null;
@@ -590,6 +709,30 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
       pageSize,
       total,
       timezone: db.getSettings(config.guildId).timezone,
+      user: { username: session.username, avatar: session.avatar },
+      deploy,
+    };
+  };
+
+  const loadDatabase = (session: Session, q: { table?: string | undefined; page?: string | undefined; size?: string | undefined }, deploy: DeployStatus): DatabasePageData => {
+    const stats = db.dbStats();
+    const wanted = q.table?.slice(0, 128) ?? null;
+    const table = wanted && stats.tables.some((t) => t.name === wanted) ? wanted : null;
+    const detail = table ? db.dbTable(table) : null;
+    const total = detail?.rows ?? 0;
+    const pageSize = parsePageSize(q.size);
+    const pages = Math.max(1, Math.ceil(total / pageSize));
+    const page = parsePage(q.page, pages);
+    return {
+      stats,
+      tables: stats.tables,
+      table,
+      columns: detail?.columns ?? [],
+      rows: table ? db.dbTableRows(table, pageSize, (page - 1) * pageSize) : [],
+      page,
+      pages,
+      pageSize,
+      total,
       user: { username: session.username, avatar: session.avatar },
       deploy,
     };
@@ -651,6 +794,11 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
     return c.html(dashboardPage(loadOverview(c.get('session'), { week: c.req.query('week'), embedsPage: c.req.query('embedsPage'), embedsSize: c.req.query('embedsSize'), emoji: c.req.query('emoji'), all: c.req.query('all'), expand: c.req.query('expand'), deploy })));
   });
 
+  app.get('/dashboard/history', requireAdmin, async (c) => {
+    const deploy = await deployStatus(DEPLOY_PAGE_WAIT_MS);
+    return c.html(historyPage(loadHistory(c.get('session'), { kind: c.req.query('kind'), key: c.req.query('key'), page: c.req.query('page') }, deploy)));
+  });
+
   // Old Emojis page: the section now lives on the Overview.
   app.get('/dashboard/emojis', requireAdmin, (c) => {
     const q = new URLSearchParams();
@@ -682,9 +830,11 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
         const data = await loadSession(session, c.req.query('id') ?? '', undefined, deploy);
         return data ? c.json({ parts: sessionParts(data) }) : c.json({ error: 'not found' }, 404);
       }
+      case 'history':
       case 'settings':
       case 'challenges':
-        return c.json({ parts: chromeParts(deploy) }); // forms are never refreshed
+      case 'database':
+        return c.json({ parts: chromeParts(deploy) }); // static pages; only the shell chip refreshes
       default:
         return c.json({ error: 'unknown view' }, 400);
     }
@@ -749,10 +899,12 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
     const participants = db.challengeParticipants(challenge.id);
     const names = new Map(participants.map((p) => [p.userId, p.displayName]));
     const goals = db.challengeGoals(challenge.id);
+    const totalsByGoal: Record<number, Record<string, number>> = {};
     const goalsWithRows = goals.map((goal) => {
       const totals = isManualMetric(goal.metric)
         ? db.challengeEntryTotals(goal.id, challenge.startsAt, challenge.endsAt, goal.aggregation)
         : db.challengeTotals(challenge.guildId, goal.metric, goal.activityName, challenge.startsAt, challenge.endsAt, now);
+      totalsByGoal[goal.id] = totals;
       return { goal, rows: rankProgress(participants, totals).map((r) => ({ ...r, name: names.get(r.userId) ?? r.userId })) };
     });
     const pageSize = parsePageSize(q.size);
@@ -772,7 +924,31 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
     const eventTotal = db.countChallengeEvents(challenge.id);
     const eventPages = Math.max(1, Math.ceil(eventTotal / pageSize));
     const eventPage = parsePage(q.page, eventPages);
-    const tab: ChallengeTab = q.tab === 'progress' || q.tab === 'entries' || q.tab === 'activity' ? q.tab : 'overview';
+    const tab: ChallengeTab = q.tab === 'progress' || q.tab === 'charts' || q.tab === 'entries' || q.tab === 'activity' ? q.tab : 'overview';
+    let charts: ChallengeChartsData | null = null;
+    if (tab === 'charts') {
+      const days = challengeDays(challenge.startsAt, challenge.endsAt, now);
+      const byGoal: Record<number, Record<string, number[]>> = {};
+      for (const goal of goals) {
+        const aggregation = isManualMetric(goal.metric) ? goal.aggregation : 'sum';
+        let buckets;
+        if (isManualMetric(goal.metric)) {
+          buckets = bucketPoints(db.challengeEntryRows(goal.id, challenge.startsAt, challenge.endsAt), aggregation);
+        } else if (goal.metric === 'messages' || goal.metric === 'reactions') {
+          buckets = bucketPoints(db.challengeDailyCounts(challenge.guildId, goal.metric, challenge.startsAt, challenge.endsAt), 'sum');
+        } else if (goal.metric === 'voice' || goal.metric === 'activity') {
+          buckets = intervalsToDaily(db.challengeSessions(challenge.guildId, goal.metric, goal.activityName, challenge.startsAt, challenge.endsAt, now), challenge.startsAt, challenge.endsAt);
+        } else {
+          buckets = {};
+        }
+        byGoal[goal.id] = cumulativeSeries(buckets, days, aggregation);
+      }
+      charts = {
+        days,
+        byGoal,
+        members: overallRankProgress(participants, goals, totalsByGoal).map((r) => ({ ...r, name: names.get(r.userId) ?? r.userId })),
+      };
+    }
     const guild = client.guilds.cache.get(config.guildId);
     return {
       challenge,
@@ -781,6 +957,7 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
       joined: participants.length,
       goals: goalsWithRows,
       progress: { page: progressPage, pages: progressPages, pageSize, total: participants.length },
+      charts,
       entries: { rows: entryRows, page: entryPage, pages: entryPages, pageSize, total: entryTotal, flaggedOnly },
       events: { rows: db.challengeEvents(challenge.id, pageSize, (eventPage - 1) * pageSize), page: eventPage, pages: eventPages, pageSize, total: eventTotal },
       timezone: db.getSettings(config.guildId).timezone,
@@ -1030,47 +1207,85 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
   app.post('/challenge-entry', requireAdmin, async (c) => {
     const form = await c.req.parseBody();
     const challengeId = Number(typeof form.challengeId === 'string' ? form.challengeId : '');
-    const entryId = Number(typeof form.entryId === 'string' ? form.entryId : '');
     const challenge = Number.isSafeInteger(challengeId) ? db.getChallenge(challengeId) : null;
-    const entry = Number.isSafeInteger(entryId) ? db.getChallengeEntry(entryId) : null;
-    if (!challenge || challenge.guildId !== config.guildId || !entry || entry.challengeId !== challenge.id) {
-      return c.redirect(`/dashboard/challenges?challengeError=${encodeURIComponent('Entry not found.')}`);
+    if (!challenge || challenge.guildId !== config.guildId) {
+      return c.redirect(`/dashboard/challenges?challengeError=${encodeURIComponent('Challenge not found.')}`);
     }
-    const goal = db.getChallengeGoal(entry.goalId);
-    if (!goal || goal.challengeId !== challenge.id) {
-      return c.redirect(`/dashboard/challenges/${challenge.id}?tab=entries&challengeError=${encodeURIComponent('Entry not found.')}`);
+    const page = Math.max(1, Number.parseInt(typeof form.page === 'string' ? form.page : '', 10) || 1);
+    const flaggedOnly = form.flagged === '1';
+    const redirect = (params: { updated?: string; error?: string }) => {
+      const q = new URLSearchParams({ tab: 'entries' });
+      if (page > 1) q.set('page', String(page));
+      if (flaggedOnly) q.set('flagged', '1');
+      if (params.updated) q.set('challengeUpdated', params.updated);
+      if (params.error) q.set('challengeError', params.error);
+      return c.redirect(`/dashboard/challenges/${challenge.id}?${q.toString()}`);
+    };
+
+    const edits = parseEntryEdits(form);
+    if (edits.length === 0) return redirect({ error: 'No changes to save.' });
+
+    // Only entries of this challenge and its goals may be touched.
+    const rows: { edit: EntryEdit; entry: NonNullable<ReturnType<BotDatabase['getChallengeEntry']>>; goal: NonNullable<ReturnType<BotDatabase['getChallengeGoal']>> }[] = [];
+    for (const edit of edits) {
+      const entry = db.getChallengeEntry(edit.entryId);
+      if (!entry || entry.challengeId !== challenge.id) continue;
+      const goal = db.getChallengeGoal(entry.goalId);
+      if (!goal || goal.challengeId !== challenge.id) continue;
+      rows.push({ edit, entry, goal });
     }
+    if (rows.length === 0) return redirect({ error: 'Entry not found.' });
+
+    // Pass 1: validate every changed value before writing anything.
+    const invalid: string[] = [];
+    const changes: { entry: (typeof rows)[number]['entry']; goal: (typeof rows)[number]['goal']; value: number; reason: string }[] = [];
+    for (const { edit, entry, goal } of rows) {
+      if (edit.remove) continue;
+      const value = parseEntryValue(edit.value);
+      if (value === null) {
+        invalid.push(entry.displayName);
+      } else if (value !== entry.value) {
+        changes.push({ entry, goal, value, reason: edit.reason });
+      }
+    }
+    if (invalid.length > 0) {
+      return redirect({ error: `The value must be a whole number between 1 and ${MAX_SET_VALUE}: ${[...new Set(invalid)].join(', ')}.` });
+    }
+
     const session = c.get('session');
     const now = Date.now();
     const closedError = entryChangeError(challengeStatus(challenge, now));
-    if (closedError) return c.redirect(`/dashboard/challenges/${challenge.id}?tab=entries&challengeError=${encodeURIComponent(closedError)}`);
-    const reason = (typeof form.reason === 'string' ? form.reason : '').trim().slice(0, 300);
-    const reasonText = reason ? ` · reason: ${reason}` : '';
-    const op = typeof form.op === 'string' ? form.op : '';
-    if (op === 'delete') {
-      db.deleteChallengeEntry(entry.id);
-      db.addChallengeEvent({ challengeId: challenge.id, ts: now, kind: 'entry_deleted', actorId: session.userId, actorName: session.username, detail: `${entry.displayName}: ${entry.value}${reasonText}` });
+    if (closedError) return redirect({ error: closedError });
+    let saved = 0;
+    let deleted = 0;
+    for (const { edit, entry } of rows) {
+      if (edit.remove) {
+        if (db.deleteChallengeEntry(entry.id)) {
+          deleted += 1;
+          db.addChallengeEvent({ challengeId: challenge.id, ts: now, kind: 'entry_deleted', actorId: session.userId, actorName: session.username, detail: `${entry.displayName}: ${entry.value}${edit.reason ? ` · reason: ${edit.reason}` : ''}` });
+        }
+        continue;
+      }
+    }
+    for (const { entry, goal, value, reason } of changes) {
+      const flagged = shouldFlagEntry(goal.metric, value);
+      db.updateChallengeEntry(entry.id, value, flagged);
+      saved += 1;
+      db.addChallengeEvent({
+        challengeId: challenge.id,
+        ts: now,
+        kind: 'entry_edited',
+        actorId: session.userId,
+        actorName: session.username,
+        detail: `${entry.displayName}: ${entry.value} → ${value}${flagged ? ' · flagged for review' : ''}${reason ? ` · reason: ${reason}` : ''}`,
+      });
+    }
+    if (saved + deleted > 0) {
       await refreshChallengeCard(client, db, challenge, now);
-      console.log(`[web] challenge #${challenge.id} entry #${entry.id} deleted by ${session.username}`);
-      return c.redirect(`/dashboard/challenges/${challenge.id}?tab=entries&challengeUpdated=${encodeURIComponent('Entry deleted.')}`);
+      console.log(`[web] challenge #${challenge.id} batch entries: ${saved} saved, ${deleted} deleted by ${session.username}`);
+      return redirect({ updated: `${saved} entries saved, ${deleted} deleted.` });
     }
-    const value = parseEntryValue(typeof form.value === 'string' ? form.value : '');
-    if (value === null) {
-      return c.redirect(`/dashboard/challenges/${challenge.id}?tab=entries&challengeError=${encodeURIComponent(`The value must be a whole number between 1 and ${MAX_SET_VALUE}.`)}`);
-    }
-    const flagged = shouldFlagEntry(goal.metric, value);
-    db.updateChallengeEntry(entry.id, value, flagged);
-    db.addChallengeEvent({
-      challengeId: challenge.id,
-      ts: now,
-      kind: 'entry_edited',
-      actorId: session.userId,
-      actorName: session.username,
-      detail: `${entry.displayName}: ${entry.value} → ${value}${flagged ? ' · flagged for review' : ''}${reasonText}`,
-    });
-    await refreshChallengeCard(client, db, challenge, now);
-    console.log(`[web] challenge #${challenge.id} entry #${entry.id} edited by ${session.username}`);
-    return c.redirect(`/dashboard/challenges/${challenge.id}?tab=entries&challengeUpdated=${encodeURIComponent('Entry updated.')}`);
+    return redirect({ error: 'No changes to save.' });
   });
 
   app.post('/challenge-end', requireAdmin, async (c) => {
@@ -1108,6 +1323,60 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
 
   app.get('/dashboard/logs', requireAdmin, async (c) => {
     return c.html(logsPage(loadLogs(c.get('session'), { level: c.req.query('level'), tag: c.req.query('tag'), page: c.req.query('page'), size: c.req.query('size') }, await deployStatus(DEPLOY_PAGE_WAIT_MS))));
+  });
+
+  // Database: read-only table browser, whitelisted maintenance actions and a snapshot
+  // download. Flash messages ride on ?done= / ?error= like the other pages.
+  const databaseFlash = (c: Context): PageFlash | undefined => {
+    const error = c.req.query('error');
+    if (error) return { kind: 'error', text: error.slice(0, 300) };
+    const done = c.req.query('done');
+    if (done === 'vacuum' || done === 'optimize' || done === 'checkpoint') return { kind: 'ok', text: `Database maintenance finished: ${done}.` };
+    return undefined;
+  };
+  const databaseBack = (table: string | null, qs: string): string => `/dashboard/database?${qs}${table ? `&table=${encodeURIComponent(table)}` : ''}#h-database`;
+
+  app.get('/dashboard/database', requireAdmin, async (c) => {
+    const deploy = await deployStatus(DEPLOY_PAGE_WAIT_MS);
+    return c.html(databasePage({ ...loadDatabase(c.get('session'), { table: c.req.query('table'), page: c.req.query('page'), size: c.req.query('size') }, deploy), flash: databaseFlash(c) }));
+  });
+
+  app.get('/dashboard/database/backup', requireAdmin, (c) => {
+    const file = join(tmpdir(), `bojan-backup-${randomBytes(8).toString('hex')}.db`);
+    try {
+      db.backupTo(file);
+      const bytes = readFileSync(file);
+      const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
+      return c.body(new Uint8Array(bytes).buffer as ArrayBuffer, 200, {
+        'content-type': 'application/vnd.sqlite3',
+        'content-disposition': `attachment; filename="bojan-${stamp}.db"`,
+        'cache-control': 'no-store',
+      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      console.warn(`[web] database backup failed: ${message}`);
+      return c.redirect(databaseBack(null, `error=${encodeURIComponent(`Backup failed: ${message}`.slice(0, 200))}`), 302);
+    } finally {
+      try {
+        unlinkSync(file);
+      } catch {
+        // VACUUM INTO never wrote it, or it is already gone
+      }
+    }
+  });
+
+  app.post('/database-maintenance', requireAdmin, async (c) => {
+    const form = await c.req.parseBody();
+    const action = typeof form.action === 'string' ? form.action : '';
+    const table = typeof form.table === 'string' && form.table.length <= 128 ? form.table : null;
+    if (action !== 'vacuum' && action !== 'optimize' && action !== 'checkpoint') return c.redirect(databaseBack(table, `error=${encodeURIComponent('Unknown maintenance action.')}`), 302);
+    const result = db.dbMaintenance(action as DbMaintenanceAction);
+    if (!result.ok) {
+      console.warn(`[web] database ${action} failed: ${result.error ?? 'unknown error'}`);
+      return c.redirect(databaseBack(table, `error=${encodeURIComponent(`Maintenance failed: ${result.error ?? 'unknown error'}`.slice(0, 300))}`), 302);
+    }
+    console.log(`[web] database ${action} run by ${c.get('session').username}`);
+    return c.redirect(databaseBack(table, `done=${action}`), 302);
   });
 
   // One-shot toast after a cancel/retry redirect: `done` is a fixed code, `error` a short message.

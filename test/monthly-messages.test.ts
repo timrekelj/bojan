@@ -2,7 +2,7 @@ import { check, section, runChecks, tempDir } from './helpers.js';
 import { earlyBirds, influencers, nightOwls, novelists, oneWorders, photographers, typoKings } from '../src/recap.js';
 import { MessageFlags } from 'discord.js';
 import { buildWeeklyStatsMessage } from '../src/weekly.js';
-import { gatherMonthlyData, monthlyAction } from '../src/scheduler.js';
+import { gatherMonthlyData, gatherWeeklyData, monthlyAction } from '../src/scheduler.js';
 import { buildMonthlyAwardsMessage, buildMonthlyRecapMessage, peakHoursText, type MonthlyRecapData } from '../src/monthly.js';
 import { join } from 'node:path';
 import { BotDatabase } from '../src/db.js';
@@ -238,6 +238,36 @@ section("weekly voice section, monthly recap messages, monthly scheduling");
     check('gatherMonthlyData output renders through both builders', textsOf(gRecap.components)[0]!.includes('**9** messages') && textsOf(gAwards.components).join('\n').includes('[Jump](https://discord.com/channels/gather-guild/c1/g3)') && textsOf(gAwards.components).join('\n').includes('**100%** edited') && gRecap.files.length === 2);
     const emptyGather = gatherMonthlyData(guildStub, gdb, settings, lastMonthBounds(settings.timezone, new Date('2026-06-01T10:00:00Z')), now);
     check('gatherMonthlyData: a month with no data renders without throwing', emptyGather.monthTotal === 0 && emptyGather.topMessage === null && buildMonthlyRecapMessage(emptyGather).components.length === 1 && buildMonthlyAwardsMessage(emptyGather).components.length === 1);
+
+    // gatherWeeklyData on the same DB: messages, reactions and voice inside one week only.
+    const week = { start: Date.UTC(2026, 10, 9), end: Date.UTC(2026, 10, 16), key: '2026-11-09' };
+    const wAt = (day: number, hour: number, min = 0): number => Date.UTC(2026, 10, day, hour, min);
+    gdb.recordMessage(GM, 'c1', 'u1', wAt(9, 10), 'wk1', 8, 3, 2);
+    for (let i = 0; i < 4; i++) gdb.recordMessage(GM, 'c1', 'u1', wAt(9 + i, 11), `wk1-${i}`, 3);
+    gdb.recordMessage(GM, 'c1', 'u2', wAt(10, 10), 'wk2', 1);
+    for (let i = 0; i < 5; i++) {
+      gdb.recordReaction({ guildId: GM, channelId: 'c1', messageId: 'wk1', authorId: 'u1', reactorId: 'u2', emojiKey: `x${i}`, emojiLabel: 'x', ts: wAt(10, 11) });
+      gdb.recordReaction({ guildId: GM, channelId: 'c1', messageId: 'wk1', authorId: 'u1', reactorId: 'u3', emojiKey: `y${i}`, emojiLabel: 'y', ts: wAt(10, 12) });
+    }
+    gdb.recordVoiceState(GM, 'u1', 'vc1', wAt(12, 10));
+    gdb.recordVoiceState(GM, 'u3', 'vc1', wAt(12, 10));
+    gdb.recordVoiceState(GM, 'u3', null, wAt(12, 11));
+    gdb.recordVoiceState(GM, 'u1', null, wAt(12, 12));
+    const wData = gatherWeeklyData(guildStub, gdb, settings, week, now);
+    check(
+      'gatherWeeklyData: period-only counts, reactions, awards and voice',
+      wData.week.key === '2026-11-09' && wData.weekTotal === 11 && wData.weekReactions === 10 && wData.activeMembers === 3 && wData.total === 17 &&
+        wData.topMessagers[0]?.messages === 5 && wData.crowdPleasers?.[0]?.userId === 'u1' && wData.crowdPleasers?.[0]?.ratio === 2 &&
+        wData.silentSpectators?.length === 2 && wData.photographers?.[0]?.count === 3 && wData.influencers?.[0]?.count === 2 &&
+        wData.topGiven.length === 2 && wData.topGiven[0]?.count === 5 && wData.topReceived[0]?.userId === 'u1' && wData.topReceived[0]?.count === 10 &&
+        wData.topVoice?.[0]?.userId === 'u1' && wData.topVoice?.[0]?.ms === 2 * HR && wData.guildIconUrl === 'https://example.com/g.png',
+      JSON.stringify({ t: wData.weekTotal, a: wData.activeMembers, tm: wData.topMessagers, cp: wData.crowdPleasers, tv: wData.topVoice }),
+    );
+    const emptyWeek = gatherWeeklyData(guildStub, gdb, settings, { start: Date.UTC(2026, 5, 1), end: Date.UTC(2026, 5, 8), key: '2026-06-01' }, now);
+    check(
+      'gatherWeeklyData: a week with no data renders without throwing',
+      emptyWeek.weekTotal === 0 && emptyWeek.weekReactions === 0 && emptyWeek.activeMembers === 0 && (emptyWeek.topVoice ?? []).length === 0 && emptyWeek.topMessagers.length === 0,
+    );
   }
 }
 

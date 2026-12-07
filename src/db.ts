@@ -962,6 +962,50 @@ const DEFAULT_SETTINGS: Omit<Settings, 'guildId'> = {
   challengeNudgeText: '',
 };
 
+export interface DbTableStats {
+  name: string;
+  rows: number;
+  /** Bytes from `dbstat`, null when that virtual table is unavailable. */
+  bytes: number | null;
+}
+
+export interface DbStats {
+  fileBytes: number;
+  walBytes: number;
+  pageSize: number;
+  pageCount: number;
+  freelistPages: number;
+  journalMode: string;
+  indexes: number;
+  tables: DbTableStats[];
+}
+
+export interface DbColumnInfo {
+  name: string;
+  type: string;
+  notNull: boolean;
+  pk: boolean;
+}
+
+export interface DbTableDetail {
+  name: string;
+  columns: DbColumnInfo[];
+  rows: number;
+}
+
+export type DbMaintenanceAction = 'vacuum' | 'optimize' | 'checkpoint';
+
+const DB_MAINTENANCE_SQL: Record<DbMaintenanceAction, string> = {
+  vacuum: 'VACUUM',
+  optimize: 'PRAGMA optimize',
+  checkpoint: 'PRAGMA wal_checkpoint(TRUNCATE)',
+};
+
+/** Quote a SQLite identifier; callers validate the name against sqlite_master first. */
+function quoteIdentifier(name: string): string {
+  return `"${name.replace(/"/g, '""')}"`;
+}
+
 export class BotDatabase {
   private db: DatabaseSync;
   private readonly path: string;
@@ -1125,6 +1169,89 @@ export class BotDatabase {
     }
   }
 
+  // ---- database inspection (dashboard) ---------------------------------
+
+  /** Table names the dashboard may browse: user tables only, never SQLite internals. */
+  listDbTables(): string[] {
+    return (this.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all() as { name: string }[]).map((r) => r.name);
+  }
+
+  /** Storage / row statistics for the Database page. Row counts are computed here only. */
+  dbStats(): DbStats {
+    const pragma = (name: string): unknown => {
+      const row = this.db.prepare(`PRAGMA ${name}`).get() as Record<string, unknown> | undefined;
+      return row ? row[name] : undefined;
+    };
+    let walBytes = 0;
+    try {
+      walBytes = statSync(`${this.path}-wal`).size;
+    } catch {
+      walBytes = 0; // no WAL file while idle
+    }
+    const tables: DbTableStats[] = this.listDbTables().map((name) => {
+      let rows = 0;
+      try {
+        rows = (this.db.prepare(`SELECT COUNT(*) AS n FROM ${quoteIdentifier(name)}`).get() as { n: number }).n;
+      } catch {
+        rows = 0;
+      }
+      return { name, rows, bytes: null };
+    });
+    try {
+      const sizes = this.db.prepare('SELECT name, SUM(pgsize) AS bytes FROM dbstat GROUP BY name').all() as { name: string; bytes: number }[];
+      const byName = new Map(sizes.map((s) => [s.name, s.bytes]));
+      for (const t of tables) t.bytes = byName.get(t.name) ?? null;
+    } catch {
+      // dbstat is a compile-time option; without it every per-table size stays null.
+    }
+    const indexes = (this.db.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'index'").get() as { n: number }).n;
+    return {
+      fileBytes: this.sizeBytes,
+      walBytes,
+      pageSize: Number(pragma('page_size') ?? 0),
+      pageCount: Number(pragma('page_count') ?? 0),
+      freelistPages: Number(pragma('freelist_count') ?? 0),
+      journalMode: String(pragma('journal_mode') ?? 'unknown'),
+      indexes,
+      tables,
+    };
+  }
+
+  /** Columns and row count of one browsable table; null when the name is unknown. */
+  dbTable(name: string): DbTableDetail | null {
+    if (!this.listDbTables().includes(name)) return null;
+    const cols = this.db.prepare(`PRAGMA table_info(${quoteIdentifier(name)})`).all() as { name: string; type: string; notnull: number; pk: number }[];
+    const rows = (this.db.prepare(`SELECT COUNT(*) AS n FROM ${quoteIdentifier(name)}`).get() as { n: number }).n;
+    return { name, columns: cols.map((c) => ({ name: c.name, type: c.type, notNull: c.notnull === 1, pk: c.pk > 0 })), rows };
+  }
+
+  /** One page of rows from a browsable table, raw values (views format them). */
+  dbTableRows(name: string, limit: number, offset: number): Record<string, unknown>[] {
+    if (!this.listDbTables().includes(name)) return [];
+    const lim = Math.max(0, Math.trunc(limit));
+    const off = Math.max(0, Math.trunc(offset));
+    return this.db.prepare(`SELECT * FROM ${quoteIdentifier(name)} LIMIT ? OFFSET ?`).all(lim, off) as Record<string, unknown>[];
+  }
+
+  /** Whitelisted maintenance actions; failures (e.g. SQLITE_BUSY) are returned, not thrown. */
+  dbMaintenance(action: DbMaintenanceAction): { ok: boolean; error?: string } {
+    const sql = DB_MAINTENANCE_SQL[action];
+    if (!sql) return { ok: false, error: 'Unknown maintenance action.' };
+    try {
+      this.db.exec(sql);
+      return { ok: true };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      console.warn(`[db] maintenance ${action} failed: ${message}`);
+      return { ok: false, error: message };
+    }
+  }
+
+  /** Consistent snapshot the dashboard can download (the target file must not exist). */
+  backupTo(path: string): void {
+    this.db.exec(`VACUUM INTO '${path.replace(/'/g, "''")}'`);
+  }
+
   // ---- messages -------------------------------------------------------
 
   /** `words`, `images` and `socialLinks` are counts only (never the content); omitted = NULL. */
@@ -1165,6 +1292,12 @@ export class BotDatabase {
     }
     const row = this.db.prepare('SELECT COUNT(*) AS c FROM messages WHERE guild_id = ?').get(guildId) as { c: number };
     return row.c;
+  }
+
+  /** Timestamp of the guild's oldest recorded message, or null when it has none. */
+  firstMessageTs(guildId: string): number | null {
+    const row = this.db.prepare('SELECT MIN(ts) AS ts FROM messages WHERE guild_id = ?').get(guildId) as { ts: number | null } | undefined;
+    return row?.ts ?? null;
   }
 
   topUsers(guildId: string, limit: number, fromTs?: number, toTs?: number): UserRow[] {
@@ -2557,6 +2690,59 @@ export class BotDatabase {
     }
     for (const r of rows) if (r.value > 0) out[r.userId] = r.value;
     return out;
+  }
+
+  /** Manual sets of a goal in [from, to), oldest first. */
+  challengeEntryRows(goalId: number, from = 0, to = Number.MAX_SAFE_INTEGER): { userId: string; ts: number; value: number }[] {
+    return this.db
+      .prepare('SELECT user_id AS userId, created_at AS ts, value FROM challenge_entries WHERE goal_id = ? AND created_at >= ? AND created_at < ? ORDER BY created_at ASC, id ASC')
+      .all(goalId, from, to) as unknown as { userId: string; ts: number; value: number }[];
+  }
+
+  /** Messages/reactions per member per UTC day in [from, to), with ts at the UTC midnight of that day. */
+  challengeDailyCounts(guildId: string, metric: 'messages' | 'reactions', from: number, to: number): { userId: string; ts: number; value: number }[] {
+    const table = metric === 'messages' ? 'messages' : 'reactions';
+    const userColumn = metric === 'messages' ? 'user_id' : 'reactor_id';
+    const rows = this.db
+      .prepare(
+        `SELECT ${userColumn} AS userId, CAST(ts / 86400000 AS INTEGER) AS day, COUNT(*) AS value
+         FROM ${table} WHERE guild_id = ? AND ts >= ? AND ts < ?
+         GROUP BY ${userColumn}, CAST(ts / 86400000 AS INTEGER)
+         ORDER BY day ASC, userId ASC`,
+      )
+      .all(guildId, from, to) as unknown as { userId: string; day: number; value: number }[];
+    return rows.filter((r) => r.value > 0).map((r) => ({ userId: r.userId, ts: r.day * 86_400_000, value: r.value }));
+  }
+
+  /**
+   * Voice/activity intervals in [from, to), clipped to the window and to `now`
+   * for open sessions (same rules as `challengeTotals`), for the daily charts.
+   */
+  challengeSessions(
+    guildId: string,
+    metric: 'voice' | 'activity',
+    activityName: string | null,
+    from: number,
+    to: number,
+    now = Date.now(),
+  ): { userId: string; start: number; end: number }[] {
+    if (metric === 'activity' && !activityName) return [];
+    const nameClause = metric === 'activity' ? 'AND name = ?' : '';
+    const params: (string | number)[] = [from, now, to, guildId];
+    if (metric === 'activity') params.push(activityName!);
+    params.push(to, now, from);
+    const rows = this.db
+      .prepare(
+        `SELECT user_id AS userId,
+                MAX(started_at, ?) AS start,
+                MIN(CASE WHEN ended_at IS NULL THEN ? ELSE ended_at END, ?) AS finish
+         FROM ${metric === 'activity' ? 'activity_sessions' : 'voice_sessions'}
+         WHERE guild_id = ? ${nameClause} ${metric === 'activity' ? 'AND type <> 4' : ''}
+           AND started_at < ? AND (CASE WHEN ended_at IS NULL THEN ? ELSE ended_at END) > ?
+         ORDER BY start ASC`,
+      )
+      .all(...params) as unknown as { userId: string; start: number; finish: number }[];
+    return rows.filter((r) => r.finish > r.start).map((r) => ({ userId: r.userId, start: r.start, end: r.finish }));
   }
 
   // ---- captured console logs ------------------------------------------

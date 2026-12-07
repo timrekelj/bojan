@@ -86,7 +86,7 @@ export interface MonthBounds {
   key: string; // YYYY-MM
 }
 
-function monthBoundsFor(timeZone: string, y: number, mo: number): MonthBounds {
+export function monthBounds(timeZone: string, y: number, mo: number): MonthBounds {
   // Normalise month overflow/underflow (0 -> December of the previous year, 13 -> January).
   const first = new Date(Date.UTC(y, mo - 1, 1));
   const fy = first.getUTCFullYear();
@@ -102,13 +102,13 @@ function monthBoundsFor(timeZone: string, y: number, mo: number): MonthBounds {
 /** The current, in-progress calendar month in `timeZone`. */
 export function currentMonthBounds(timeZone: string, now = new Date()): MonthBounds {
   const { y, mo } = localParts(timeZone, now);
-  return monthBoundsFor(timeZone, y, mo);
+  return monthBounds(timeZone, y, mo);
 }
 
 /** The most recently completed calendar month in `timeZone`. */
 export function lastMonthBounds(timeZone: string, now = new Date()): MonthBounds {
   const { y, mo } = localParts(timeZone, now);
-  return monthBoundsFor(timeZone, y, mo - 1);
+  return monthBounds(timeZone, y, mo - 1);
 }
 
 /** e.g. "November 2026". */

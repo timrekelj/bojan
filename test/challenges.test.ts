@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { BotDatabase, type ActivityInput } from '../src/db.js';
 import { buildChallengeCard } from '../src/challenges/cards.js';
 import { createAndPostChallenge, isForumChannelType } from '../src/challenges/actions.js';
-import { CHALLENGE_EVENT_LABELS, challengeButtonId, challengeEventText, challengeLogId, challengeStatus, challengeWindow, dayEndMs, entryChangeError, goalScoringError, personalBestLine, rewardRoleError, ROLE_TOO_HIGH, roleAssignable, dayStartMs, defaultEndDate, emptyDraft, formatChallengeTarget, formatChallengeValue, goalRemaining, goalShare, goalTargetValue, MAX_SET_VALUE, overallRankProgress, parseChallengeButtonId, parseChallengeLogId, parseEntryValue, parseGoal, parseWizardStep, rankProgress, shouldFlagEntry } from '../src/challenges/form.js';
+import { CHALLENGE_EVENT_LABELS, challengeButtonId, challengeEventText, challengeLogId, challengeStatus, challengeWindow, dayEndMs, entryChangeError, goalScoringError, personalBestLine, rewardRoleError, ROLE_TOO_HIGH, roleAssignable, dayStartMs, defaultEndDate, emptyDraft, formatChallengeTarget, formatChallengeValue, goalRemaining, goalShare, goalTargetValue, MAX_SET_VALUE, overallRankProgress, parseChallengeButtonId, parseChallengeLogId, parseEntryEdits, parseEntryValue, parseGoal, parseWizardStep, rankProgress, shouldFlagEntry } from '../src/challenges/form.js';
 import { CHALLENGE_AGGREGATIONS, aggregationLabel, CHALLENGE_METRICS, goalName, isChallengeAggregation, isManualMetric, isTimeMetric, metricLabel, metricTargetUnit } from '../src/challenges/types.js';
 import { DEFAULT_NUDGE_TEXT, HOUR_MS, nextNudge, parseNudgeSettings, parseNudgeText, parseSnapshot, renderNudgeText, snapshotMoved } from '../src/challenges/nudge.js';
 import { leaderboard } from '../src/web/views.js';
@@ -158,6 +158,29 @@ section("challenges");
       parseEntryValue('5001') === null && parseEntryValue('1.5') === null && parseEntryValue('-3') === null && parseEntryValue('abc') === null &&
       shouldFlagEntry('pushups', 99) === false && shouldFlagEntry('pushups', 100) === true && shouldFlagEntry('custom', 99) === false && shouldFlagEntry('custom', 100) === true &&
       shouldFlagEntry('messages', 1000) === false && MAX_SET_VALUE === 5000,
+  );
+  const entryEdits = parseEntryEdits({
+    challengeId: '7',
+    page: '2',
+    flagged: '1',
+    value_12: ' 130 ',
+    reason_12: '  typo  ',
+    del_12: '1',
+    value_3: ' 90 ',
+    reason_3: '   ',
+    value_9: '120',
+    reason_9: 'x'.repeat(320),
+    junk_5: 'ignored',
+    value_abc: '5',
+    value_0: '5',
+  });
+  const [e0, e1, e2] = entryEdits;
+  check(
+    'parseEntryEdits: sorted ids, trimmed value/reason, delete flag, junk keys ignored',
+    entryEdits.length === 3 && e0 !== undefined && e0.entryId === 3 && e0.value === '90' && e0.reason === '' && e0.remove === false &&
+      e1 !== undefined && e1.entryId === 9 && e1.value === '120' && e1.reason.length === 300 && e1.remove === false &&
+      e2 !== undefined && e2.entryId === 12 && e2.value === '130' && e2.reason === 'typo' && e2.remove === true &&
+      parseEntryEdits({}).length === 0 && parseEntryEdits({ value_5: 7, del_5: true })[0]?.value === '',
   );
   check(
     'goal progress: target units, capped share, remaining amount',
@@ -389,6 +412,30 @@ section("challenges");
   check('challengeTotals: reactions given by reactor', reactTotals.u1 === 2 && reactTotals.u2 === 1, JSON.stringify(reactTotals));
   check('challengeTotals: voice clips sessions to the window, open counts to now', voiceTotals.u1 === 3_600_000 && voiceTotals.u2 === TMID - (T0 + 3_600_000), JSON.stringify(voiceTotals));
   check('challengeTotals: activity is filtered by name and clipped', actTotals.u1 === 3_600_000 && actTotals.u2 === undefined, JSON.stringify(actTotals));
+  const serMsgDaily = chDb.challengeDailyCounts(CHG, 'messages', T0, T1);
+  const serReactDaily = chDb.challengeDailyCounts(CHG, 'reactions', T0, T1);
+  check(
+    'challengeDailyCounts: messages and reactions per member per UTC day, to exclusive',
+    serMsgDaily.length === 3 && serMsgDaily.some((r) => r.userId === 'u1' && r.ts === T0 && r.value === 1) &&
+      serMsgDaily.some((r) => r.userId === 'u1' && r.ts === TMID && r.value === 1) && serMsgDaily.some((r) => r.userId === 'u2' && r.ts === T1 - 86_400_000 && r.value === 1) &&
+      !serMsgDaily.some((r) => r.userId === 'u3') &&
+      serReactDaily.length === 2 && serReactDaily.some((r) => r.userId === 'u1' && r.ts === T0 && r.value === 2) && serReactDaily.some((r) => r.userId === 'u2' && r.ts === T0 && r.value === 1),
+  );
+  const serVoice = chDb.challengeSessions(CHG, 'voice', null, T0, T1, TMID);
+  const serActivity = chDb.challengeSessions(CHG, 'activity', 'Counter-Strike 2', T0, T1, TMID);
+  check(
+    'challengeSessions: clips to the window and now, filters activity by name',
+    serVoice.length === 2 && serVoice.some((s) => s.userId === 'u1' && s.start === T0 && s.end === T0 + 3_600_000) &&
+      serVoice.some((s) => s.userId === 'u2' && s.start === T0 + 3_600_000 && s.end === TMID) &&
+      serActivity.length === 1 && serActivity[0]?.userId === 'u1' && serActivity[0]?.end === T0 + 3_600_000 &&
+      chDb.challengeSessions(CHG, 'activity', 'Other game', T0, T1, TMID).some((s) => s.userId === 'u2'),
+  );
+  const serEntryGoal = chDb.challengeGoals(chChallenge.id)[1]!;
+  const serEntries = chDb.challengeEntryRows(serEntryGoal.id, 0);
+  check(
+    'challengeEntryRows: oldest first, filtered by the window',
+    serEntries.length === 2 && serEntries[0]?.value === 130 && serEntries[1]?.value === 120 && chDb.challengeEntryRows(serEntryGoal.id, chNow + 1).length === 1,
+  );
   check(
     'challenges DB: delete removes participants, events, goals and entries (cascade)',
     chDb.deleteChallenge(chChallenge.id) && chDb.getChallenge(chChallenge.id) === null && chDb.challengeParticipants(chChallenge.id).length === 0 &&
