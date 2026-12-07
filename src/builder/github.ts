@@ -87,10 +87,11 @@ export function ciStateFromCheckRuns(json: { check_runs?: unknown } | null | und
   if (newest.status !== 'completed') return 'pending';
   switch (newest.conclusion) {
     case 'success':
-    case 'neutral':
-    case 'skipped':
       return 'success';
-    // A cancelled run (e.g. superseded by a newer push) is not a verdict: wait for the next run.
+    // The `build` gate is never legitimately skipped or neutral, and a cancelled run (e.g. superseded by a
+    // newer push, or cancelled by hand, which leaves the gate `skipped`) is not a verdict: wait for the next run.
+    case 'skipped':
+    case 'neutral':
     case 'cancelled':
     case 'stale':
       return 'pending';

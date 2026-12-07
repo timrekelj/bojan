@@ -52,7 +52,8 @@ jobs:
   # and keep it the only job with that name. It runs even when others fail or are skipped, and
   # fails unless every needed job succeeded (a skipped required check would count as passing).
   # It is skipped when the whole run is cancelled (e.g. superseded by a newer push), so a cancelled
-  # run never reports a verdict: the bot treats a cancelled `build` check as pending, not failed.
+  # run never reports a verdict: the bot treats a cancelled, skipped or neutral `build` check as
+  # pending (only `success` counts as passing), never as failed or passed.
   build:
     name: build
     runs-on: ubuntu-latest
