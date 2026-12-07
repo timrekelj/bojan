@@ -8,9 +8,10 @@
   },
   "scripts": {
     "dev": "tsx watch src/index.ts",
-    "build": "tsc -p tsconfig.json && node -e \"require('node:fs').cpSync('src/web/assets','dist/web/assets',{recursive:true})\"",
+    "build": "tsc -p tsconfig.json && tsc -p tsconfig.test.json && node -e \"require('node:fs').cpSync('src/web/assets','dist/web/assets',{recursive:true})\"",
     "start": "node dist/index.js",
-    "smoke": "tsx src/smoke.ts"
+    "test": "node --import tsx --test test/*.test.ts",
+    "smoke": "npm test"
   },
   "dependencies": {
     "@hono/node-server": "^1.13.7",

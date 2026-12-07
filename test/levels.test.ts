@@ -1,0 +1,199 @@
+import { check, section, runChecks, tempDir, G } from './helpers.js';
+import { MessageFlags } from 'discord.js';
+import { humansPerChannel } from '../src/scheduler.js';
+import { join } from 'node:path';
+import { BotDatabase } from '../src/db.js';
+import { awardMessageXp, awardReactionXp, awardVoiceXp, buildLevelUpMessage, levelFromXp, levelProgress, levelTag, STEAM_LEVEL_OUTLINES, STEAM_LEVEL_SHAPES, steamLevelColors, steamLevelOutline, steamLevelShape, levelUpText, reactXpAmount, REACT_XP_CHANCE, rollXp, totalXpForLevel, voiceXpBlocks, voiceXpEligible, VOICE_XP_BLOCK_MS, XP_COOLDOWN_MS } from '../src/levels.js';
+import { levelBadge } from '../src/web/views.js';
+
+const now = Date.now();
+const db = new BotDatabase(join(tempDir('bojan-levels-'), 'test.db'));
+
+section("leveling");
+check('level thresholds', totalXpForLevel(0) === 0 && totalXpForLevel(1) === 100 && totalXpForLevel(2) === 300 && totalXpForLevel(3) === 600);
+check('level from xp', levelFromXp(0) === 0 && levelFromXp(99) === 0 && levelFromXp(100) === 1 && levelFromXp(599) === 2 && levelFromXp(600) === 3);
+let levelRoundTrip = true;
+for (const xp of [0, 5, 99, 100, 101, 299, 300, 599, 600, 12345, 1_000_000, 10_000_000]) {
+  const l = levelFromXp(xp);
+  if (totalXpForLevel(l) > xp || totalXpForLevel(l + 1) <= xp) levelRoundTrip = false;
+}
+check('level/xp round trip', levelRoundTrip);
+let levelCostsGrow = true;
+for (let l = 1; l < 50; l++) {
+  if (totalXpForLevel(l + 1) - totalXpForLevel(l) <= totalXpForLevel(l) - totalXpForLevel(l - 1)) levelCostsGrow = false;
+}
+check('each level costs more xp than the previous', levelCostsGrow);
+check('xp roll bounds', rollXp(() => 0) === 5 && rollXp(() => 0.999999) === 10);
+const prog = levelProgress(650);
+check('level progress', prog.level === 3 && prog.intoLevel === 50 && prog.needed === 350 && prog.nextLevelXp === 1000, JSON.stringify(prog));
+check(
+  'level tag',
+  levelTag(null) === null &&
+    levelTag(0) === 'lvl 0 · 0/100' &&
+    levelTag(100) === 'lvl 1 · 0/200' &&
+    levelTag(600) === 'lvl 3 · 0/400' && // exactly at a level boundary: progress restarts from 0
+    levelTag(650) === 'lvl 3 · 50/400' &&
+    levelTag(242_000) === 'lvl 69 · 500/7,000',
+  `${levelTag(242_000)}`,
+);
+check(
+  'steam level badge colours cycle every 10 levels in each 100 band',
+  steamLevelColors(0).from === steamLevelColors(9).from &&
+    steamLevelColors(10).from !== steamLevelColors(9).from &&
+    steamLevelColors(69).from === '#7d5fb8' &&
+    steamLevelColors(69).to === '#4f3a86' &&
+    steamLevelColors(100).from === steamLevelColors(0).from &&
+    steamLevelColors(190).from === steamLevelColors(90).from &&
+    steamLevelColors(90).from === '#a89536' &&
+    steamLevelColors(500).from === steamLevelColors(0).from &&
+    steamLevelColors(-5).from === steamLevelColors(0).from,
+  JSON.stringify(steamLevelColors(69)),
+);
+check(
+  'steam level badge shape changes every 100 levels',
+  steamLevelShape(0) === 'circle' &&
+    steamLevelShape(99) === 'circle' &&
+    steamLevelShape(100) === 'hex' &&
+    steamLevelShape(199) === 'hex' &&
+    steamLevelShape(200) === 'squircle' &&
+    steamLevelShape(800) === 'bevel' &&
+    steamLevelShape(5000) === 'bevel' &&
+    steamLevelShape(-5) === 'circle',
+  `${steamLevelShape(0)} ${steamLevelShape(100)} ${steamLevelShape(200)} ${steamLevelShape(5000)}`,
+);
+check(
+  'steam level badge outlines cover every shape',
+  STEAM_LEVEL_SHAPES.every((s) => !!STEAM_LEVEL_OUTLINES[s]) &&
+    steamLevelOutline(0).tag === 'circle' &&
+    steamLevelOutline(200).tag === 'rect' &&
+    steamLevelOutline(100).tag === 'polygon' &&
+    steamLevelOutline(-5).tag === 'circle',
+  JSON.stringify(steamLevelOutline(100)),
+);
+const badgeMarkup = levelBadge(69);
+check(
+  'level badge is a hollow SVG outline',
+  badgeMarkup.startsWith('<svg class="levelbadge" viewBox="0 0 52 52"') &&
+    badgeMarkup.includes('fill="none"') &&
+    badgeMarkup.includes('stroke="currentColor"') &&
+    badgeMarkup.includes('stroke-width="3"') &&
+    !badgeMarkup.includes('linear-gradient') &&
+    !badgeMarkup.includes('radial-gradient'),
+  badgeMarkup,
+);
+check(
+  'level badge centers the level number in the circle',
+  /<text x="26" y="26"[^>]*text-anchor="middle"/.test(badgeMarkup) && badgeMarkup.includes('dominant-baseline="central"'),
+  badgeMarkup,
+);
+check(
+  'level badge shrinks the font for long level numbers',
+  levelBadge(1050).includes('data-len="4"') &&
+    levelBadge(1050).includes('font-size="12"') &&
+    /<text x="26" y="26"[^>]*text-anchor="middle"/.test(levelBadge(1050)) &&
+    levelBadge(1050).includes('dominant-baseline="central"'),
+  levelBadge(1050),
+);
+const x1 = awardMessageXp(db, G, 'gamer', now);
+check('first message earns 5-10 xp', x1 !== null && x1.xpGained >= 5 && x1.xpGained <= 10 && x1.xp === x1.xpGained && x1.newLevel === 0 && !x1.leveledUp, JSON.stringify(x1));
+check('no xp row for a stranger', db.getUserXp(G, 'stranger') === null);
+check('cooldown blocks a second award', awardMessageXp(db, G, 'gamer', now + 5_000) === null);
+const x3 = awardMessageXp(db, G, 'gamer', now + XP_COOLDOWN_MS + 5_000);
+check('xp accrues after the cooldown', x3 !== null && x1 !== null && x3.xp === x1.xp + x3.xpGained && !x3.leveledUp, JSON.stringify({ x1, x3 }));
+// 95 xp is exactly one roll (5-10) short of level 1 (100 xp)
+db.addUserXp(G, 'speedrunner', 95, now);
+const up = awardMessageXp(db, G, 'speedrunner', now + XP_COOLDOWN_MS + 6_000);
+check('level-up detected at the crossing', up !== null && up.leveledUp && up.newLevel === 1 && up.xp >= 100 && up.xp <= 105, JSON.stringify(up));
+const up2 = awardMessageXp(db, G, 'speedrunner', now + 2 * XP_COOLDOWN_MS + 7_000);
+check('no level-up without a crossing', up2 !== null && !up2.leveledUp && up2.newLevel === 1, JSON.stringify(up2));
+const xpTotals = db.getUserXpTotals(G);
+check(
+  'xp totals map matches per-user rows',
+  xpTotals.gamer === db.getUserXp(G, 'gamer')?.xp && xpTotals.speedrunner === db.getUserXp(G, 'speedrunner')?.xp && xpTotals.stranger === undefined && Object.keys(xpTotals).length === 2,
+  JSON.stringify(xpTotals),
+);
+db.saveSettings({ ...db.getSettings(G), levelingEnabled: false, levelupChannelId: 'chan-lvl' });
+const s4 = db.getSettings(G);
+check('leveling settings roundtrip', s4.levelingEnabled === false && s4.levelupChannelId === 'chan-lvl');
+const lvlData = { userId: 'u1', username: 'gamer', level: 3, xp: 650, nextLevelXp: 1000 };
+const lvlMsg = buildLevelUpMessage(lvlData);
+const lvlJson = JSON.stringify(lvlMsg.components.map((c) => c.toJSON()));
+check(
+  'level-up message is V2 with no pings',
+  (lvlMsg.flags & MessageFlags.IsComponentsV2) !== 0 && lvlMsg.components.length === 1 && lvlMsg.allowedMentions.parse.length === 0 && lvlJson.includes('<@u1>') && lvlJson.includes('level 3') && !('embeds' in lvlMsg),
+);
+check('level-up text fits the text budget', levelUpText(lvlData).length < 4000);
+section("reaction XP (1% chance, level + 1 XP per win)");
+check('react xp amount is level + 1', reactXpAmount(0) === 1 && reactXpAmount(3) === 4 && reactXpAmount(49) === 50);
+check('react xp chance is 1%', REACT_XP_CHANCE === 0.01);
+check(
+  'missed react roll awards nothing and writes no row',
+  awardReactionXp(db, G, 'reactor', now, () => 0.5) === null && awardReactionXp(db, G, 'reactor', now, () => 0.01) === null && db.getUserXp(G, 'reactor') === null,
+);
+const rWin = awardReactionXp(db, G, 'reactor', now + 1_000, () => 0);
+check('first winning react awards level + 1 xp', rWin !== null && rWin.xpGained === 1 && rWin.xp === 1 && rWin.newLevel === 0 && !rWin.leveledUp, JSON.stringify(rWin));
+const rWin2 = awardReactionXp(db, G, 'reactor', now + 2_000, () => 0.001);
+check('react xp has no cooldown', rWin2 !== null && rWin !== null && rWin2.xp === 2 && rWin2.xpGained === 1 && !rWin2.leveledUp, JSON.stringify(rWin2));
+db.addUserXp(G, 'reactorLucky', 99, now); // 1 xp short of level 1 (100 xp)
+const rUp = awardReactionXp(db, G, 'reactorLucky', now + 3_000, () => 0.009);
+check('react level-up detected at the crossing', rUp !== null && rUp.leveledUp && rUp.newLevel === 1 && rUp.xp === 100 && rUp.xpGained === 1, JSON.stringify(rUp));
+db.addUserXp(G, 'reactorGrind', totalXpForLevel(49), now);
+const rHigh = awardReactionXp(db, G, 'reactorGrind', now + 4_000, () => 0);
+check('level 49 member wins 50 xp per react', rHigh !== null && rHigh.xpGained === 50 && rHigh.xp === totalXpForLevel(49) + 50 && rHigh.newLevel === 49 && !rHigh.leveledUp, JSON.stringify(rHigh));
+const rWin3 = awardReactionXp(db, G, 'gamer', now + 5 * XP_COOLDOWN_MS, () => 0);
+check(
+  'react win refreshes the message xp window',
+  rWin3 !== null && rWin3.xpGained === 1 && awardMessageXp(db, G, 'gamer', now + 5 * XP_COOLDOWN_MS + 5_000) === null,
+  JSON.stringify(rWin3),
+);
+section("voice XP (10 xp per 10 min in voice)");
+check('voice xp blocks: partial blocks are dropped', voiceXpBlocks(0) === 0 && voiceXpBlocks(599_999) === 0 && voiceXpBlocks(VOICE_XP_BLOCK_MS) === 1 && voiceXpBlocks(1_800_000) === 3);
+db.recordVoiceState(G, 'voiceGuy', 'vc1', now);
+const voiceOpen = db.openVoiceSessions(G).find((r) => r.userId === 'voiceGuy');
+check('voice session starts with no awarded blocks', voiceOpen !== undefined && voiceOpen.channelId === 'vc1' && voiceOpen.awardedBlocks === 0, JSON.stringify(voiceOpen));
+check('no voice xp before a full block', voiceOpen !== undefined && awardVoiceXp(db, G, 'voiceGuy', voiceOpen, now + 599_999) === null);
+const voiceOpen2 = db.openVoiceSessions(G).find((r) => r.userId === 'voiceGuy');
+const vFirst = voiceOpen2 ? awardVoiceXp(db, G, 'voiceGuy', voiceOpen2, now + 600_000) : null;
+check('10 xp at the first complete block', vFirst !== null && vFirst.xpGained === 10 && vFirst.xp === 10 && !vFirst.leveledUp, JSON.stringify(vFirst));
+const voiceOpen3 = db.openVoiceSessions(G).find((r) => r.userId === 'voiceGuy');
+check('a paid block is not paid twice', voiceOpen3 !== undefined && voiceOpen3.awardedBlocks === 1 && awardVoiceXp(db, G, 'voiceGuy', voiceOpen3, now + 600_000) === null);
+const voiceOpen4 = db.openVoiceSessions(G).find((r) => r.userId === 'voiceGuy');
+const vLate = voiceOpen4 ? awardVoiceXp(db, G, 'voiceGuy', voiceOpen4, now + 1_860_000) : null;
+check('late blocks pay the missed ones', vLate !== null && vLate.xpGained === 20 && vLate.xp === 30, JSON.stringify(vLate));
+db.addUserXp(G, 'voiceLucky', 95, now); // 5 xp short of level 1
+db.recordVoiceState(G, 'voiceLucky', 'vc1', now);
+const voiceLucky = db.openVoiceSessions(G).find((r) => r.userId === 'voiceLucky');
+const vUp = voiceLucky ? awardVoiceXp(db, G, 'voiceLucky', voiceLucky, now + 600_000) : null;
+check('voice xp level-up detected at the crossing', vUp !== null && vUp.leveledUp && vUp.newLevel === 1 && vUp.xp === 105, JSON.stringify(vUp));
+check('voice xp needs 2+ members', !voiceXpEligible(0) && !voiceXpEligible(1) && voiceXpEligible(2) && voiceXpEligible(3));
+{
+  const hc = humansPerChannel([
+    { channelId: 'v1', bot: false },
+    { channelId: 'v1', bot: true },
+    { channelId: 'v1', bot: false },
+    { channelId: null, bot: false },
+    { channelId: 'v2', bot: false },
+    { channelId: 'v3', bot: true },
+  ]);
+  check('humansPerChannel: bots and null channels excluded', hc.get('v1') === 2 && !hc.has('v3') && hc.size === 2);
+  check('humansPerChannel: channels counted separately', hc.get('v2') === 1);
+  check('humansPerChannel: empty input -> empty map', humansPerChannel([]).size === 0);
+}
+// solo time is not banked: the elapsed block is skipped without XP
+db.recordVoiceState(G, 'voiceSolo', 'vcSolo', now);
+const soloOpen = db.openVoiceSessions(G).find((r) => r.userId === 'voiceSolo');
+check('solo voice block awards no xp', soloOpen !== undefined && awardVoiceXp(db, G, 'voiceSolo', soloOpen, now + 600_000, false) === null);
+const soloOpen2 = db.openVoiceSessions(G).find((r) => r.userId === 'voiceSolo');
+check(
+  'solo voice block advances the cursor without xp',
+  soloOpen2 !== undefined && soloOpen2.awardedBlocks === 1 && (db.getUserXp(G, 'voiceSolo')?.xp ?? 0) === 0,
+  JSON.stringify(soloOpen2),
+);
+const vSolo = soloOpen2 ? awardVoiceXp(db, G, 'voiceSolo', soloOpen2, now + 1_200_000) : null;
+check('only blocks after joining pay xp', vSolo !== null && vSolo.xpGained === 10 && vSolo.xp === 10, JSON.stringify(vSolo));
+const soloOpen3 = db.openVoiceSessions(G).find((r) => r.userId === 'voiceSolo');
+check('an eligible block is recorded once', soloOpen3 !== undefined && soloOpen3.awardedBlocks === 2 && awardVoiceXp(db, G, 'voiceSolo', soloOpen3, now + 1_200_000) === null);
+db.recordVoiceState(G, 'voiceGuy', null, now + 2_000_000);
+check('closed voice session drops out of the ticker', !db.openVoiceSessions(G).some((r) => r.userId === 'voiceGuy'));
+
+runChecks("levels and XP");

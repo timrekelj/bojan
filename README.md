@@ -305,8 +305,7 @@ Setup:
 3. Dokploy: put the values in the compose app's Environment tab (it writes `.env` next to the compose file);
    no domain or port is needed for the `opencode` service. Pushes to `main` redeploy both services; the `opencode-workspace`
    and `opencode-state` volumes keep the clone and session history across redeploys.
-4. CI runs `npm run build` as a hard gate. `npm run smoke` is also run, but only failures outside the known
-   weekday-dependent checks (listed in `CLAUDE.md`) fail the job.
+4. CI runs `npm run build` as a hard gate and `npm test` for the offline test suite.
 
 Security: only server administrators can start a feature request (enforced by the bot). The agent container never
 receives bot secrets (compose passes it only its own five variables, not the whole `.env`; the bot does see
@@ -314,15 +313,17 @@ receives bot secrets (compose passes it only its own five variables, not the who
 only touch this repository. The build agent is denied reading `.env*`, pushing to `main`, force-pushing and editing
 `.github/workflows` or `.opencode/`; branch protection is still worth keeping enabled.
 
-## Offline smoke test
+## Tests
 
 ```bash
-npm run smoke
+npm test
 ```
 
-exercises the database layer, timezone/week math, URL detection and the
-free-games normalizers/filters (inline fixtures) without a
-Discord token.
+runs the offline suite in `test/` (Node's built-in `node:test` through `tsx`): database layer, timezone/week
+math, URL detection, free-games normalizers/filters, dashboard views and routes, the builder helpers and the
+monthly recap, all with inline fixtures and temp databases. It needs no Discord token and no `.env` (dummy
+environment variables are set in `test/setup.ts`), and it never calls Discord, GitHub or OpenCode.
+`npm run smoke` is kept as an alias. Run a single file with `node --import tsx --test test/levels.test.ts`.
 
 ## Layout
 
@@ -347,8 +348,9 @@ src/
   web/assets/         static files served under /assets (copied to dist/ by `npm run build`)
   builder/transcript.ts OpenCode session transcript view model for the dashboard
   dokploy.ts          optional Dokploy deployment status for the dashboard
-  smoke.ts            offline test
 ```
+
+Tests live in `test/` (`*.test.ts` per area, `helpers.ts`, `setup.ts`), typechecked by `tsconfig.test.json`.
 
 ## Notes
 
