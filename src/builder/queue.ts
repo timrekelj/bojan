@@ -163,7 +163,7 @@ export function buildPrompt(input: { request: string; title: string | null; plan
 export function conflictFixPrompt(prUrl: string): string {
   return (
     `Your PR ${prUrl} has merge conflicts with main. Run \`git fetch origin && git merge origin/main\`, resolve conflicts keeping both sides' intent, ` +
-    'run `npm run build` and `npm run smoke`, commit the merge and `git push` (no force push). The bot merges the PR once CI passes. ' +
+    'run `npm run build` and `npm test`, commit the merge and `git push` (no force push). The bot merges the PR once CI passes. ' +
     'Finish with the required json block (pr_opened with the same PR url, or failed).'
   );
 }
@@ -172,7 +172,7 @@ export function ciFixPrompt(prUrl: string, branch: string | null): string {
   const b = branch ?? 'your branch';
   return (
     `The CI check \`build\` failed on your PR ${prUrl}. Inspect the failure with \`gh run list --branch ${b}\` and \`gh run view <id> --log-failed\`, ` +
-    `fix it on the same branch (${b}), run \`npm run build\` and \`npm run smoke\`, commit and \`git push\` (no force push). ` +
+    `fix it on the same branch (${b}), run \`npm run build\` and \`npm test\`, commit and \`git push\` (no force push). ` +
     'Reuse the existing PR (do not open a new one); the bot merges it once CI passes. ' +
     'Finish with the required json block (pr_opened with the same PR url, or failed).'
   );

@@ -1,5 +1,5 @@
 # Headless OpenCode V2 "agent" server that plans and builds features in the bojan repo.
-# Node 22 (glibc) because the repo needs `npm ci`, `npm run build` and `npm run smoke`.
+# Node 22 (glibc) because the repo needs `npm ci`, `npm run build` and `npm test`.
 FROM node:22-bookworm-slim
 
 ARG OPENCODE_VERSION=2.4.0

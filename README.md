@@ -305,7 +305,10 @@ Setup:
 3. Dokploy: put the values in the compose app's Environment tab (it writes `.env` next to the compose file);
    no domain or port is needed for the `opencode` service. Pushes to `main` redeploy both services; the `opencode-workspace`
    and `opencode-state` volumes keep the clone and session history across redeploys.
-4. CI runs `npm run build` as a hard gate and `npm test` for the offline test suite.
+4. CI (`.github/workflows/ci.yml`, on pull requests to and pushes to `main`) runs three kinds of jobs: `test (node 22)` and
+   `test (node 26)` (`npm ci`, `npm run build`, `npm test`, no output filtering), and `docker` (builds the root `Dockerfile`
+   without pushing). A final job named `build` aggregates them: it always runs and fails unless every one of them succeeded.
+   `build` is the required status check in the ruleset and the check the bot waits for before merging, so keep that name.
 
 Security: only server administrators can start a feature request (enforced by the bot). The agent container never
 receives bot secrets (compose passes it only its own five variables, not the whole `.env`; the bot does see
