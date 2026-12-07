@@ -1779,7 +1779,6 @@ export function builderSection(d: Pick<SettingsPageData, 'builder' | 'settings'>
       <div class="rows">
         ${toggleRow('chatEnabled', b.settings.chatEnabled, 'Chat with members when the bot is mentioned', 'A mention opens a thread where an OpenCode agent answers (with web search) and follows the conversation.')}
         ${row({ id: 'chatModel', label: 'Chat model', help: 'provider/model, e.g. opencode-go/glm-5.3-flash. Applies to new chats.', control: textEl('chatModel', 'chatModel', b.settings.chatModel, true) })}
-        ${row({ id: 'chatDecisionModel', label: 'Decision model', help: 'provider/model of an OpenCode decision model, e.g. opencode-go/jev-1.14. Detects feature requests before the chat agent runs.', control: textEl('chatDecisionModel', 'chatDecisionModel', b.settings.chatDecisionModel, true) })}
         ${row({ id: 'chatLanguages', label: 'Chat languages', help: 'Comma-separated language names, e.g. Slovenian, English. The assistant replies only in these; empty means any language.', control: textEl('chatLanguages', 'chatLanguages', b.settings.chatLanguages.join(', '), false) })}
         ${row({ id: 'chatSteps', label: 'Chat steps', help: 'Agent iterations per turn, 0 = unlimited. Up to 1000; applies to new chats.', control: numberEl('chatSteps', 'chatSteps', b.settings.chatSteps, 0, 1000) })}
       </div>

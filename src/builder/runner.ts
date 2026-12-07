@@ -63,7 +63,7 @@ function excerpt(text: string): string {
 }
 
 /** The part of OpenCodeAgent the runner uses (lets tests plug in a fake). */
-export type AgentApi = Pick<OpenCodeAgent, 'warm' | 'createWorktree' | 'createSession' | 'switchAgent' | 'sessionExists' | 'waitIdle' | 'latestReply' | 'lastIsAssistant' | 'usage' | 'promptAndWait' | 'decide' | 'refreshMain' | 'limitMeters' | 'interrupt' | 'shell' | 'applySteps'>;
+export type AgentApi = Pick<OpenCodeAgent, 'warm' | 'createWorktree' | 'createSession' | 'switchAgent' | 'sessionExists' | 'waitIdle' | 'latestReply' | 'lastIsAssistant' | 'usage' | 'promptAndWait' | 'refreshMain' | 'limitMeters' | 'interrupt' | 'shell' | 'applySteps'>;
 
 export interface RunnerDeps {
   agent?: AgentApi;

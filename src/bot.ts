@@ -28,6 +28,7 @@ import type { BuilderRunner } from './builder/runner.js';
 import { rolesToSwap } from './colors.js';
 import { handleChallengeButton, handleChallengeLogSubmit } from './challenges/actions.js';
 import { handleBuilderButton } from './builder/actions.js';
+import { buildCommand, handleBuildCommand } from './builder/command.js';
 
 export function createClient(): Client {
   return new Client({
@@ -60,6 +61,7 @@ const commands = [
         .addChannelOption((o) => o.setName('channel').setDescription('Only this channel (default: all text channels)').addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement).setRequired(false))
         .addIntegerOption((o) => o.setName('days').setDescription('Only messages from the last N days (default: all history)').setMinValue(1).setRequired(false)))
     .addSubcommand((sc) => sc.setName('xp').setDescription(`One-time: grant ${XP_BACKFILL_PER_MESSAGE} XP for every recorded message`)),
+  buildCommand,
 ];
 
 let backfillRunning = false;
@@ -595,6 +597,10 @@ export function registerEvents(client: Client, db: BotDatabase, builder: Builder
       return;
     }
     if (!interaction.isChatInputCommand()) return;
+    if (interaction.commandName === 'build') {
+      void handleBuildCommand(interaction, db, builder).catch((err) => console.error('[builder] /build error:', err));
+      return;
+    }
     void handleCommand(interaction, db, client).catch((err) => {
       console.error('[bot] command error:', err);
       const reply = { content: 'Something went wrong running that command.', flags: MessageFlags.Ephemeral } as const;
