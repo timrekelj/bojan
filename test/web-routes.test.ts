@@ -87,12 +87,12 @@ section("dashboard routes");
     }
     const ovRes = await get('/dashboard');
     const ov = await ovRes.text();
-    check('route: overview renders shell + live regions, no settings forms', ovRes.status === 200 && ov.includes('data-live="overview"') && ['live-health', 'live-kpis', 'live-you', 'live-week', 'live-all', 'live-react', 'live-emojis'].every((id) => ov.includes(`id="${id}"`)) && !ov.includes('<form') && ov.includes('Viewer &lt;i&gt;') && !ov.includes('Viewer <i>'));
+    check('route: overview renders shell + live regions, no settings forms', ovRes.status === 200 && ov.includes('data-live="overview"') && ['live-health', 'live-kpis', 'live-you', 'live-week', 'live-all', 'live-emojis'].every((id) => ov.includes(`id="${id}"`)) && !ov.includes('<form') && ov.includes('Viewer &lt;i&gt;') && !ov.includes('Viewer <i>'));
     const liveRes = await get('/dashboard/live?view=overview&week=last');
     const liveJson = (await liveRes.json()) as { parts: Record<string, string> };
     check(
       'route: /dashboard/live returns the overview regions as html',
-      liveRes.status === 200 && ['live-health', 'live-kpis', 'live-you', 'live-week', 'live-all', 'live-react', 'live-emojis'].every((id) => typeof liveJson.parts[id] === 'string') && liveJson.parts['live-week']!.includes('<span class="tab" aria-current="page">Last week</span>') && liveJson.parts['live-emojis']!.includes('id="h-emoji-users"') && liveJson.parts['live-emojis']!.includes('class="emojilb"') && ov.includes(liveJson.parts['live-kpis']!) && !('live-deploy' in liveJson.parts),
+      liveRes.status === 200 && ['live-health', 'live-kpis', 'live-you', 'live-week', 'live-all', 'live-emojis'].every((id) => typeof liveJson.parts[id] === 'string') && liveJson.parts['live-week']!.includes('<span class="tab" aria-current="page">Last week</span>') && liveJson.parts['live-emojis']!.includes('id="h-emoji-users"') && liveJson.parts['live-emojis']!.includes('class="emojilb"') && ov.includes(liveJson.parts['live-kpis']!) && !('live-deploy' in liveJson.parts),
     );
     const liveLogs = (await (await get('/dashboard/live?view=logs&level=error')).json()) as { parts: Record<string, string> };
     const liveReqs = (await (await get('/dashboard/live?view=requests')).json()) as { parts: Record<string, string> };
@@ -112,7 +112,7 @@ section("dashboard routes");
     check('route: /dashboard/emojis keeps emoji/all in the redirect', emojiSel.status === 302 && emojiSel.headers.get('location') === '/dashboard?emoji=%F0%9F%8E%AF&all=1#h-emoji-users', `status=${emojiSel.status} loc=${emojiSel.headers.get('location')}`);
     const ovEmoji = await (await get('/dashboard?emoji=%F0%9F%8E%AF&all=1')).text();
     check(
-      'route: overview renders the emoji leaderboard below reactions',
+      'route: overview renders the emoji leaderboard',
       ovEmoji.includes('id="h-emojis"') && ovEmoji.includes('id="h-emoji-users"') && ovEmoji.includes('class="emojilb"') && !ovEmoji.includes('href="/dashboard/emojis"'),
       `list=${ovEmoji.includes('class="emojilb"')} oldLink=${ovEmoji.includes('href="/dashboard/emojis"')}`,
     );

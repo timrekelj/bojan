@@ -736,7 +736,7 @@ export interface OverviewData {
     last: { bounds: WeekBounds; total: number; rows: ChannelRow[]; more: boolean };
   };
   channelAllTime: { total: number; rows: ChannelRow[]; more: boolean };
-  reactions: { total: number; top: EmojiRow[] };
+  reactions: { total: number };
   /** Emoji usage card: the all-time ranking and the selected emoji's reactor leaderboard. */
   emojis: EmojiSectionData;
   recentEmbeds: EmbedLogRow[];
@@ -1196,7 +1196,6 @@ export function overviewParts(d: OverviewData, now: number = Date.now()): Record
     'live-all': `<section class="card" aria-labelledby="h-all"><div class="card-head"><h2 id="h-all">All time</h2><span class="sub">${fmt(d.allTime.total)} messages</span></div>${leaderboard(d.allTime.rows, d.allTime.total, d.members, { userId: d.user.id, rank: d.you.allRank }, d.xpByUser)}${leaderboardToggle(expandHref('all', 'h-all'), d.expand.includes('all'), d.allTime.more)}</section>`,
     'live-chan-week': `<section class="card" aria-labelledby="h-chan-week"><div class="card-head"><h2 id="h-chan-week">Channel leaderboard</h2><span class="sub">${escapeHtml(weekSub)}</span></div>${weekTabs(d.week.selected, 'h-chan-week', 'Channel leaderboard week', (w) => overviewHref({ ...link, week: w }, 'h-chan-week'))}${channelLeaderboard(wkChannels.rows, wkChannels.total, d.channelNames, d.week.selected === 'current' ? 'No messages yet this week.' : 'No messages last week.')}${leaderboardToggle(expandHref('channels-week', 'h-chan-week'), d.expand.includes('channels-week'), wkChannels.more)}</section>`,
     'live-chan-all': `<section class="card" aria-labelledby="h-chan-all"><div class="card-head"><h2 id="h-chan-all">Channels, all time</h2><span class="sub">${fmt(d.channelAllTime.total)} messages</span></div>${channelLeaderboard(d.channelAllTime.rows, d.channelAllTime.total, d.channelNames)}${leaderboardToggle(expandHref('channels-all', 'h-chan-all'), d.expand.includes('channels-all'), d.channelAllTime.more)}</section>`,
-    'live-react': `<section class="card" aria-labelledby="h-react"><div class="card-head"><h2 id="h-react">Reactions</h2><span class="sub">${fmt(d.reactions.total)} tracked</span></div>${d.reactions.top.length === 0 ? emptyState('No reactions tracked yet.') : `<ul class="emojis">${d.reactions.top.map(emojiChip).join('')}</ul><p class="muted">Most used emoji server-wide. Per-member emoji are in the <code>/stats</code> command in Discord.</p>`}</section>`,
     'live-emojis': emojiSection(d.emojis),
   };
 }
@@ -1502,7 +1501,6 @@ export function dashboardPage(d: OverviewData, now: number = Date.now()): string
   ${region('live-you', parts)}
   <div class="cols">${region('live-week', parts)}${region('live-all', parts)}</div>
   <div class="cols">${region('live-chan-week', parts)}${region('live-chan-all', parts)}</div>
-  ${region('live-react', parts)}
   ${region('live-emojis', parts)}
   <section class="card" aria-labelledby="h-embeds"><div class="card-head"><h2 id="h-embeds">Embed conversions</h2><span class="sub">${fmt(d.embedPage.total)} converted</span></div>
     ${d.recentEmbeds.length === 0 ? emptyState('Nothing converted yet.') : embedRows(d) + embedPager(d)}

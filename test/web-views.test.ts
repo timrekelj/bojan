@@ -347,7 +347,7 @@ section("dashboard shell, settings page, favicon, deployment pill");
     allTime: { total: 16, rows, more: false },
     channelWeek: { current: { bounds: currentWeekBounds('UTC'), total: 16, rows: [{ channelId: 'c1', count: 5 }], more: false }, last: { bounds: lastWeekBounds('UTC'), total: 0, rows: [], more: false } },
     channelAllTime: { total: 16, rows: [{ channelId: 'c1', count: 5 }], more: false },
-    reactions: { total: 0, top: [] },
+    reactions: { total: 0 },
     emojis: { count: 0, rows: [], all: false, selected: null, users: [], userCount: 0, members: mem, expanded: false, more: false, link: { week: 'current', expand: [], emoji: null, emojiAll: false } },
     recentEmbeds: [{ id: 1, guildId: G, channelId: 'c1', messageId: 'm', url: 'https://x.test/a?b="c"', provider: 'twitter', ts: T }],
     embedPage: { page: 2, pages: 3, total: 21, pageSize: 10 },
@@ -410,7 +410,11 @@ section("dashboard shell, settings page, favicon, deployment pill");
   );
   check(
     'dashboardPage: every live region holds exactly what overviewParts renders',
-    Object.keys(ovParts).sort().join() === 'live-all,live-chan-all,live-chan-week,live-deploy,live-emojis,live-health,live-kpis,live-react,live-week,live-you' && Object.entries(ovParts).every(([id, html]) => new RegExp(`id="${id}"[^>]*>`).test(ovHtml) && ovHtml.includes(`>${html}</div>`)),
+    Object.keys(ovParts).sort().join() === 'live-all,live-chan-all,live-chan-week,live-deploy,live-emojis,live-health,live-kpis,live-week,live-you' && Object.entries(ovParts).every(([id, html]) => new RegExp(`id="${id}"[^>]*>`).test(ovHtml) && ovHtml.includes(`>${html}</div>`)),
+  );
+  check(
+    'dashboardPage: no duplicate Reactions panel, emoji usage stays',
+    !ovHtml.includes('live-react') && !ovHtml.includes('id="h-react"') && ovHtml.includes('id="h-emojis"') && ovHtml.includes('id="h-emoji-users"'),
   );
   check(
     'dashboardPage: no settings forms; embed table with data-labels, escaped url and pager links',
