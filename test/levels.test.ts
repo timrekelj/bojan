@@ -123,6 +123,8 @@ check(
   (lvlMsg.flags & MessageFlags.IsComponentsV2) !== 0 && lvlMsg.components.length === 1 && lvlMsg.allowedMentions.parse.length === 0 && lvlJson.includes('<@u1>') && lvlJson.includes('level 3') && !('embeds' in lvlMsg),
 );
 check('level-up text fits the text budget', levelUpText(lvlData).length < 4000);
+const lvlText = levelUpText(lvlData);
+check('level-up text shows XP still needed, not total XP', lvlText.includes('350 XP to level 4') && !lvlText.includes('XP total'), lvlText);
 section("reaction XP (1% chance, level + 1 XP per win)");
 check('react xp amount is level + 1', reactXpAmount(0) === 1 && reactXpAmount(3) === 4 && reactXpAmount(49) === 50);
 check('react xp chance is 1%', REACT_XP_CHANCE === 0.01);

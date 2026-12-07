@@ -252,10 +252,11 @@ export interface LevelUpData {
 
 /** Text of the level-up card (exported so smoke tests can budget-check it). */
 export function levelUpText(data: LevelUpData): string {
+  const needed = Math.max(0, data.nextLevelXp - data.xp);
   return [
     '## 🎉 Level up!',
     `<@${data.userId}> just reached **level ${data.level}**!`,
-    `-# ${data.username} · ${fmt(data.xp)} XP total · level ${data.level + 1} at ${fmt(data.nextLevelXp)} XP`,
+    `-# ${data.username} · ${fmt(needed)} XP to level ${data.level + 1}`,
   ].join('\n');
 }
 
