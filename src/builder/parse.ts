@@ -87,6 +87,38 @@ export function parsePrUrl(url: string): PrRef | null {
   return { owner: m[1]!, repo: m[2]!, number: Number(m[3]) };
 }
 
+export interface RepoRef {
+  owner: string;
+  repo: string;
+}
+
+/** `owner/repo` from an https, ssh or scp-style GitHub remote URL (`https://github.com/o/r.git`, `git@github.com:o/r.git`); null otherwise. */
+export function parseRepoUrl(url: string): RepoRef | null {
+  const m = /^(?:https?:\/\/(?:[^@/\s]+@)?github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/.exec((url ?? '').trim());
+  return m ? { owner: m[1]!, repo: m[2]! } : null;
+}
+
+/**
+ * Which PR a finished build run belongs to. `branchPrUrl` is the OPEN PR GitHub has for the job's branch
+ * (null when there is none or it could not be looked up). A PR on the branch always wins over what the agent
+ * said (it may have crashed, failed or reported another URL after opening it); without one, only a valid
+ * `pr_opened` result counts. null = the run produced no PR.
+ */
+export function resolveBuildPr(branchPrUrl: string | null, build: BuildResult | null, visible: string): { prUrl: string; summary: string; adopted: boolean } | null {
+  if (branchPrUrl) {
+    const agreed = build?.status === 'pr_opened' && build.prUrl === branchPrUrl;
+    const summary = build?.status === 'pr_opened' ? build.summary : visible.trim();
+    return { prUrl: branchPrUrl, summary, adopted: !agreed };
+  }
+  if (build?.status === 'pr_opened') return { prUrl: build.prUrl, summary: build.summary, adopted: false };
+  return null;
+}
+
+/** True for a job that failed recently enough (7 days after approval) that an orphaned PR is worth looking for. */
+export function adoptable(job: { status: string; branch: string | null; approvedAt: number | null }, now: number, maxAgeMs = 7 * 24 * 3600_000): boolean {
+  return job.status === 'failed' && job.branch !== null && job.approvedAt !== null && now - job.approvedAt <= maxAgeMs;
+}
+
 export interface ModelRef {
   providerID: string;
   id: string;

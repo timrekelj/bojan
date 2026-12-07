@@ -31,11 +31,12 @@ import { generateKeyPairSync, sign } from 'node:crypto';
 import { announceInGuild, markGamesPosted, titleDedupeKey, isGamePosted } from './freegames/actions.js';
 import { createReplayGuard, freeStuffTimestampValid, normalizeFreeStuffProduct, verifyFreeStuffSignature } from './freegames/freestuff.js';
 import {
-  branchName, formatCost, formatTokens, formatUsage, isAdminLike, normalizeBuildResult, normalizePlanResult, parseAgentReply,
+  adoptable, branchName, parseRepoUrl, resolveBuildPr, formatCost, formatTokens, formatUsage, isAdminLike, normalizeBuildResult, normalizePlanResult, parseAgentReply,
   parseModelRef, parsePrUrl, prInfoFromJson, prStateFromJson, stripBotMention, worktreeDirFor,
 } from './builder/parse.js';
+import { ciStateFromCheckRuns, ghPrFromJson, isRateLimited, mergeBody, newestPr } from './builder/github.js';
 import {
-  buildBuildingCard, buildCancelledCard, buildClosedCard, buildConflictFixCard, buildConflictFixedCard, buildConflictManualCard, buildQueuedCard, buildResumingCard, buildFailedCard, buildMergedCard, buildNoteCard, buildPlanCard, buildPrOpenedCard,
+  buildBuildingCard, buildCancelledCard, buildClosedCard, buildConflictFixCard, buildConflictFixedCard, buildConflictManualCard, buildCiFixCard, buildCiFixedCard, buildCiManualCard, buildMergeFailedCard, buildQueuedCard, buildResumingCard, buildFailedCard, buildMergedCard, buildNoteCard, buildPlanCard, buildPrOpenedCard,
   type BuilderMessage,
 } from './builder/cards.js';
 import { builderBuildButtonId, canUseBuilderButton, parseBuilderButtonId } from './builder/buttons.js';
@@ -44,7 +45,7 @@ import { addUsage, estimateCostUsd, goPriceFor, parseGoPrices } from './builder/
 import { parseBuilderForm, parseChatLanguages, parseLimitThreshold, parseSteps } from './builder/form.js';
 import { withSteps } from './builder/agents.js';
 import { blockingLimit, formatLimitDenial, LimitGate } from './builder/limits.js';
-import { BUILD_RESUME_PROMPT, canCancel, retryAction, isTransientAgentError, buildPrompt, CONFLICT_SETTLE_MS, FOLLOW_UP_HEADER, followUpPrompt, formatPlannerMessage, shouldHoldPlanReply, buildingActivity, reactionChannelFor, conflictAction, conflictFixPrompt, decideRecovery, freeSlots, guardPlanStatus, pickJobsToStart, planChanged, queuePosition, sortQueue } from './builder/queue.js';
+import { BUILD_RESUME_PROMPT, canCancel, retryAction, isTransientAgentError, buildPrompt, CONFLICT_SETTLE_MS, FOLLOW_UP_HEADER, followUpPrompt, formatPlannerMessage, shouldHoldPlanReply, buildingActivity, reactionChannelFor, ciAction, ciFixPrompt, conflictAction, conflictFixPrompt, fixPrompt, decideRecovery, freeSlots, guardPlanStatus, pickJobsToStart, planChanged, queuePosition, sortQueue } from './builder/queue.js';
 import { buildAnnouncement, buildCommandRefusal, buildSlotRefusal } from './builder/command.js';
 import { chatThreadNameFor, chunkMessage, BUILD_COMMAND_RULE, formatChatMessage, formatInitialPrompt, formatJobStatus, formatThreadContext, sinceLastBotMessage, formatTranscript, languageDirective, parseChatReply, pickReplyTarget, replaceBotMention, formatUsageLine, formatSystemStatus, formatBuildNote, withLanguageRule, withBuildCommandRule, withNotes, selectImages } from './builder/chat-parse.js';
 import { requestsPage } from './web/views.js';
@@ -2108,6 +2109,37 @@ rmSync(dir, { recursive: true, force: true });
   const ca = (o: Partial<Parameters<typeof conflictAction>[0]>) => conflictAction({ conflict: 'conflict', fixAttempts: 0, notified: false, slotFree: true, sinceUpdateMs: 10 * CONFLICT_SETTLE_MS, ...o });
   check('conflictAction: fix when slot free, wait otherwise, unknown/ok do nothing', ca({}) === 'fix' && ca({ slotFree: false }) === 'wait' && ca({ conflict: 'unknown' }) === 'none' && ca({ conflict: 'ok' }) === 'none');
   check('conflictAction: after the attempt notify once (after settling), never a second fix', ca({ fixAttempts: 1 }) === 'notify' && ca({ fixAttempts: 1, notified: true }) === 'none' && ca({ fixAttempts: 1, sinceUpdateMs: 1000 }) === 'none' && ca({ fixAttempts: 1, slotFree: false }) === 'notify');
+
+  {
+    const cia = (o: Partial<Parameters<typeof ciAction>[0]>) => ciAction({ ci: 'failure', mergeability: 'ok', ciFixAttempts: 0, slotFree: true, notifiedForSha: false, sinceUpdateMs: 10 * CONFLICT_SETTLE_MS, ...o });
+    check('ciAction: pending / missing wait', cia({ ci: 'pending' }) === 'none' && cia({ ci: 'missing' }) === 'none');
+    check('ciAction: success merges only when mergeable', cia({ ci: 'success' }) === 'merge' && cia({ ci: 'success', mergeability: 'unknown' }) === 'none' && cia({ ci: 'success', mergeability: 'conflict' }) === 'none');
+    check('ciAction: failure -> one fix (or wait for a slot)', cia({}) === 'fix' && cia({ slotFree: false }) === 'wait');
+    check('ciAction: after the fix notify once per sha, after settling', cia({ ciFixAttempts: 1 }) === 'notify' && cia({ ciFixAttempts: 1, notifiedForSha: true }) === 'none' && cia({ ciFixAttempts: 1, sinceUpdateMs: 1000 }) === 'none' && cia({ ciFixAttempts: 1, slotFree: false }) === 'notify');
+    const ciPrompt = ciFixPrompt('https://github.com/a/b/pull/1', 'bot/7');
+    check('ci fix prompt', ciPrompt.includes('gh run list --branch bot/7') && ciPrompt.includes('gh run view <id> --log-failed') && ciPrompt.includes('npm run smoke') && ciPrompt.includes('no force push') && ciPrompt.includes('https://github.com/a/b/pull/1') && fixPrompt('ci', 'u', 'bot/7') === ciFixPrompt('u', 'bot/7') && fixPrompt('conflict', 'u', 'bot/7') === conflictFixPrompt('u') && !conflictFixPrompt('u').includes('Auto-merge') && !BUILD_RESUME_PROMPT.includes('auto-merge'));
+    check('ci / merge cards render', [buildCiFixCard('T'), buildCiFixedCard({ title: 'T', prUrl: 'https://github.com/a/b/pull/1' }), buildCiManualCard({ title: 'T', prUrl: 'https://github.com/a/b/pull/1', reason: 'x' }), buildMergeFailedCard({ title: 'T', prUrl: 'https://github.com/a/b/pull/1', message: 'Base branch was modified' })].every((m) => m.components.length === 1));
+    check('ci notes', formatBuildNote({ jobId: 4, title: 'T', event: 'ci_failed', prUrl: 'u', reason: 'a\nb' }).includes('still failing') && formatBuildNote({ jobId: 4, title: 'T', event: 'merge_failed', prUrl: 'u', reason: 'nope' }).includes('refused to merge') && formatBuildNote({ jobId: 4, title: null, event: 'ci_fix_started' }).includes('trying to fix'));
+  }
+  {
+    check('parseRepoUrl: https / .git / ssh / scp forms', JSON.stringify(parseRepoUrl('https://github.com/timrekelj/bojan.git')) === '{"owner":"timrekelj","repo":"bojan"}' && parseRepoUrl('https://github.com/o/r')?.repo === 'r' && parseRepoUrl('https://github.com/o/r/')?.repo === 'r' && parseRepoUrl('git@github.com:o/my.repo.git')?.repo === 'my.repo' && parseRepoUrl('ssh://git@github.com/o/r.git')?.owner === 'o' && parseRepoUrl('https://x-access-token:abc@github.com/o/r.git')?.repo === 'r');
+    check('parseRepoUrl: rejects other hosts and junk', parseRepoUrl('https://gitlab.com/o/r.git') === null && parseRepoUrl('') === null && parseRepoUrl('o/r') === null && parseRepoUrl('https://github.com/o') === null);
+    const run = (status: string, conclusion: string | null, started: string, id = 1) => ({ id, status, conclusion, started_at: started });
+    check('ciStateFromCheckRuns: none / pending / success / failure', ciStateFromCheckRuns({ check_runs: [] }) === 'missing' && ciStateFromCheckRuns(null) === 'missing' && ciStateFromCheckRuns({ check_runs: [run('in_progress', null, '2026-01-01T00:00:00Z')] }) === 'pending' && ciStateFromCheckRuns({ check_runs: [run('queued', null, '2026-01-01T00:00:00Z')] }) === 'pending' && ciStateFromCheckRuns({ check_runs: [run('completed', 'success', '2026-01-01T00:00:00Z')] }) === 'success' && ciStateFromCheckRuns({ check_runs: [run('completed', 'failure', '2026-01-01T00:00:00Z')] }) === 'failure');
+    check('ciStateFromCheckRuns: cancelled / timed_out / action_required fail', ['cancelled', 'timed_out', 'action_required'].every((c) => ciStateFromCheckRuns({ check_runs: [run('completed', c, '2026-01-01T00:00:00Z')] }) === 'failure'));
+    check('ciStateFromCheckRuns: newest run wins (re-run after failure, new failure after success)', ciStateFromCheckRuns({ check_runs: [run('completed', 'failure', '2026-01-01T00:00:00Z', 1), run('completed', 'success', '2026-01-01T00:05:00Z', 2)] }) === 'success' && ciStateFromCheckRuns({ check_runs: [run('completed', 'success', '2026-01-01T00:00:00Z', 1), run('in_progress', null, '2026-01-01T00:05:00Z', 2)] }) === 'pending' && ciStateFromCheckRuns({ check_runs: [run('completed', 'success', '2026-01-01T00:00:00Z', 5), run('completed', 'failure', '2026-01-01T00:00:00Z', 6)] }) === 'failure');
+    const prJson = { number: 12, html_url: 'https://github.com/o/r/pull/12', title: 'Add x', state: 'open', mergeable: true, mergeable_state: 'clean', head: { sha: 'abc123' } };
+    const ghp = ghPrFromJson(prJson);
+    check('ghPrFromJson: fields, state, mergeability', ghp?.number === 12 && ghp.headSha === 'abc123' && ghp.state === 'open' && ghp.mergeability === 'ok' && ghp.title === 'Add x' && ghPrFromJson({ ...prJson, mergeable_state: 'dirty' })?.mergeability === 'conflict' && ghPrFromJson({ ...prJson, merged: true, state: 'closed' })?.state === 'merged' && ghPrFromJson({ ...prJson, mergeable: null })?.mergeability === 'unknown' && ghPrFromJson({ title: 'x' }) === null);
+    check('newestPr: highest number wins, junk tolerated', newestPr([prJson, { ...prJson, number: 30, html_url: 'https://github.com/o/r/pull/30' }, { nope: 1 }])?.number === 30 && newestPr([]) === null && newestPr(null) === null);
+    check('isRateLimited: 429, 403 with limit/message, not plain 403', isRateLimited(429, null, '') && isRateLimited(403, '0', '') && isRateLimited(403, null, 'API rate limit exceeded') && !isRateLimited(403, '4000', 'Resource not accessible') && !isRateLimited(404, '0', ''));
+    check('mergeBody: squash pinned to the head sha with the PR number in the title', JSON.stringify(mergeBody({ number: 9, title: ' Add x ', headSha: 'abc' })) === '{"merge_method":"squash","sha":"abc","commit_title":"Add x (#9)"}' && mergeBody({ number: 9, title: '', headSha: 'a' }).commit_title === 'Pull request #9 (#9)');
+    const opened = { status: 'pr_opened', prUrl: 'https://github.com/o/r/pull/1', summary: 'did it' } as const;
+    check('resolveBuildPr: agent result without a branch PR is trusted', JSON.stringify(resolveBuildPr(null, opened, 'v')) === '{"prUrl":"https://github.com/o/r/pull/1","summary":"did it","adopted":false}' && resolveBuildPr(null, null, 'v') === null && resolveBuildPr(null, { status: 'failed', reason: 'x' }, 'v') === null);
+    check('resolveBuildPr: an open branch PR is adopted when the agent failed, said nothing or named another PR', resolveBuildPr('https://github.com/o/r/pull/2', null, ' visible ')?.adopted === true && resolveBuildPr('https://github.com/o/r/pull/2', null, ' visible ')?.summary === 'visible' && resolveBuildPr('https://github.com/o/r/pull/2', { status: 'failed', reason: 'x' }, 'v')?.prUrl === 'https://github.com/o/r/pull/2' && resolveBuildPr('https://github.com/o/r/pull/2', opened, 'v')?.prUrl === 'https://github.com/o/r/pull/2' && resolveBuildPr('https://github.com/o/r/pull/2', opened, 'v')?.adopted === true && resolveBuildPr('https://github.com/o/r/pull/1', opened, 'v')?.adopted === false);
+    const day = 24 * 3600_000;
+    check('adoptable: failed + branch + approved within 7 days', adoptable({ status: 'failed', branch: 'bot/1', approvedAt: 1000 }, 1000 + 6 * day) && !adoptable({ status: 'failed', branch: 'bot/1', approvedAt: 1000 }, 1000 + 8 * day) && !adoptable({ status: 'failed', branch: null, approvedAt: 1000 }, 2000) && !adoptable({ status: 'failed', branch: 'b', approvedAt: null }, 2000) && !adoptable({ status: 'pr_open', branch: 'b', approvedAt: 1000 }, 2000));
+  }
 
   const nt = (event: Parameters<typeof formatBuildNote>[0]['event'], extra: object = {}) => formatBuildNote({ jobId: 4, title: 'T', event, ...extra });
   check('formatBuildNote: queued / resumed', nt('queued', { position: 2, plan: '- x' }) === '[build update] job #4 "T": plan approved, queued for a build slot (#2 in line). Plan:\n- x' && nt('resumed').includes('restarted') && nt('resumed').includes('resuming'));

@@ -253,8 +253,8 @@ whether to reply. It can read the bot's own code to answer questions about it.
 An admin starts a change to the bot with the `/build request:<text>` slash command (when building is enabled). Inside
 a thread the request can refer to the discussion (`/build request: do what we discussed`); in a text channel the bot opens
 a new thread for it. The bot asks a planning agent to plan it, relays questions and replies, and, once the plan is
-approved, lets a build agent implement it, push a `bot/<job>` branch and open a PR with auto-merge. GitHub CI and branch
-protection gate the merge; Dokploy then redeploys from `main`. When the job is finished the thread returns to chat.
+approved, lets a build agent implement it, push a `bot/<job>` branch and open a PR. The bot then owns the PR: it waits for the CI check `build`,
+squash-merges the PR through the GitHub API once that check passed, and Dokploy redeploys from `main`. When the job is finished the thread returns to chat.
 The chat agent never starts a build itself; it tells members that an admin can request changes with `/build`.
 
 Requests are planned in parallel (one request per thread at a time). Approved requests build up to **Parallel builds**
@@ -262,13 +262,14 @@ at once (dashboard, 1–5, default 1; more than 1 risks PR conflicts); the rest 
 shows "queued, #N in line". If the bot or agent container restarts mid-run (Dokploy redeploys both on every merge),
 the interrupted agent session is resumed (up to 2 times) instead of failing. If an open PR gets a merge conflict
 with `main`, the build agent gets one automatic attempt to merge `main` into the branch (no force push); if that
-fails, the thread is asked to merge manually.
+fails, the thread is asked to merge manually. If CI fails, the agent likewise gets one automatic attempt to fix it. If the agent
+opened a PR but then failed or reported nothing, the bot finds the PR by its branch and tracks it anyway.
 
 ```
 Discord thread <-> bot --HTTP (Basic auth)--> opencode container (feature-plan / feature-build agents)
                                                   |  git worktree of this repo, gh CLI
                                                   v
-                                       PR -> CI (.github/workflows/ci.yml) -> auto-merge -> Dokploy redeploy
+                                       PR -> CI (.github/workflows/ci.yml) -> bot merges -> Dokploy redeploy
 ```
 
 The agents are defined in `.opencode/agents/` (`chat` can only search/fetch the web and read files, `feature-plan` is
@@ -295,11 +296,12 @@ Setup:
    - `OPENCODE_PASSWORD`: a long random shared secret (`openssl rand -hex 32`), shared by the bot and the agent.
      Clients use HTTP Basic auth with user `opencode`. If empty, the agent container idles and self-building is off.
    - `GH_TOKEN`: a fine-grained personal access token limited to this repository, with Contents: Read and write
-     and Pull requests: Read and write.
+     and Pull requests: Read and write, plus Checks: Read and Actions: Read. The agent container uses it to push and open
+     PRs, and the bot uses it to find PRs, read the `build` check and merge. Without it the bot only tracks PRs.
    - `REPO_URL`, `GIT_EMAIL`: optional overrides.
-2. In the GitHub repo settings: enable "Allow auto-merge", and add a branch protection rule (or ruleset) for `main`
-   that requires pull requests and the `build` status check from the CI workflow. Without required checks, auto-merge
-   would merge immediately.
+2. In the GitHub repo settings: "Allow auto-merge" is not needed. Optionally add a branch protection rule (or ruleset)
+   for `main` that requires the `build` status check from the CI workflow. The bot merges only after the `build` check
+   passed on the PR's head commit, even if the token owner could bypass the rule.
 3. Dokploy: put the values in the compose app's Environment tab (it writes `.env` next to the compose file);
    no domain or port is needed for the `opencode` service. Pushes to `main` redeploy both services; the `opencode-workspace`
    and `opencode-state` volumes keep the clone and session history across redeploys.
@@ -310,7 +312,7 @@ Security: only server administrators can start a feature request (enforced by th
 receives bot secrets (compose passes it only its own five variables, not the whole `.env`; the bot does see
 `GH_TOKEN` and `OPENCODE_API_KEY` through `.env`), has no published port, requires the shared password, and its token can
 only touch this repository. The build agent is denied reading `.env*`, pushing to `main`, force-pushing and editing
-`.github/workflows` or `.opencode/`; branch protection is the real enforcement, so keep it enabled.
+`.github/workflows` or `.opencode/`; branch protection is still worth keeping enabled.
 
 ## Offline smoke test
 

@@ -114,7 +114,7 @@ export function decideRecovery(opts: { kind: 'plan' | 'build'; reply: ReplyLike;
 
 export const BUILD_RESUME_PROMPT =
   'Your previous run was interrupted by a restart. Inspect the worktree (git status, git log, whether the branch is pushed and a PR exists via `gh pr view`) ' +
-  'and continue from where you left off, then finish with the required json block.';
+  'and continue from where you left off (never open a second PR for the branch, never merge: the bot merges after CI passes), then finish with the required json block.';
 
 export const PLAN_RESUME_PROMPT = 'The bot restarted before you finished your last reply. Re-read the latest message above, continue, and finish with the required json block.';
 
@@ -123,7 +123,7 @@ export const MAX_ERROR_RETRIES = 2;
 
 export const BUILD_ERROR_RETRY_PROMPT =
   'Your previous run was interrupted by an error. Inspect the worktree (git status, git log, whether the branch is pushed and a PR exists via `gh pr view`) ' +
-  'and continue from where you left off, then finish with the required json block.';
+  'and continue from where you left off (never open a second PR for the branch, never merge: the bot merges after CI passes), then finish with the required json block.';
 
 export const PLAN_ERROR_RETRY_PROMPT = 'Your last reply was interrupted by an error. Re-read the latest message above, continue, and finish with the required json block.';
 
@@ -173,9 +173,41 @@ export function buildPrompt(input: { request: string; title: string | null; plan
 export function conflictFixPrompt(prUrl: string): string {
   return (
     `Your PR ${prUrl} has merge conflicts with main. Run \`git fetch origin && git merge origin/main\`, resolve conflicts keeping both sides' intent, ` +
-    'run `npm run build` and `npm run smoke`, commit the merge and `git push` (no force push). Auto-merge stays enabled. ' +
+    'run `npm run build` and `npm run smoke`, commit the merge and `git push` (no force push). The bot merges the PR once CI passes. ' +
     'Finish with the required json block (pr_opened with the same PR url, or failed).'
   );
+}
+
+export function ciFixPrompt(prUrl: string, branch: string | null): string {
+  const b = branch ?? 'your branch';
+  return (
+    `The CI check \`build\` failed on your PR ${prUrl}. Inspect the failure with \`gh run list --branch ${b}\` and \`gh run view <id> --log-failed\`, ` +
+    `fix it on the same branch (${b}), run \`npm run build\` and \`npm run smoke\`, commit and \`git push\` (no force push). ` +
+    'Reuse the existing PR (do not open a new one); the bot merges it once CI passes. ' +
+    'Finish with the required json block (pr_opened with the same PR url, or failed).'
+  );
+}
+
+export type FixReason = 'conflict' | 'ci';
+
+/** Prompt for the one automatic fix attempt of the given reason. */
+export function fixPrompt(reason: FixReason, prUrl: string, branch: string | null): string {
+  return reason === 'ci' ? ciFixPrompt(prUrl, branch) : conflictFixPrompt(prUrl);
+}
+
+export type CiAction = 'none' | 'merge' | 'fix' | 'wait' | 'notify';
+
+/**
+ * What to do about an open, non-conflicted PR given the CI state of its head commit. `merge`: CI passed and GitHub
+ * considers it mergeable; `fix`: CI failed and the one automatic fix is still unused; `wait`: wants to fix but no
+ * build slot is free; `notify`: the fix was used and CI still fails on this sha (post once per sha, after settling).
+ */
+export function ciAction(opts: { ci: 'pending' | 'success' | 'failure' | 'missing'; mergeability: 'conflict' | 'unknown' | 'ok'; ciFixAttempts: number; slotFree: boolean; notifiedForSha: boolean; sinceUpdateMs: number }): CiAction {
+  if (opts.ci === 'success') return opts.mergeability === 'ok' ? 'merge' : 'none';
+  if (opts.ci !== 'failure') return 'none';
+  if (opts.ciFixAttempts === 0) return opts.slotFree ? 'fix' : 'wait';
+  // Right after a fix GitHub may still report the old head commit: give it time to settle before giving up.
+  return opts.notifiedForSha || opts.sinceUpdateMs < CONFLICT_SETTLE_MS ? 'none' : 'notify';
 }
 
 export type ConflictAction = 'none' | 'fix' | 'wait' | 'notify';

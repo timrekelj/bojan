@@ -167,7 +167,7 @@ export function replaceBotMention(content: string, botId: string, botName: strin
 export interface BuildNoteInfo {
   jobId: number;
   title: string | null;
-  event: 'approved' | 'queued' | 'resumed' | 'conflict_fix_started' | 'conflict_fixed' | 'conflict_failed' | 'pr_opened' | 'merged' | 'closed' | 'failed' | 'cancelled';
+  event: 'approved' | 'queued' | 'resumed' | 'conflict_fix_started' | 'conflict_fixed' | 'conflict_failed' | 'ci_fix_started' | 'ci_fixed' | 'ci_failed' | 'merge_failed' | 'pr_opened' | 'merged' | 'closed' | 'failed' | 'cancelled';
   plan?: string;
   /** 1-based place in the build queue ('queued'). */
   position?: number;
@@ -194,6 +194,14 @@ export function formatBuildNote(n: BuildNoteInfo): string {
       return `${head} merge conflicts fixed.${pr}`;
     case 'conflict_failed':
       return `${head} could not fix the merge conflicts automatically, needs a manual merge.${pr}${n.reason ? ` ${clip(n.reason.replace(/\s+/g, ' ').trim(), 400)}` : ''}`;
+    case 'ci_fix_started':
+      return `${head} the CI build check failed; trying to fix it automatically.${pr}`;
+    case 'ci_fixed':
+      return `${head} CI fix pushed, waiting for the build check.${pr}`;
+    case 'ci_failed':
+      return `${head} CI is still failing after the automatic fix, needs a manual look.${pr}${n.reason ? ` ${clip(n.reason.replace(/\s+/g, ' ').trim(), 400)}` : ''}`;
+    case 'merge_failed':
+      return `${head} CI passed but GitHub refused to merge the PR.${pr}${n.reason ? ` ${clip(n.reason.replace(/\s+/g, ' ').trim(), 400)}` : ''}`;
     case 'pr_opened':
       return `${head} PR opened${pr}${n.summary ? ` — ${clip(n.summary.replace(/\s+/g, ' ').trim(), 600)}` : ''}`;
     case 'merged':
