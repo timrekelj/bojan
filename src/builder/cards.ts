@@ -125,6 +125,22 @@ export function buildMergeFailedCard(d: { title: string; prUrl: string; message:
   ], 3);
 }
 
+export function buildPrMismatchCard(d: { title: string; prUrl: string }): BuilderMessage {
+  return build(RED, [
+    '### Not merging: wrong pull request',
+    d.title ? `**${d.title}**` : '',
+    `[This pull request](${d.prUrl}) is not opened from this job's branch in this repository, so I will not merge it. Check which PR belongs to the request.`,
+  ], 2);
+}
+
+export function buildCiMissingCard(d: { title: string; prUrl: string }): BuilderMessage {
+  return build(YELLOW, [
+    '### No CI run found',
+    d.title ? `**${d.title}**` : '',
+    `No \`build\` check has run for [this pull request](${d.prUrl}) yet. Check GitHub Actions. I keep waiting and merge once CI passes.`,
+  ], 2);
+}
+
 export function buildConflictManualCard(d: { title: string; prUrl: string; reason?: string }): BuilderMessage {
   return build(RED, [
     '### Could not resolve conflicts automatically',

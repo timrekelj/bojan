@@ -185,15 +185,21 @@ export function fixPrompt(reason: FixReason, prUrl: string, branch: string | nul
   return reason === 'ci' ? ciFixPrompt(prUrl, branch) : conflictFixPrompt(prUrl);
 }
 
-export type CiAction = 'none' | 'merge' | 'fix' | 'wait' | 'notify';
+/** How long a PR may have no CI run at all before the thread is told. */
+export const MISSING_CI_MS = 30 * 60_000;
+
+export type CiAction = 'none' | 'merge' | 'fix' | 'wait' | 'notify' | 'missingNotify';
 
 /**
  * What to do about an open, non-conflicted PR given the CI state of its head commit. `merge`: CI passed and GitHub
  * considers it mergeable; `fix`: CI failed and the one automatic fix is still unused; `wait`: wants to fix but no
- * build slot is free; `notify`: the fix was used and CI still fails on this sha (post once per sha, after settling).
+ * build slot is free; `notify`: the fix was used and CI still fails on this sha (post once per sha, after settling);
+ * `missingNotify`: no CI run exists after MISSING_CI_MS (post once per sha; keep waiting). `notifiedForSha` refers to the
+ * notice relevant for the given `ci` state.
  */
 export function ciAction(opts: { ci: 'pending' | 'success' | 'failure' | 'missing'; mergeability: 'conflict' | 'unknown' | 'ok'; ciFixAttempts: number; slotFree: boolean; notifiedForSha: boolean; sinceUpdateMs: number }): CiAction {
   if (opts.ci === 'success') return opts.mergeability === 'ok' ? 'merge' : 'none';
+  if (opts.ci === 'missing') return opts.notifiedForSha || opts.sinceUpdateMs < MISSING_CI_MS ? 'none' : 'missingNotify';
   if (opts.ci !== 'failure') return 'none';
   if (opts.ciFixAttempts === 0) return opts.slotFree ? 'fix' : 'wait';
   // Right after a fix GitHub may still report the old head commit: give it time to settle before giving up.

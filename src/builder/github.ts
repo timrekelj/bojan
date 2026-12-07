@@ -13,6 +13,16 @@ export interface GhPr extends PrInfo {
   headSha: string;
   /** Raw `mergeable_state` (clean, blocked, dirty, ...). */
   mergeableState: string;
+  /** Branch the PR is opened from (`head.ref`); '' when unknown. */
+  headRef: string;
+  /** `owner/repo` of the repository the PR targets (`base.repo.full_name`); '' when unknown. */
+  repoFullName: string;
+}
+
+/** True only when the PR is the job's own: opened from the job's branch, in the configured repository. */
+export function prBelongsToJob(pr: Pick<GhPr, 'headRef' | 'repoFullName'>, job: { branch: string | null }, repo: RepoRef): boolean {
+  if (!job.branch || pr.headRef !== job.branch) return false;
+  return pr.repoFullName.toLowerCase() === `${repo.owner}/${repo.repo}`.toLowerCase();
 }
 
 export type MergeResult = { ok: true } | { ok: false; status: number; message: string };
@@ -33,7 +43,8 @@ interface PrApiJson extends PrJson {
   number?: unknown;
   html_url?: unknown;
   title?: unknown;
-  head?: { sha?: unknown } | null;
+  head?: { sha?: unknown; ref?: unknown } | null;
+  base?: { repo?: { full_name?: unknown } | null } | null;
 }
 
 /** Interpret one GitHub pull request JSON object; null when it lacks the basics. */
@@ -47,6 +58,8 @@ export function ghPrFromJson(json: PrApiJson): GhPr | null {
     title: typeof json.title === 'string' ? json.title : '',
     headSha,
     mergeableState: typeof json.mergeable_state === 'string' ? json.mergeable_state : '',
+    headRef: typeof json.head?.ref === 'string' ? json.head.ref : '',
+    repoFullName: typeof json.base?.repo?.full_name === 'string' ? json.base.repo.full_name : '',
   };
 }
 
@@ -77,12 +90,14 @@ export function ciStateFromCheckRuns(json: { check_runs?: unknown } | null | und
     case 'neutral':
     case 'skipped':
       return 'success';
-    case 'failure':
+    // A cancelled run (e.g. superseded by a newer push) is not a verdict: wait for the next run.
     case 'cancelled':
+    case 'stale':
+      return 'pending';
+    case 'failure':
     case 'timed_out':
     case 'action_required':
     case 'startup_failure':
-    case 'stale':
       return 'failure';
     default:
       return 'failure';

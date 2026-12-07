@@ -98,19 +98,25 @@ export function parseRepoUrl(url: string): RepoRef | null {
   return m ? { owner: m[1]!, repo: m[2]! } : null;
 }
 
+/** True when the PR url points into the given repository (case-insensitive). */
+export function prUrlInRepo(prUrl: string, repo: RepoRef): boolean {
+  const ref = parsePrUrl(prUrl);
+  return ref !== null && ref.owner.toLowerCase() === repo.owner.toLowerCase() && ref.repo.toLowerCase() === repo.repo.toLowerCase();
+}
+
 /**
  * Which PR a finished build run belongs to. `branchPrUrl` is the OPEN PR GitHub has for the job's branch
  * (null when there is none or it could not be looked up). A PR on the branch always wins over what the agent
  * said (it may have crashed, failed or reported another URL after opening it); without one, only a valid
- * `pr_opened` result counts. null = the run produced no PR.
+ * `pr_opened` result counts, and only when it points into `repo` (when given). null = the run produced no PR.
  */
-export function resolveBuildPr(branchPrUrl: string | null, build: BuildResult | null, visible: string): { prUrl: string; summary: string; adopted: boolean } | null {
+export function resolveBuildPr(branchPrUrl: string | null, build: BuildResult | null, visible: string, repo?: RepoRef): { prUrl: string; summary: string; adopted: boolean } | null {
   if (branchPrUrl) {
     const agreed = build?.status === 'pr_opened' && build.prUrl === branchPrUrl;
     const summary = build?.status === 'pr_opened' ? build.summary : visible.trim();
     return { prUrl: branchPrUrl, summary, adopted: !agreed };
   }
-  if (build?.status === 'pr_opened') return { prUrl: build.prUrl, summary: build.summary, adopted: false };
+  if (build?.status === 'pr_opened' && (!repo || prUrlInRepo(build.prUrl, repo))) return { prUrl: build.prUrl, summary: build.summary, adopted: false };
   return null;
 }
 

@@ -10,12 +10,14 @@ import {
   buildClosedCard,
   buildConflictFixCard,
   buildConflictFixedCard,
+  buildCiMissingCard,
   buildConflictManualCard,
   buildFailedCard,
   buildMergeFailedCard,
   buildMergedCard,
   buildNoteCard,
   buildPlanCard,
+  buildPrMismatchCard,
   buildPrOpenedCard,
   buildQueuedCard,
   buildResumingCard,
@@ -28,8 +30,8 @@ import { NO_MENTIONS, withReply } from '../discord.js';
 import { AGENT_FILES } from './agents.js';
 import { OpenCodeAgent, REPO_DIR, type AgentReply } from './opencode.js';
 import { formatBuildNote, type BuildNoteInfo, type PromptImage, MAX_IMAGES } from './chat-parse.js';
-import { adoptable, normalizeBuildResult, normalizePlanResult, parseAgentReply, parseModelRef, parsePrUrl, resolveBuildPr, type PrInfo } from './parse.js';
-import { GithubClient, type GhPr, type GithubApi } from './github.js';
+import { adoptable, normalizeBuildResult, normalizePlanResult, parseAgentReply, parseModelRef, parsePrUrl, prUrlInRepo, resolveBuildPr, type PrInfo } from './parse.js';
+import { GithubClient, prBelongsToJob, type GhPr, type GithubApi } from './github.js';
 import { BUILDING, DONE, FAILED, PLANNING, addReaction, removeOwnReaction } from './reactions.js';
 import { BUILD_ERROR_RETRY_PROMPT, PLAN_ERROR_RETRY_PROMPT, MAX_ERROR_RETRIES, canCancel, retryAction, isTransientAgentError, BUILD_RESUME_PROMPT, PLAN_RESUME_PROMPT, buildPrompt, buildingActivity, ciAction, conflictAction, decideRecovery, fixPrompt, type FixReason, followUpPrompt, formatPlannerMessage, freeSlots, shouldHoldPlanReply, reactionChannelFor, pickJobsToStart, planChanged, queuePosition } from './queue.js';
 
@@ -705,13 +707,16 @@ export class BuilderRunner {
     const build = normalizeBuildResult(result);
     if (!build) return this.failFix(job.id, `The build agent did not report a result.${visible ? `\n\n${excerpt(visible)}` : ''}`, reason);
     if (build.status === 'failed') return this.failFix(job.id, build.reason, reason);
+    if (!prUrlInRepo(build.prUrl, config.githubRepo)) {
+      return this.failFix(job.id, `The build agent reported a pull request outside this repository (${build.prUrl}).`, reason);
+    }
     if (job.prUrl && build.prUrl !== job.prUrl) {
       console.warn(`[builder] guild=${job.guildId} job=${job.id} ${reason} fix reported a different PR (keeping ${job.prUrl}, agent said ${build.prUrl})`);
       return this.failFix(job.id, `The build agent reported a different pull request (${build.prUrl}) than the one being tracked (${job.prUrl}).`, reason);
     }
     this.db.updateBuildJob(job.id, { prUrl: build.prUrl, error: null });
     this.db.setBuildJobStatus(job.id, 'pr_open');
-    this.db.setState(`builder:fix-reason:${job.id}`, '');
+    this.db.deleteState(`builder:fix-reason:${job.id}`);
     const fresh = this.db.getBuildJob(job.id) ?? job;
     console.log(`[builder] guild=${job.guildId} job=${job.id} ${reason} fix pushed: ${build.prUrl}`);
     this.note(fresh, { event: reason === 'ci' ? 'ci_fixed' : 'conflict_fixed', prUrl: build.prUrl });
@@ -720,9 +725,9 @@ export class BuilderRunner {
   }
 
   /** The PR is still open, so the job is not failed: record why and ask for a manual fix (once). */
-  private async failFix(jobId: number, reason: string, kind: FixReason = 'conflict'): Promise<void> {
+  private async failFix(jobId: number, reason: string, kind: FixReason): Promise<void> {
     if (this.isCancelled(jobId)) return;
-    this.db.setState(`builder:fix-reason:${jobId}`, '');
+    this.db.deleteState(`builder:fix-reason:${jobId}`);
     this.db.updateBuildJob(jobId, kind === 'conflict' ? { error: reason.slice(0, 2000), conflictNotified: true } : { error: reason.slice(0, 2000) });
     this.db.setBuildJobStatus(jobId, 'pr_open');
     const job = this.db.getBuildJob(jobId);
@@ -750,6 +755,10 @@ export class BuilderRunner {
         console.warn(`[builder] guild=${job.guildId} job=${job.id} GitHub rate limit hit while looking up the PR for ${job.branch}`);
         return null;
       }
+      if (pr && pr.state === 'open' && !prBelongsToJob(pr, job, config.githubRepo)) {
+        console.warn(`[builder] guild=${job.guildId} job=${job.id} PR ${pr.htmlUrl} found for ${job.branch} does not belong to the job (head ${pr.headRef || '?'}, repo ${pr.repoFullName || '?'}), ignoring it`);
+        return null;
+      }
       return pr && pr.state === 'open' ? pr.htmlUrl : null;
     } catch (err) {
       console.warn(`[builder] guild=${job.guildId} job=${job.id} PR lookup for ${job.branch} failed:`, err instanceof Error ? err.message : err);
@@ -773,7 +782,7 @@ export class BuilderRunner {
     const { visible, result } = parseAgentReply(reply.text);
     const build = reply.error ? null : normalizeBuildResult(result);
     // The agent may have opened the PR and then failed, run out of steps or reported another URL: the branch is the truth.
-    const resolved = resolveBuildPr(await this.openBranchPr(job), build, visible);
+    const resolved = resolveBuildPr(await this.openBranchPr(job), build, visible, config.githubRepo);
     if (this.isCancelled(job.id)) return;
     if (!resolved) {
       if (reply.error) await this.fail(job.id, `The build agent reported an error: ${reply.error}`);
@@ -922,6 +931,10 @@ export class BuilderRunner {
             console.warn('[builder] GitHub rate limit hit, will retry next round');
             break;
           }
+          if (!prUrlInRepo(job.prUrl as string, config.githubRepo) || !prBelongsToJob(info, job, config.githubRepo)) {
+            await this.prMismatch(job, info);
+            continue;
+          }
           if (info.state === 'merged') {
             this.db.setBuildJobStatus(job.id, 'merged');
             this.note(job, { event: 'merged', prUrl: job.prUrl });
@@ -945,6 +958,16 @@ export class BuilderRunner {
     } finally {
       this.pollingPrs = false;
     }
+  }
+
+  /** The tracked PR is not the job's own (other branch or repository): never touch it; tell the thread once. */
+  private async prMismatch(job: BuildJob, info: GhPr): Promise<void> {
+    console.warn(`[builder] guild=${job.guildId} job=${job.id} tracked PR ${job.prUrl} does not belong to this job (expected branch ${job.branch ?? 'none'} in ${config.githubRepo.owner}/${config.githubRepo.repo}, got head ${info.headRef || '?'} in ${info.repoFullName || '?'}), not merging`);
+    const key = `builder:pr-mismatch:${job.id}`;
+    if (this.db.getState(key) === job.prUrl) return;
+    this.db.setState(key, job.prUrl as string);
+    this.note(job, { event: 'pr_mismatch', prUrl: job.prUrl });
+    await this.post(job, buildPrMismatchCard({ title: job.title ?? '', prUrl: job.prUrl as string }));
   }
 
   /** An open, conflicted PR: start the one automatic conflict fix, or post the manual-merge card once. */
@@ -990,7 +1013,7 @@ export class BuilderRunner {
       mergeability: info.mergeability,
       ciFixAttempts: this.ciAttempts(job.id),
       slotFree,
-      notifiedForSha: this.db.getState(`builder:ci-notified:${job.id}`) === info.headSha,
+      notifiedForSha: this.db.getState(ci === 'missing' ? `builder:ci-missing-notified:${job.id}` : `builder:ci-notified:${job.id}`) === info.headSha,
       sinceUpdateMs: Date.now() - job.updatedAt,
     });
     if (action === 'merge') return this.tryMerge(job, info);
@@ -1008,6 +1031,11 @@ export class BuilderRunner {
       this.launchFix(job, 'ci');
     } else if (action === 'wait') {
       console.log(`[builder] guild=${job.guildId} job=${job.id} CI failed, waiting for a free build slot to fix it`);
+    } else if (action === 'missingNotify') {
+      this.db.setState(`builder:ci-missing-notified:${job.id}`, info.headSha);
+      console.warn(`[builder] guild=${job.guildId} job=${job.id} no CI run found for ${info.headSha.slice(0, 7)} after ${Math.round((Date.now() - job.updatedAt) / 60_000)} min, still waiting`);
+      this.note(job, { event: 'ci_missing', prUrl: job.prUrl });
+      await this.post(job, buildCiMissingCard({ title: job.title ?? '', prUrl: job.prUrl as string }));
     } else if (action === 'notify') {
       this.db.setState(`builder:ci-notified:${job.id}`, info.headSha);
       console.warn(`[builder] guild=${job.guildId} job=${job.id} CI still failing on ${info.headSha.slice(0, 7)} after the automatic fix`);
@@ -1025,6 +1053,7 @@ export class BuilderRunner {
       }
       return;
     }
+    if (!prBelongsToJob(info, job, config.githubRepo)) return this.prMismatch(job, info);
     const res = await this.github.merge({ number: info.number, title: info.title, headSha: info.headSha });
     if (res === 'rate-limited') return 'rate-limited';
     if (res.ok) {

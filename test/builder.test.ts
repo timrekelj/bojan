@@ -4,16 +4,16 @@ import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import { BotDatabase, clampLimitThreshold, clampSteps, DEFAULT_CHAT_STEPS, DEFAULT_BUILD_STEPS, MAX_STEPS_LIMIT } from '../src/db.js';
 import { LIVE_SCRIPT, logsParts, requestsParts } from '../src/web/views.js';
-import { adoptable, branchName, parseRepoUrl, resolveBuildPr, formatCost, formatTokens, formatUsage, isAdminLike, normalizeBuildResult, normalizePlanResult, parseAgentReply, parseModelRef, parsePrUrl, prInfoFromJson, prStateFromJson, stripBotMention, worktreeDirFor } from '../src/builder/parse.js';
-import { ciStateFromCheckRuns, ghPrFromJson, isRateLimited, mergeBody, newestPr } from '../src/builder/github.js';
-import { buildBuildingCard, buildCancelledCard, buildClosedCard, buildConflictFixCard, buildConflictFixedCard, buildConflictManualCard, buildCiFixCard, buildCiFixedCard, buildCiManualCard, buildMergeFailedCard, buildQueuedCard, buildResumingCard, buildFailedCard, buildMergedCard, buildNoteCard, buildPlanCard, buildPrOpenedCard, type BuilderMessage } from '../src/builder/cards.js';
+import { adoptable, branchName, parseRepoUrl, resolveBuildPr, formatCost, formatTokens, formatUsage, isAdminLike, normalizeBuildResult, normalizePlanResult, parseAgentReply, parseModelRef, parsePrUrl, prUrlInRepo, prInfoFromJson, prStateFromJson, stripBotMention, worktreeDirFor } from '../src/builder/parse.js';
+import { ciStateFromCheckRuns, ghPrFromJson, prBelongsToJob, isRateLimited, mergeBody, newestPr } from '../src/builder/github.js';
+import { buildBuildingCard, buildCiMissingCard, buildPrMismatchCard, buildCancelledCard, buildClosedCard, buildConflictFixCard, buildConflictFixedCard, buildConflictManualCard, buildCiFixCard, buildCiFixedCard, buildCiManualCard, buildMergeFailedCard, buildQueuedCard, buildResumingCard, buildFailedCard, buildMergedCard, buildNoteCard, buildPlanCard, buildPrOpenedCard, type BuilderMessage } from '../src/builder/cards.js';
 import { builderBuildButtonId, canUseBuilderButton, parseBuilderButtonId } from '../src/builder/buttons.js';
 import { extractReply, isAuthError, lastConversationIsAssistant } from '../src/builder/opencode.js';
 import { addUsage, estimateCostUsd, goPriceFor, parseGoPrices } from '../src/builder/pricing.js';
 import { parseBuilderForm, parseChatLanguages, parseLimitThreshold, parseSteps } from '../src/builder/form.js';
 import { withSteps } from '../src/builder/agents.js';
 import { blockingLimit, formatLimitDenial, LimitGate } from '../src/builder/limits.js';
-import { BUILD_RESUME_PROMPT, canCancel, retryAction, isTransientAgentError, buildPrompt, CONFLICT_SETTLE_MS, FOLLOW_UP_HEADER, followUpPrompt, formatPlannerMessage, shouldHoldPlanReply, buildingActivity, reactionChannelFor, ciAction, ciFixPrompt, conflictAction, conflictFixPrompt, fixPrompt, decideRecovery, freeSlots, pickJobsToStart, planChanged, queuePosition, sortQueue } from '../src/builder/queue.js';
+import { BUILD_RESUME_PROMPT, canCancel, retryAction, isTransientAgentError, buildPrompt, CONFLICT_SETTLE_MS, MISSING_CI_MS, FOLLOW_UP_HEADER, followUpPrompt, formatPlannerMessage, shouldHoldPlanReply, buildingActivity, reactionChannelFor, ciAction, ciFixPrompt, conflictAction, conflictFixPrompt, fixPrompt, decideRecovery, freeSlots, pickJobsToStart, planChanged, queuePosition, sortQueue } from '../src/builder/queue.js';
 import { buildAnnouncement, buildCommandRefusal, buildSlotRefusal } from '../src/builder/command.js';
 import { chatThreadNameFor, chunkMessage, BUILD_COMMAND_RULE, formatChatMessage, formatInitialPrompt, formatJobStatus, formatThreadContext, sinceLastBotMessage, formatTranscript, languageDirective, parseChatReply, pickReplyTarget, replaceBotMention, formatUsageLine, formatSystemStatus, formatBuildNote, withLanguageRule, withBuildCommandRule, withNotes, selectImages } from '../src/builder/chat-parse.js';
 import { requestsPage } from '../src/web/views.js';
@@ -362,7 +362,8 @@ section("build queue, resume, conflict fix (pure)");
 
   {
     const cia = (o: Partial<Parameters<typeof ciAction>[0]>) => ciAction({ ci: 'failure', mergeability: 'ok', ciFixAttempts: 0, slotFree: true, notifiedForSha: false, sinceUpdateMs: 10 * CONFLICT_SETTLE_MS, ...o });
-    check('ciAction: pending / missing wait', cia({ ci: 'pending' }) === 'none' && cia({ ci: 'missing' }) === 'none');
+    check('ciAction: pending waits, missing waits while young', cia({ ci: 'pending' }) === 'none' && cia({ ci: 'missing', sinceUpdateMs: MISSING_CI_MS - 1 }) === 'none');
+    check('ciAction: missing for 30+ min notifies once per sha, keeps waiting otherwise', cia({ ci: 'missing', sinceUpdateMs: MISSING_CI_MS }) === 'missingNotify' && cia({ ci: 'missing', sinceUpdateMs: MISSING_CI_MS, notifiedForSha: true }) === 'none' && cia({ ci: 'missing', sinceUpdateMs: MISSING_CI_MS, ciFixAttempts: 1, slotFree: false }) === 'missingNotify');
     check('ciAction: success merges only when mergeable', cia({ ci: 'success' }) === 'merge' && cia({ ci: 'success', mergeability: 'unknown' }) === 'none' && cia({ ci: 'success', mergeability: 'conflict' }) === 'none');
     check('ciAction: failure -> one fix (or wait for a slot)', cia({}) === 'fix' && cia({ slotFree: false }) === 'wait');
     check('ciAction: after the fix notify once per sha, after settling', cia({ ciFixAttempts: 1 }) === 'notify' && cia({ ciFixAttempts: 1, notifiedForSha: true }) === 'none' && cia({ ciFixAttempts: 1, sinceUpdateMs: 1000 }) === 'none' && cia({ ciFixAttempts: 1, slotFree: false }) === 'notify');
@@ -376,7 +377,8 @@ section("build queue, resume, conflict fix (pure)");
     check('parseRepoUrl: rejects other hosts and junk', parseRepoUrl('https://gitlab.com/o/r.git') === null && parseRepoUrl('') === null && parseRepoUrl('o/r') === null && parseRepoUrl('https://github.com/o') === null);
     const run = (status: string, conclusion: string | null, started: string, id = 1) => ({ id, status, conclusion, started_at: started });
     check('ciStateFromCheckRuns: none / pending / success / failure', ciStateFromCheckRuns({ check_runs: [] }) === 'missing' && ciStateFromCheckRuns(null) === 'missing' && ciStateFromCheckRuns({ check_runs: [run('in_progress', null, '2026-01-01T00:00:00Z')] }) === 'pending' && ciStateFromCheckRuns({ check_runs: [run('queued', null, '2026-01-01T00:00:00Z')] }) === 'pending' && ciStateFromCheckRuns({ check_runs: [run('completed', 'success', '2026-01-01T00:00:00Z')] }) === 'success' && ciStateFromCheckRuns({ check_runs: [run('completed', 'failure', '2026-01-01T00:00:00Z')] }) === 'failure');
-    check('ciStateFromCheckRuns: cancelled / timed_out / action_required fail', ['cancelled', 'timed_out', 'action_required'].every((c) => ciStateFromCheckRuns({ check_runs: [run('completed', c, '2026-01-01T00:00:00Z')] }) === 'failure'));
+    check('ciStateFromCheckRuns: cancelled / stale are pending, not failure', ['cancelled', 'stale'].every((c) => ciStateFromCheckRuns({ check_runs: [run('completed', c, '2026-01-01T00:00:00Z')] }) === 'pending'));
+    check('ciStateFromCheckRuns: timed_out / action_required fail', ['timed_out', 'action_required'].every((c) => ciStateFromCheckRuns({ check_runs: [run('completed', c, '2026-01-01T00:00:00Z')] }) === 'failure'));
     check('ciStateFromCheckRuns: newest run wins (re-run after failure, new failure after success)', ciStateFromCheckRuns({ check_runs: [run('completed', 'failure', '2026-01-01T00:00:00Z', 1), run('completed', 'success', '2026-01-01T00:05:00Z', 2)] }) === 'success' && ciStateFromCheckRuns({ check_runs: [run('completed', 'success', '2026-01-01T00:00:00Z', 1), run('in_progress', null, '2026-01-01T00:05:00Z', 2)] }) === 'pending' && ciStateFromCheckRuns({ check_runs: [run('completed', 'success', '2026-01-01T00:00:00Z', 5), run('completed', 'failure', '2026-01-01T00:00:00Z', 6)] }) === 'failure');
     const prJson = { number: 12, html_url: 'https://github.com/o/r/pull/12', title: 'Add x', state: 'open', mergeable: true, mergeable_state: 'clean', head: { sha: 'abc123' } };
     const ghp = ghPrFromJson(prJson);
@@ -632,6 +634,19 @@ section("session transcript page + cache percent");
   check('buildPrompt: request, title, plan, approval', bp.includes('add <ping>') && bp.includes('Title: Ping') && bp.includes('Approved plan:\n- edit a.ts\n- test') && bp.includes('approved') && bp.includes('Implement it now') && !buildPrompt({ request: 'r', title: null, plan: 'p' }).includes('Title:'));
   const us = addUsage({ input: 1, output: 2, reasoning: 3, cacheRead: 4, cacheWrite: 5, costUsd: 0.5 }, { input: 10, output: 20, reasoning: 30, cacheRead: 40, cacheWrite: 50, costUsd: 0.25 });
   check('addUsage sums every field', us.input === 11 && us.output === 22 && us.reasoning === 33 && us.cacheRead === 44 && us.cacheWrite === 55 && us.costUsd === 0.75);
+}
+
+{
+  const repo = { owner: 'TimRekelj', repo: 'Bojan' };
+  const raw = { number: 12, html_url: 'https://github.com/timrekelj/bojan/pull/12', title: 'T', state: 'open', head: { sha: 'abc', ref: 'bot/12' }, base: { repo: { full_name: 'timrekelj/bojan' } } };
+  const gp = ghPrFromJson(raw)!;
+  check('ghPrFromJson: headRef and repoFullName', gp.headRef === 'bot/12' && gp.repoFullName === 'timrekelj/bojan' && ghPrFromJson({ ...raw, head: null, base: null })!.headRef === '');
+  check('prBelongsToJob: same branch + repo (case-insensitive)', prBelongsToJob(gp, { branch: 'bot/12' }, repo));
+  check('prBelongsToJob: other branch, other repo, no branch, unknown fields', !prBelongsToJob(gp, { branch: 'bot/13' }, repo) && !prBelongsToJob({ ...gp, repoFullName: 'evil/bojan' }, { branch: 'bot/12' }, repo) && !prBelongsToJob(gp, { branch: null }, repo) && !prBelongsToJob({ ...gp, headRef: '', repoFullName: '' }, { branch: 'bot/12' }, repo));
+  check('prUrlInRepo', prUrlInRepo('https://github.com/timrekelj/bojan/pull/3', repo) && !prUrlInRepo('https://github.com/other/bojan/pull/3', repo) && !prUrlInRepo('junk', repo));
+  const built = { status: 'pr_opened' as const, prUrl: 'https://github.com/other/repo/pull/3', summary: 's' };
+  check('resolveBuildPr: agent URL outside the repo is rejected (no branch PR -> null)', resolveBuildPr(null, built, '', repo) === null && resolveBuildPr(null, built, '')?.prUrl === built.prUrl && resolveBuildPr('https://github.com/timrekelj/bojan/pull/12', built, '', repo)?.prUrl === 'https://github.com/timrekelj/bojan/pull/12');
+  check('ci_missing / pr_mismatch notes and cards', formatBuildNote({ jobId: 1, title: null, event: 'ci_missing' }).includes('no CI run') && formatBuildNote({ jobId: 1, title: null, event: 'pr_mismatch' }).includes('does not belong') && buildCiMissingCard({ title: 'T', prUrl: 'u' }).components.length === 1 && buildPrMismatchCard({ title: 'T', prUrl: 'u' }).components.length === 1);
 }
 
 runChecks("self-building builder");

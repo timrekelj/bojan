@@ -167,7 +167,7 @@ export function replaceBotMention(content: string, botId: string, botName: strin
 export interface BuildNoteInfo {
   jobId: number;
   title: string | null;
-  event: 'approved' | 'queued' | 'resumed' | 'conflict_fix_started' | 'conflict_fixed' | 'conflict_failed' | 'ci_fix_started' | 'ci_fixed' | 'ci_failed' | 'merge_failed' | 'pr_opened' | 'merged' | 'closed' | 'failed' | 'cancelled';
+  event: 'approved' | 'queued' | 'resumed' | 'conflict_fix_started' | 'conflict_fixed' | 'conflict_failed' | 'ci_fix_started' | 'ci_fixed' | 'ci_failed' | 'merge_failed' | 'pr_mismatch' | 'ci_missing' | 'pr_opened' | 'merged' | 'closed' | 'failed' | 'cancelled';
   plan?: string;
   /** 1-based place in the build queue ('queued'). */
   position?: number;
@@ -202,6 +202,10 @@ export function formatBuildNote(n: BuildNoteInfo): string {
       return `${head} CI is still failing after the automatic fix, needs a manual look.${pr}${n.reason ? ` ${clip(n.reason.replace(/\s+/g, ' ').trim(), 400)}` : ''}`;
     case 'merge_failed':
       return `${head} CI passed but GitHub refused to merge the PR.${pr}${n.reason ? ` ${clip(n.reason.replace(/\s+/g, ' ').trim(), 400)}` : ''}`;
+    case 'pr_mismatch':
+      return `${head} the tracked PR does not belong to this job (wrong branch or repository), so the bot will not merge it.${pr}`;
+    case 'ci_missing':
+      return `${head} no CI run was found for the PR after a while; check GitHub Actions. Still waiting.${pr}`;
     case 'pr_opened':
       return `${head} PR opened${pr}${n.summary ? ` — ${clip(n.summary.replace(/\s+/g, ' ').trim(), 600)}` : ''}`;
     case 'merged':
