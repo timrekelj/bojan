@@ -28,7 +28,7 @@ export function parseAgentReply(text: string): ParsedReply {
   return { visible, result: null };
 }
 
-export type PlanStatus = 'needs_input' | 'approved' | 'cancelled';
+export type PlanStatus = 'needs_input' | 'cancelled';
 
 export interface PlanResult {
   status: PlanStatus;
@@ -43,13 +43,13 @@ function str(v: unknown): string {
   return typeof v === 'string' ? v.trim() : '';
 }
 
-/** Validate and normalize a feature-plan result; null when it has no valid status. */
+/** Validate and normalize a feature-plan result; null when it has no valid status. A legacy `approved` becomes `needs_input`: only the plan card's button approves. */
 export function normalizePlanResult(raw: Record<string, unknown> | null): PlanResult | null {
   if (!raw) return null;
   const status = str(raw.status);
   if (!PLAN_STATUSES.includes(status)) return null;
   const questions = Array.isArray(raw.questions) ? raw.questions.map(str).filter((q) => q.length > 0) : [];
-  return { status: status as PlanStatus, title: str(raw.title), plan: str(raw.plan), questions };
+  return { status: status === 'cancelled' ? 'cancelled' : 'needs_input', title: str(raw.title), plan: str(raw.plan), questions };
 }
 
 export type BuildResult = { status: 'pr_opened'; prUrl: string; summary: string } | { status: 'failed'; reason: string };

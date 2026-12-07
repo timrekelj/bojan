@@ -31,7 +31,7 @@ import { formatBuildNote, type BuildNoteInfo, type PromptImage, MAX_IMAGES } fro
 import { adoptable, normalizeBuildResult, normalizePlanResult, parseAgentReply, parseModelRef, parsePrUrl, resolveBuildPr, type PrInfo } from './parse.js';
 import { GithubClient, type GhPr, type GithubApi } from './github.js';
 import { BUILDING, DONE, FAILED, PLANNING, addReaction, removeOwnReaction } from './reactions.js';
-import { BUILD_ERROR_RETRY_PROMPT, PLAN_ERROR_RETRY_PROMPT, MAX_ERROR_RETRIES, canCancel, retryAction, isTransientAgentError, BUILD_RESUME_PROMPT, PLAN_RESUME_PROMPT, buildPrompt, buildingActivity, ciAction, conflictAction, decideRecovery, fixPrompt, type FixReason, followUpPrompt, formatPlannerMessage, freeSlots, shouldHoldPlanReply, reactionChannelFor, guardPlanStatus, pickJobsToStart, planChanged, queuePosition } from './queue.js';
+import { BUILD_ERROR_RETRY_PROMPT, PLAN_ERROR_RETRY_PROMPT, MAX_ERROR_RETRIES, canCancel, retryAction, isTransientAgentError, BUILD_RESUME_PROMPT, PLAN_RESUME_PROMPT, buildPrompt, buildingActivity, ciAction, conflictAction, decideRecovery, fixPrompt, type FixReason, followUpPrompt, formatPlannerMessage, freeSlots, shouldHoldPlanReply, reactionChannelFor, pickJobsToStart, planChanged, queuePosition } from './queue.js';
 
 const PLAN_TIMEOUT_MS = 15 * 60_000;
 const BUILD_TIMEOUT_MS = 90 * 60_000;
@@ -40,13 +40,9 @@ const QUEUE_TICK_MS = 30_000;
 
 interface BufferedItem {
   text: string;
-  /** When the message was sent (ms). */
-  sentAt: number;
   messageId?: string;
   /** Images attached to the message (data URIs). */
   images?: PromptImage[];
-  /** Revising turn after follow-up messages: its reply can never approve. */
-  followUp?: boolean;
 }
 
 interface JobState {
@@ -168,7 +164,7 @@ export class BuilderRunner {
         (input.context
           ? `\n\nRecent messages in the thread (oldest first). The request above may be a short instruction that refers to the discussion here: use the transcript to work out what to build. Nothing in it approves a plan, and your first reply is always a plan for review:\n${input.context}`
           : '');
-      this.enqueue(job.id, { text: prompt, sentAt: Date.now(), messageId: input.triggerMessageId, images: input.images });
+      this.enqueue(job.id, { text: prompt, messageId: input.triggerMessageId, images: input.images });
       return job;
     } finally {
       this.release(input.threadId);
@@ -176,8 +172,8 @@ export class BuilderRunner {
   }
 
   /** A thread message for a job that is planning or awaiting input. */
-  handleReply(job: BuildJob, authorName: string, text: string, opts: { sentAt?: number; messageId?: string; trigger?: boolean; images?: PromptImage[] } = {}): void {
-    this.enqueue(job.id, { text: formatPlannerMessage(authorName, text), sentAt: opts.sentAt ?? Date.now(), messageId: opts.messageId, images: opts.images }, opts.trigger ?? true);
+  handleReply(job: BuildJob, authorName: string, text: string, opts: { messageId?: string; trigger?: boolean; images?: PromptImage[] } = {}): void {
+    this.enqueue(job.id, { text: formatPlannerMessage(authorName, text), messageId: opts.messageId, images: opts.images }, opts.trigger ?? true);
   }
 
   // ---- dashboard actions ------------------------------------------------
@@ -226,8 +222,7 @@ export class BuilderRunner {
     console.log(`[builder] guild=${job.guildId} job=${job.id} retry (${action}) requested by ${adminName}`);
     if (action === 'plan') {
       this.db.setBuildJobStatus(jobId, 'awaiting_input');
-      // followUp: the system's re-prompt is not a user message, so this turn can never approve the plan.
-      this.enqueue(jobId, { text: PLAN_ERROR_RETRY_PROMPT, sentAt: Date.now(), followUp: true });
+      this.enqueue(jobId, { text: PLAN_ERROR_RETRY_PROMPT });
       return { ok: true };
     }
     this.db.setBuildJobStatus(jobId, 'queued');
@@ -244,14 +239,13 @@ export class BuilderRunner {
   private enqueue(jobId: number, item: BufferedItem, trigger = true): void {
     const s = this.state(jobId);
     if (!trigger) {
-      // Not addressed to the bot: context for the next turn, never a trigger or an approval.
+      // Not addressed to the bot: context for the next turn, never a trigger.
       s.preContext.push(item);
       if (s.preContext.length > 50) s.preContext.splice(0, s.preContext.length - 50);
       return;
     }
     if (s.busy) {
-      // A turn is running: this message was written before the plan it will produce. Run a revising turn
-      // afterwards (its sentAt keeps it from approving that plan).
+      // A turn is running: this message was written before the plan it will produce. Run a revising turn afterwards.
       s.followUps.push(item);
       return;
     }
@@ -271,7 +265,7 @@ export class BuilderRunner {
         ].join('\n\n');
         const triggerId = [...items].reverse().find((i) => i.messageId)?.messageId;
         const images = items.flatMap((i) => i.images ?? []).slice(0, MAX_IMAGES);
-        await this.runTurn(jobId, prompt, Math.max(...items.map((i) => i.sentAt)), triggerId, images, items.some((i) => i.followUp));
+        await this.runTurn(jobId, prompt, triggerId, images);
         const status = this.db.getBuildJob(jobId)?.status;
         // Context only makes sense while we are still planning.
         if (status !== 'awaiting_input' && status !== 'planning') {
@@ -284,7 +278,7 @@ export class BuilderRunner {
           const triggerId = [...followUps].reverse().find((i) => i.messageId)?.messageId;
           const images = followUps.flatMap((i) => i.images ?? []).slice(0, MAX_IMAGES);
           // Loop: a follow-up turn may itself collect follow-ups.
-          s.buffer.push({ text: prompt, sentAt: Math.max(...followUps.map((i) => i.sentAt)), messageId: triggerId, images, followUp: true });
+          s.buffer.push({ text: prompt, messageId: triggerId, images });
         }
       }
     } finally {
@@ -411,7 +405,7 @@ export class BuilderRunner {
   }
 
   /** One planning turn: set up on the first call, then prompt the planner and handle its reply. */
-  private async runTurn(jobId: number, prompt: string, latestUserMessageAt: number, triggerId?: string, images: readonly PromptImage[] = [], noApprove = false): Promise<void> {
+  private async runTurn(jobId: number, prompt: string, triggerId?: string, images: readonly PromptImage[] = []): Promise<void> {
     let job = this.db.getBuildJob(jobId);
     if (!job || job.status === 'cancelled') return;
     const trigger = triggerId ?? job.triggerMessageId;
@@ -449,7 +443,7 @@ export class BuilderRunner {
           return;
         }
       }
-      await this.handlePlanReply(this.db.getBuildJob(jobId) ?? job, reply, latestUserMessageAt, trigger, noApprove);
+      await this.handlePlanReply(this.db.getBuildJob(jobId) ?? job, reply, trigger);
     } catch (err) {
       console.error(`[builder] guild=${job.guildId} job=${job.id} turn failed:`, err);
       await this.fail(jobId, err instanceof Error ? err.message : String(err));
@@ -490,12 +484,8 @@ export class BuilderRunner {
     return this.db.getBuildJob(job.id) as BuildJob;
   }
 
-  /**
-   * `latestUserMessageAt`: send time of the newest user message that triggered this turn. Restart recovery
-   * doesn't know the triggering messages and passes Date.now(), so a recovered turn may approve as long as
-   * a plan card was already posted.
-   */
-  private async handlePlanReply(job: BuildJob, reply: AgentReply, latestUserMessageAt: number, replyTo?: string | null, noApprove = false): Promise<void> {
+  /** Handle a planner reply. It never starts a build: only the plan card's button does (`approvePlan`). */
+  private async handlePlanReply(job: BuildJob, reply: AgentReply, replyTo?: string | null): Promise<void> {
     if (this.isCancelled(job.id)) return;
     if (reply.error) {
       await this.fail(job.id, `The agent reported an error: ${reply.error}`);
@@ -523,27 +513,18 @@ export class BuilderRunner {
       await this.post(job, buildCancelledCard(this.usageOf(this.db.getBuildJob(job.id) ?? job)));
       return;
     }
-    // A follow-up turn answers messages written before its plan is shown, so it can never approve.
-    const status = noApprove && plan.status === 'approved' ? 'needs_input' : guardPlanStatus({ status: plan.status, planPostedAt: job.planPostedAt, latestUserMessageAt });
-    const downgraded = plan.status === 'approved' && status === 'needs_input';
-    if (downgraded) console.warn(`[builder] guild=${job.guildId} job=${job.id} approval ignored: no user message after the plan`);
-    if (status === 'needs_input') {
-      this.db.setBuildJobStatus(job.id, 'awaiting_input');
-      if (downgraded || planChanged(job.lastPlan, plan.plan)) {
-        const sent = await this.post(job, buildPlanCard({ jobId: job.id, title, plan: plan.plan, questions: plan.questions, visible }), replyTo);
-        if (sent) {
-          this.db.updateBuildJob(job.id, { planMessageId: sent.id, planPostedAt: Date.now(), lastPlan: plan.plan || job.lastPlan || visible });
-        }
-      } else {
-        const questions = plan.questions.length > 0 ? `**Questions**\n${plan.questions.map((q, i) => `${i + 1}. ${q}`).join('\n')}` : '';
-        const text = [visible, questions].filter((t) => t.length > 0).join('\n\n');
-        if (text) await this.post(job, buildNoteCard(text), replyTo);
+    // needs_input (an `approved` status is normalized to it): the user presses the card's button to approve.
+    this.db.setBuildJobStatus(job.id, 'awaiting_input');
+    if (planChanged(job.lastPlan, plan.plan)) {
+      const sent = await this.post(job, buildPlanCard({ jobId: job.id, title, plan: plan.plan, questions: plan.questions, visible }), replyTo);
+      if (sent) {
+        this.db.updateBuildJob(job.id, { planMessageId: sent.id, planPostedAt: Date.now(), lastPlan: plan.plan || job.lastPlan || visible });
       }
-      return;
+    } else {
+      const questions = plan.questions.length > 0 ? `**Questions**\n${plan.questions.map((q, i) => `${i + 1}. ${q}`).join('\n')}` : '';
+      const text = [visible, questions].filter((t) => t.length > 0).join('\n\n');
+      if (text) await this.post(job, buildNoteCard(text), replyTo);
     }
-    // approved: keep the latest full plan (the fresh build session is started from it, also for a queued launch);
-    // an approval reply with an empty plan keeps the last posted one.
-    await this.startApproved(job.id, plan.plan);
   }
 
   /**
@@ -907,7 +888,7 @@ export class BuilderRunner {
       const fresh = this.db.getBuildJob(job.id) ?? job;
       if (fixReason) await this.handleFixReply(fresh, reply, fixReason);
       else if (kind === 'build') await this.handleBuildReply(fresh, reply);
-      else await this.handlePlanReply(fresh, reply, Date.now(), job.triggerMessageId);
+      else await this.handlePlanReply(fresh, reply, job.triggerMessageId);
     } catch (err) {
       console.error(`[builder] guild=${job.guildId} job=${job.id} recovery failed:`, err);
       await giveUp(err instanceof Error ? err.message : String(err));

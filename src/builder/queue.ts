@@ -1,15 +1,5 @@
 // Pure scheduling helpers for the build queue, restart recovery and PR conflict fixes.
-import { normalizeBuildResult, normalizePlanResult, parseAgentReply, type PlanStatus } from './parse.js';
-
-/**
- * `approved` only counts when a plan card was already posted and the turn was triggered by a user
- * message sent after it; otherwise it is downgraded to `needs_input`. Other statuses pass through.
- */
-export function guardPlanStatus(input: { status: PlanStatus; planPostedAt: number | null; latestUserMessageAt: number | null }): PlanStatus {
-  if (input.status !== 'approved') return input.status;
-  if (input.planPostedAt !== null && input.latestUserMessageAt !== null && input.latestUserMessageAt > input.planPostedAt) return 'approved';
-  return 'needs_input';
-}
+import { normalizeBuildResult, normalizePlanResult, parseAgentReply } from './parse.js';
 
 function normalizePlanText(s: string): string {
   return s.replace(/\s+/g, ' ').trim();
@@ -139,7 +129,7 @@ export function isTransientAgentError(error: string | null): boolean {
 }
 
 export const FOLLOW_UP_HEADER =
-  'Messages sent while you were writing your last reply (your last reply was not shown to them; they can not approve the plan). Revise your plan to account for them and reply with the full plan:';
+  'Messages sent while you were writing your last reply (your last reply was not shown to them; they are not shown it). Revise your plan to account for them and reply with the full plan:';
 
 /** True when a finished planner turn's reply is stale (follow-ups arrived meanwhile) and should not be posted. Errors and cancellations still go through. */
 export function shouldHoldPlanReply(input: { pendingFollowUps: number; error: boolean; planStatus: string | null }): boolean {

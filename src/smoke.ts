@@ -45,7 +45,7 @@ import { addUsage, estimateCostUsd, goPriceFor, parseGoPrices } from './builder/
 import { parseBuilderForm, parseChatLanguages, parseLimitThreshold, parseSteps } from './builder/form.js';
 import { withSteps } from './builder/agents.js';
 import { blockingLimit, formatLimitDenial, LimitGate } from './builder/limits.js';
-import { BUILD_RESUME_PROMPT, canCancel, retryAction, isTransientAgentError, buildPrompt, CONFLICT_SETTLE_MS, FOLLOW_UP_HEADER, followUpPrompt, formatPlannerMessage, shouldHoldPlanReply, buildingActivity, reactionChannelFor, ciAction, ciFixPrompt, conflictAction, conflictFixPrompt, fixPrompt, decideRecovery, freeSlots, guardPlanStatus, pickJobsToStart, planChanged, queuePosition, sortQueue } from './builder/queue.js';
+import { BUILD_RESUME_PROMPT, canCancel, retryAction, isTransientAgentError, buildPrompt, CONFLICT_SETTLE_MS, FOLLOW_UP_HEADER, followUpPrompt, formatPlannerMessage, shouldHoldPlanReply, buildingActivity, reactionChannelFor, ciAction, ciFixPrompt, conflictAction, conflictFixPrompt, fixPrompt, decideRecovery, freeSlots, pickJobsToStart, planChanged, queuePosition, sortQueue } from './builder/queue.js';
 import { buildAnnouncement, buildCommandRefusal, buildSlotRefusal } from './builder/command.js';
 import { chatThreadNameFor, chunkMessage, BUILD_COMMAND_RULE, formatChatMessage, formatInitialPrompt, formatJobStatus, formatThreadContext, sinceLastBotMessage, formatTranscript, languageDirective, parseChatReply, pickReplyTarget, replaceBotMention, formatUsageLine, formatSystemStatus, formatBuildNote, withLanguageRule, withBuildCommandRule, withNotes, selectImages } from './builder/chat-parse.js';
 import { requestsPage } from './web/views.js';
@@ -1788,6 +1788,8 @@ rmSync(dir, { recursive: true, force: true });
 
   const plan = normalizePlanResult({ status: 'needs_input', title: ' T ', plan: 'p', questions: ['a', '', 5, ' b '] });
   check('normalizePlanResult', plan?.title === 'T' && plan.questions.join('|') === 'a|b' && normalizePlanResult({ status: 'nope' }) === null && normalizePlanResult(null) === null);
+  const approvedPlan = normalizePlanResult({ status: 'approved', title: 'T', plan: 'p', questions: [] });
+  check('normalizePlanResult: approved maps to needs_input, cancelled kept', approvedPlan?.status === 'needs_input' && approvedPlan.plan === 'p' && normalizePlanResult({ status: 'cancelled' })?.status === 'cancelled');
   const bOk = normalizeBuildResult({ status: 'pr_opened', pr_url: 'https://github.com/timrekelj/bojan/pull/12', summary: ' done ' });
   check('normalizeBuildResult: pr_opened', bOk?.status === 'pr_opened' && bOk.summary === 'done');
   check('normalizeBuildResult: failed / invalid', normalizeBuildResult({ status: 'failed', reason: 'x' })?.status === 'failed' && normalizeBuildResult({ status: 'pr_opened', pr_url: 'nope' }) === null && normalizeBuildResult({ status: 'x' }) === null);
@@ -2099,9 +2101,8 @@ rmSync(dir, { recursive: true, force: true });
     check('planner message attribution', formatPlannerMessage('Game Explorer', 'add medals') === 'Message from Discord user "Game Explorer": add medals');
     check('planner message quote in name', formatPlannerMessage('Ga"me', 'x') === `Message from Discord user "Ga'me": x`);
     const p = followUpPrompt(['Tim: a', 'Tim: b'], ['Bob: hi'], 'CTX:');
-    check('follow-up prompt', p.startsWith('CTX:\nBob: hi\n\n') && p.includes(`${FOLLOW_UP_HEADER}\nTim: a\nTim: b`) && p.includes('can not approve') && followUpPrompt(['x']) === `${FOLLOW_UP_HEADER}\nx`);
+    check('follow-up prompt', p.startsWith('CTX:\nBob: hi\n\n') && p.includes(`${FOLLOW_UP_HEADER}\nTim: a\nTim: b`) && followUpPrompt(['x']) === `${FOLLOW_UP_HEADER}\nx`);
     check('shouldHoldPlanReply', !shouldHoldPlanReply({ pendingFollowUps: 0, error: false, planStatus: 'needs_input' }) && !shouldHoldPlanReply({ pendingFollowUps: 1, error: true, planStatus: null }) && !shouldHoldPlanReply({ pendingFollowUps: 1, error: false, planStatus: 'cancelled' }) && shouldHoldPlanReply({ pendingFollowUps: 1, error: false, planStatus: 'needs_input' }) && shouldHoldPlanReply({ pendingFollowUps: 2, error: false, planStatus: 'approved' }) && shouldHoldPlanReply({ pendingFollowUps: 1, error: false, planStatus: null }));
-    check('follow-up approval downgraded', guardPlanStatus({ status: 'approved', planPostedAt: 2000, latestUserMessageAt: 1000 }) === 'needs_input');
   }
   check('transient agent errors', isTransientAgentError('aborted: Step interrupted') && isTransientAgentError('APIError: 503 Service Unavailable') && isTransientAgentError('The model run ended with an error.') && isTransientAgentError('fetch failed') && isTransientAgentError('overloaded_error: Overloaded'));
   check('permanent agent errors', !isTransientAgentError(null) && !isTransientAgentError('ProviderAuthError: invalid api key') && !isTransientAgentError('ContextOverflowError: prompt is too long') && !isTransientAgentError('MessageOutputLengthError: output length exceeded') && !isTransientAgentError('something odd'));
@@ -2145,8 +2146,6 @@ rmSync(dir, { recursive: true, force: true });
   check('formatBuildNote: queued / resumed', nt('queued', { position: 2, plan: '- x' }) === '[build update] job #4 "T": plan approved, queued for a build slot (#2 in line). Plan:\n- x' && nt('resumed').includes('restarted') && nt('resumed').includes('resuming'));
   check('formatBuildNote: conflict started / fixed / failed', nt('conflict_fix_started', { prUrl: 'u' }).includes('merge conflicts with main; trying to fix') && nt('conflict_fixed', { prUrl: 'u' }) === '[build update] job #4 "T": merge conflicts fixed. u' && nt('conflict_failed', { prUrl: 'u', reason: 'bad\nmerge' }).includes('needs a manual merge. u bad merge'));
 
-  check('guardPlanStatus: approval needs a plan card and a later user message', guardPlanStatus({ status: 'approved', planPostedAt: null, latestUserMessageAt: 5 }) === 'needs_input' && guardPlanStatus({ status: 'approved', planPostedAt: 10, latestUserMessageAt: 5 }) === 'needs_input' && guardPlanStatus({ status: 'approved', planPostedAt: 10, latestUserMessageAt: 10 }) === 'needs_input' && guardPlanStatus({ status: 'approved', planPostedAt: 10, latestUserMessageAt: null }) === 'needs_input' && guardPlanStatus({ status: 'approved', planPostedAt: 10, latestUserMessageAt: 11 }) === 'approved');
-  check('guardPlanStatus: cancelled and needs_input unaffected', guardPlanStatus({ status: 'cancelled', planPostedAt: null, latestUserMessageAt: null }) === 'cancelled' && guardPlanStatus({ status: 'needs_input', planPostedAt: 1, latestUserMessageAt: 2 }) === 'needs_input');
   check('planChanged: first plan, whitespace-only diff, real diff, empty next', planChanged(null, 'a') && !planChanged('- a\n- b', '-  a   - b\n') && planChanged('- a', '- a\n- c') && !planChanged('- a', '  ') && planChanged(null, ''));
 
   // Several planning jobs run in parallel (different threads); one non-terminal job per thread.

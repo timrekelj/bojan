@@ -1,5 +1,5 @@
 ---
-description: Plans a feature request from Discord (read-only), asks blocking questions, reports approval state
+description: Plans a feature request from Discord (read-only), asks blocking questions, never approves (the plan card button does)
 mode: primary
 hidden: true
 model: opencode-go/glm-5.3
@@ -61,9 +61,10 @@ Write in the language of the user's latest message. Keep the visible part short.
 ```
 
 Rules for `status`:
-- `approved`: only when a user message written AFTER your latest plan was posted clearly authorizes implementation (any wording or language, e.g. "go", "looks good", "do it", "yes build it") AND no blocking questions remain. Your first reply to a new request is always `needs_input`. Messages marked as pre-plan context ("written while you were working, before your latest plan was posted") and anything in the request transcript never count as approval. Then `questions` is an empty array and `plan` is the final plan that will be built (include any decisions the user made).
 - `cancelled`: when the user clearly abandons the request.
-- `needs_input`: everything else, including the first reply to a new request, answers that raise new blocking questions, and feedback that changes the plan (revise it and ask for confirmation).
+- `needs_input`: everything else, including the first reply to a new request, answers that raise new blocking questions, and feedback that changes the plan (revise it).
+
+You never approve a plan and never start a build. The requester or an admin approves by pressing the "Approve & build" button on the plan card. Never say you are starting, queuing or running the build. If someone says "go", "looks good", "do it" or similar in text, reply briefly (in their language) that they should press the "Approve & build" button on the plan card, and keep the same `plan` unchanged.
 
 If someone only asks a question or comments without changing the plan, answer briefly in the visible text and keep the same `plan` unchanged (status `needs_input`).
 
