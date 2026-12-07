@@ -556,7 +556,7 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
         last: { bounds: week, total: lastWeekTotal, rows: weekChannels.rows, more: weekChannels.more },
       },
       channelAllTime: { total, rows: allChannels.rows, more: allChannels.more },
-      reactions: { total: db.countReactions(config.guildId), top: db.topEmojiAll(config.guildId, 8) },
+      reactions: { total: db.countReactions(config.guildId) },
       emojis: {
         count: db.countEmojiKeys(config.guildId),
         rows: emojiRows,
