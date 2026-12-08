@@ -29,6 +29,8 @@ import { rolesToSwap } from './colors.js';
 import { handleChallengeButton, handleChallengeLogSubmit } from './challenges/actions.js';
 import { handleBuilderButton } from './builder/actions.js';
 import { buildCommand, handleBuildCommand } from './builder/command.js';
+import { isAdminLike } from './builder/parse.js';
+import { applyLockIn, clampLockMinutes, lockInConfirmation, lockInReason, lockInRefusal, LOCK_IN_DEFAULT_MINUTES, LOCK_MAX_MINUTES, LOCK_MIN_MINUTES } from './lockin.js';
 
 export function createClient(): Client {
   return new Client({
@@ -61,6 +63,12 @@ const commands = [
         .addChannelOption((o) => o.setName('channel').setDescription('Only this channel (default: all text channels)').addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement).setRequired(false))
         .addIntegerOption((o) => o.setName('days').setDescription('Only messages from the last N days (default: all history)').setMinValue(1).setRequired(false)))
     .addSubcommand((sc) => sc.setName('xp').setDescription(`One-time: grant ${XP_BACKFILL_PER_MESSAGE} XP for every recorded message`)),
+  new SlashCommandBuilder()
+    .setName('lock-in')
+    .setDescription('(Admin) Time out a member: no messages, reactions or voice')
+    .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
+    .addUserOption((o) => o.setName('user').setDescription('Member to lock in').setRequired(true))
+    .addIntegerOption((o) => o.setName('minutes').setDescription('Duration in minutes (default: the server setting)').setMinValue(LOCK_MIN_MINUTES).setMaxValue(LOCK_MAX_MINUTES).setRequired(false)),
   buildCommand,
 ];
 
@@ -198,6 +206,44 @@ async function handleCommand(interaction: ChatInputCommandInteraction, db: BotDa
         now,
       }),
     );
+    return;
+  }
+
+  if (interaction.commandName === 'lock-in') {
+    const roles = interaction.member?.roles;
+    const roleIds = Array.isArray(roles) ? roles : roles ? [...roles.cache.keys()] : [];
+    const admin = isAdminLike(interaction.memberPermissions?.has(PermissionFlagsBits.Administrator) ?? false, roleIds, config.adminRoleId);
+    const refuse = async (content: string): Promise<void> => {
+      await interaction.reply({ content, flags: MessageFlags.Ephemeral }).catch(() => undefined);
+    };
+    const guild = interaction.guild;
+    if (!guild) return refuse('This command only works in the server.');
+    const targetUser = interaction.options.getUser('user', true);
+    const minutes = interaction.options.getInteger('minutes') ?? clampLockMinutes(settings.lockInMinutes, LOCK_IN_DEFAULT_MINUTES);
+    const me = guild.members.me ?? (await guild.members.fetchMe().catch(() => null));
+    if (!me?.permissions.has(PermissionFlagsBits.ModerateMembers)) return refuse('I need the Moderate Members permission to time out a member.');
+    const target = await guild.members.fetch(targetUser.id).catch(() => null);
+    if (!target) return refuse('That member is not in this server.');
+    const refusal = lockInRefusal({
+      admin,
+      targetId: target.id,
+      selfId: interaction.user.id,
+      botUserId: interaction.client.user?.id ?? '',
+      targetIsBot: target.user.bot,
+      targetIsOwner: guild.ownerId === target.id,
+      targetTopRole: target.roles.highest.position,
+      botTopRole: me.roles.highest.position,
+    });
+    if (refusal) return refuse(refusal);
+    const reason = lockInReason(interaction.user.username, minutes);
+    try {
+      await applyLockIn(target, minutes, reason);
+    } catch (err) {
+      console.error(`[bot] guild=${guildId} lock-in user=${target.id} failed:`, err);
+      return refuse('Discord refused the timeout.');
+    }
+    console.log(`[bot] guild=${guildId} lock-in user=${target.id} minutes=${minutes} by ${interaction.user.id}`);
+    await refuse(lockInConfirmation(target.displayName, minutes, Date.now() + minutes * 60_000));
     return;
   }
 

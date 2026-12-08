@@ -1579,7 +1579,12 @@ function generalForm(d: SettingsPageData): string {
         ${row({ id: 'challengeNudgeText', label: 'Nudge message', help: 'Placeholders: {user} (mention), {name}, {challenge}, {goals}, {hours}, {count}. Empty uses the default text.', control: textEl('challengeNudgeText', 'challengeNudgeText', s.challengeNudgeText || DEFAULT_NUDGE_TEXT, false) })}
       </div>
     </section>
-    <div class="savebar"><span class="muted">Saves weekly &amp; monthly stats, link embeds, leveling, challenge posts and inactivity nudges together.</span><button type="submit">Save settings</button></div>
+    <section class="card" id="moderation" aria-labelledby="h-moderation"><div class="card-head"><h2 id="h-moderation">Moderation</h2></div><p class="card-sub">/lock-in times out one member: no messages, reactions or voice. Other members are untouched, and Discord lifts the timeout automatically.</p>
+      <div class="rows">
+        ${row({ id: 'lockMinutes', label: 'Default /lock-in duration', help: 'Minutes (1–40320); used when /lock-in gets no time.', control: numberEl('lockMinutes', 'lockMinutes', s.lockInMinutes, 1, 40320) })}
+      </div>
+    </section>
+    <div class="savebar"><span class="muted">Saves weekly &amp; monthly stats, link embeds, leveling, challenge posts, inactivity nudges and moderation together.</span><button type="submit">Save settings</button></div>
   </form><form id="send-now-form" method="post" action="/weekly/send-now"></form><form id="monthly-send-now-form" method="post" action="/monthly/send-now"></form></div>`;
 }
 
@@ -2142,7 +2147,7 @@ export function settingsPage(d: SettingsPageData, now: number = Date.now()): str
     d.monthlyFlash?.kind === 'error' ? `<div class="flash" role="alert">Couldn't send monthly recap: ${escapeHtml(d.monthlyFlash.reason || 'unknown error')}</div>` : '',
     d.free.flash?.kind === 'saved' ? '<div class="flash" role="status">Free games settings saved.</div>' : '',
   ].join('');
-  const anchors: [string, string][] = [['weekly', 'Weekly'], ['embeds', 'Embeds'], ['leveling', 'Leveling'], ['challenge-posting', 'Challenge posts'], ['colors', 'Colours'], ['free', 'Free games'], ['builder', 'Assistant']];
+  const anchors: [string, string][] = [['weekly', 'Weekly'], ['embeds', 'Embeds'], ['leveling', 'Leveling'], ['challenge-posting', 'Challenge posts'], ['moderation', 'Moderation'], ['colors', 'Colours'], ['free', 'Free games'], ['builder', 'Assistant']];
   const secnav = `<nav class="secnav" aria-label="Settings sections"><div class="secnav-in">${anchors.map(([id, label]) => `<a href="#${id}">${label}</a>`).join('')}</div></nav>`;
   const body = `${flashes}${generalForm(d)}${colorSection(d)}${freeSection(d)}${builderSection(d)}${d.saved || d.weeklyFlash || d.monthlyFlash || d.free.flash || d.builder.flash || d.color.flash ? CLEAR_FLASH_SCRIPT : ''}`;
   return layout({ active: 'settings', title: 'Settings', sub: '<p class="hero-sub">Everything the bot does is configured here. Each section saves on its own.</p>', live: 'quiet', between: secnav, body, now }, { user: d.user, deploy: d.deploy });

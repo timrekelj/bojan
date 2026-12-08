@@ -6,7 +6,7 @@ Per-area behaviour of the bot. `CLAUDE.md` has the module map and the rules; thi
 
 - `index.ts`: startup wiring (db, client, web server, weekly scheduler) and shutdown.
 - `config.ts`: env vars into `config` (required vars throw at import; `guildId`, `databasePath`, ...).
-- `bot.ts`: client and intents, slash command definitions, per-guild registration, event handlers, `/backfill`.
+- `bot.ts`: client and intents, slash command definitions, per-guild registration, event handlers, `/backfill`, `/lock-in`.
 - `db.ts`: `BotDatabase`, the only SQL access (schema, migrations, queries, key/value `bot_state` table).
 - `stats.ts`: pure time/week/timezone math and leaderboard formatting.
 - `weekly.ts` / `cards.ts`: Components V2 message builders (weekly stats; leaderboard and activity).
@@ -104,7 +104,7 @@ The session transcript is newest first (`fetchTranscript` returns newest first, 
 ## Discord requirements
 
 - Gateway intents (`bot.ts`): regular intents Guilds, GuildMessages, GuildMessageReactions, GuildVoiceStates; privileged intents MessageContent, GuildMembers, GuildPresences. The privileged ones must be enabled in the developer portal. Partials `Message`, `Channel` and `Reaction` are enabled (`CLIENT_PARTIALS` in `discord.ts`), so reactions on older name-colour picker messages still work after a restart.
-- Bot permissions: View Channels, Send Messages, Read Message History, Embed Links, Attach Files (weekly chart PNG), Manage Messages (embed converter deletes or suppresses the original), Manage Webhooks (embed converter reposts), Create Public Threads + Send Messages in Threads (self-building request threads), Add Reactions (status emoji; Use External Emojis is not needed), Manage Roles (name-colour roles; the roles must be below the bot's highest role). OAuth scopes `bot` + `applications.commands`. The dashboard allows Administrators or `ADMIN_ROLE_ID`. Setup details are in `README.md`; env vars are in `.env.example`.
+- Bot permissions: View Channels, Send Messages, Read Message History, Embed Links, Attach Files (weekly chart PNG), Manage Messages (embed converter deletes or suppresses the original), Manage Webhooks (embed converter reposts), Create Public Threads + Send Messages in Threads (self-building request threads), Add Reactions (status emoji; Use External Emojis is not needed), Manage Roles (name-colour roles; the roles must be below the bot's highest role), Moderate Members (`/lock-in` timeouts) and Move Members (disconnecting a locked-in member from voice). OAuth scopes `bot` + `applications.commands`. The dashboard allows Administrators or `ADMIN_ROLE_ID`. Setup details are in `README.md`; env vars are in `.env.example`.
 
 ## Overview
 
