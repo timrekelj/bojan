@@ -27,6 +27,7 @@ import { challengeStatus, challengeWindow, emptyDraft, entryChangeError, formatC
 import { bucketPoints, challengeDays, cumulativeSeries, intervalsToDaily } from '../challenges/series.js';
 import { createAndPostChallenge, finalizeChallenge, isForumChannelType, refreshChallengeCard } from '../challenges/actions.js';
 import { parseNudgeText } from '../challenges/nudge.js';
+import { clampLockMinutes } from '../lockin.js';
 import { aggregationLabel, goalName, isChallengeAggregation, isManualMetric } from '../challenges/types.js';
 
 interface Session {
@@ -1532,6 +1533,7 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
       challengeNudgeIdleHours: 'challengeNudgeIdleHours' in form ? num(form.challengeNudgeIdleHours, current.challengeNudgeIdleHours, 1, 168) : current.challengeNudgeIdleHours,
       challengeNudgeRepeatHours: 'challengeNudgeRepeatHours' in form ? num(form.challengeNudgeRepeatHours, current.challengeNudgeRepeatHours, 1, 24) : current.challengeNudgeRepeatHours,
       challengeNudgeText: 'challengeNudgeText' in form ? parseNudgeText(str(form.challengeNudgeText)) : current.challengeNudgeText,
+      lockInMinutes: 'lockMinutes' in form ? clampLockMinutes(str(form.lockMinutes), current.lockInMinutes) : current.lockInMinutes,
     };
     db.saveSettings(next);
     console.log(`[web] settings updated by ${c.get('session').username}`);

@@ -25,6 +25,8 @@ export interface Settings {
   challengeNudgeRepeatHours: number;
   /** Template for the nudge message; empty = the built-in default. */
   challengeNudgeText: string;
+  /** Default duration of /lock-in when the command gets no explicit time. */
+  lockInMinutes: number;
 }
 
 export interface MessageActivityRow {
@@ -271,7 +273,8 @@ CREATE TABLE IF NOT EXISTS settings (
   challenge_nudge_enabled INTEGER NOT NULL DEFAULT 1,
   challenge_nudge_idle_hours INTEGER NOT NULL DEFAULT 24,
   challenge_nudge_repeat_hours INTEGER NOT NULL DEFAULT 2,
-  challenge_nudge_text TEXT NOT NULL DEFAULT ''
+  challenge_nudge_text TEXT NOT NULL DEFAULT '',
+  lock_in_minutes INTEGER NOT NULL DEFAULT 30
 );
 
 CREATE TABLE IF NOT EXISTS message_edits (
@@ -960,6 +963,7 @@ const DEFAULT_SETTINGS: Omit<Settings, 'guildId'> = {
   challengeNudgeIdleHours: 24,
   challengeNudgeRepeatHours: 2,
   challengeNudgeText: '',
+  lockInMinutes: 30,
 };
 
 export interface DbTableStats {
@@ -1051,6 +1055,9 @@ export class BotDatabase {
     }
     if (!settingsCols.some((c) => c.name === 'challenge_nudge_text')) {
       this.db.exec(`ALTER TABLE settings ADD COLUMN challenge_nudge_text TEXT NOT NULL DEFAULT ''`);
+    }
+    if (!settingsCols.some((c) => c.name === 'lock_in_minutes')) {
+      this.db.exec('ALTER TABLE settings ADD COLUMN lock_in_minutes INTEGER NOT NULL DEFAULT 30');
     }
     // Migration for messages recorded before word counts existed (old rows stay NULL).
     const messageCols = this.db.prepare('PRAGMA table_info(messages)').all() as { name: string }[];
@@ -1948,6 +1955,7 @@ export class BotDatabase {
           challenge_nudge_idle_hours: number;
           challenge_nudge_repeat_hours: number;
           challenge_nudge_text: string;
+          lock_in_minutes: number;
         }
       | undefined;
     if (!row) return { guildId, ...DEFAULT_SETTINGS };
@@ -1967,13 +1975,14 @@ export class BotDatabase {
       challengeNudgeIdleHours: row.challenge_nudge_idle_hours,
       challengeNudgeRepeatHours: row.challenge_nudge_repeat_hours,
       challengeNudgeText: row.challenge_nudge_text ?? '',
+      lockInMinutes: row.lock_in_minutes ?? 30,
     };
   }
 
   saveSettings(s: Settings): void {
     this.db
-      .prepare(`INSERT INTO settings (guild_id, stats_channel_id, weekly_enabled, weekly_day, weekly_hour, timezone, embed_channels, leveling_enabled, levelup_channel_id, monthly_enabled, challenge_channel_id, challenge_nudge_enabled, challenge_nudge_idle_hours, challenge_nudge_repeat_hours, challenge_nudge_text)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      .prepare(`INSERT INTO settings (guild_id, stats_channel_id, weekly_enabled, weekly_day, weekly_hour, timezone, embed_channels, leveling_enabled, levelup_channel_id, monthly_enabled, challenge_channel_id, challenge_nudge_enabled, challenge_nudge_idle_hours, challenge_nudge_repeat_hours, challenge_nudge_text, lock_in_minutes)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(guild_id) DO UPDATE SET
                   stats_channel_id = excluded.stats_channel_id,
                   weekly_enabled = excluded.weekly_enabled,
@@ -1988,7 +1997,8 @@ export class BotDatabase {
                   challenge_nudge_enabled = excluded.challenge_nudge_enabled,
                   challenge_nudge_idle_hours = excluded.challenge_nudge_idle_hours,
                   challenge_nudge_repeat_hours = excluded.challenge_nudge_repeat_hours,
-                  challenge_nudge_text = excluded.challenge_nudge_text`)
+                  challenge_nudge_text = excluded.challenge_nudge_text,
+                  lock_in_minutes = excluded.lock_in_minutes`)
       .run(
         s.guildId,
         s.statsChannelId,
@@ -2005,6 +2015,7 @@ export class BotDatabase {
         s.challengeNudgeIdleHours,
         s.challengeNudgeRepeatHours,
         s.challengeNudgeText,
+        s.lockInMinutes,
       );
   }
 

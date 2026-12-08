@@ -443,7 +443,7 @@ section("dashboard shell, settings page, favicon, deployment pill");
   check('chromeParts: deploy chip only when configured', Object.keys(chromeParts(null, T)).length === 0 && chromeParts({ ok: false, error: 'x' }, T)['live-deploy']!.includes('Deploy status unavailable') && !dashboardPage({ ...ovData, deploy: null }, T).includes('id="live-deploy"'));
 
   const setData: SettingsPageData = {
-    settings: { guildId: G, statsChannelId: 'c2', weeklyEnabled: true, weeklyDay: 3, weeklyHour: 18, timezone: 'Europe/Ljubljana', embedChannels: ['c1'], levelingEnabled: false, levelupChannelId: null, monthlyEnabled: true, challengeChannelId: 'c1', challengeNudgeEnabled: false, challengeNudgeIdleHours: 12, challengeNudgeRepeatHours: 3, challengeNudgeText: '' },
+    settings: { guildId: G, statsChannelId: 'c2', weeklyEnabled: true, weeklyDay: 3, weeklyHour: 18, timezone: 'Europe/Ljubljana', embedChannels: ['c1'], levelingEnabled: false, levelupChannelId: null, monthlyEnabled: true, challengeChannelId: 'c1', challengeNudgeEnabled: false, challengeNudgeIdleHours: 12, challengeNudgeRepeatHours: 3, challengeNudgeText: '', lockInMinutes: 30 },
     challengeChannels: [{ id: 'c1', name: 'general' }, { id: 'c2', name: 'challenges' }],
     channels: [{ id: 'c1', name: 'general' }, { id: 'c2', name: 'bots <b>' }],
     user: { username: 'Two', avatar: null },
@@ -496,8 +496,8 @@ section("dashboard shell, settings page, favicon, deployment pill");
       !general.includes('name="stores"') && !general.includes('name="chatModel"'),
   );
   check(
-    'settingsPage: weekly, embeds, leveling and challenge posts are separate cards inside the one general form',
-    ['id="weekly"', 'id="embeds"', 'id="leveling"', 'id="challenge-posting"'].every((id) => general.includes(`<section class="card" ${id}`)) && (general.match(/<section class="card"/g) ?? []).length === 4,
+    'settingsPage: weekly, embeds, leveling, challenge posts and moderation are separate cards inside the one general form',
+    ['id="weekly"', 'id="embeds"', 'id="leveling"', 'id="challenge-posting"', 'id="moderation"'].every((id) => general.includes(`<section class="card" ${id}`)) && (general.match(/<section class="card"/g) ?? []).length === 5,
   );
   check(
     'settingsPage: free games form keeps its field names',

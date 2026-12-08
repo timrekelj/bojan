@@ -88,6 +88,10 @@ database (`node:sqlite` — no native dependencies, requires Node >= 22.5).
     from when the bot started tracking XP. Refuses to run twice; if nothing
     is recorded yet it says so (run `/backfill messages` first). No level-up
     cards are posted for the granted XP.
+  - `/lock-in user [minutes]` — (admin) time out one member: no messages,
+    reactions or voice, and they are disconnected from voice if connected.
+    `minutes` defaults to the dashboard's Moderation setting (30). Discord
+    lifts the timeout automatically.
   - All settings (including weekly stats and free games) are configured in the
     dashboard only; there are no settings slash commands.
 - **Admin dashboard** — a Hono web server (same process) with **Discord OAuth2
@@ -226,7 +230,8 @@ npm ci && npm run build && npm start    # with .env in place
    (the weekly stats post uploads a chart image), **Create Public Threads** and
    **Send Messages in Threads** (self-building feature requests, see below), **Add Reactions** (status
    emoji on messages the assistant is working on), **Manage Roles** (name-colour pickers; the colour
-   roles must sit below the bot's highest role).
+   roles must sit below the bot's highest role), **Moderate Members** (`/lock-in`
+   timeouts) and **Move Members** (disconnecting a locked-in member from voice).
    Open the URL and invite the bot to your server.
 4. `GUILD_ID`: enable Discord Developer Mode, right-click your server →
    Copy Server ID.
