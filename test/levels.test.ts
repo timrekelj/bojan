@@ -3,7 +3,7 @@ import { MessageFlags } from 'discord.js';
 import { humansPerChannel } from '../src/scheduler.js';
 import { join } from 'node:path';
 import { BotDatabase } from '../src/db.js';
-import { awardMessageXp, awardReactionXp, awardVoiceXp, buildLevelUpMessage, levelFromXp, levelProgress, levelTag, STEAM_LEVEL_OUTLINES, STEAM_LEVEL_SHAPES, steamLevelColors, steamLevelOutline, steamLevelShape, levelUpText, reactXpAmount, rollXp, totalXpForLevel, voiceXpBlocks, voiceXpEligible, VOICE_XP_BLOCK_MS, weekendXpMultiplier } from '../src/levels.js';
+import { awardMessageXp, awardReactionXp, awardVoiceXp, buildLevelUpMessage, levelFromXp, levelProgress, levelTag, reactionXpTarget, STEAM_LEVEL_OUTLINES, STEAM_LEVEL_SHAPES, steamLevelColors, steamLevelOutline, steamLevelShape, levelUpText, reactXpAmount, rollXp, totalXpForLevel, voiceXpBlocks, voiceXpEligible, VOICE_XP_BLOCK_MS, weekendXpMultiplier } from '../src/levels.js';
 import { levelBadge } from '../src/web/views.js';
 
 const now = Date.now();
@@ -126,8 +126,23 @@ check(
 check('level-up text fits the text budget', levelUpText(lvlData).length < 4000);
 const lvlText = levelUpText(lvlData);
 check('level-up text shows XP still needed, not total XP', lvlText.includes('350 XP to level 4') && !lvlText.includes('XP total'), lvlText);
-section("reaction XP (every reaction earns level + 1 XP)");
+section("reaction XP (a message's author earns level + 1 XP per reaction)");
 check('react xp amount is level + 1', reactXpAmount(0) === 1 && reactXpAmount(3) === 4 && reactXpAmount(49) === 50);
+check(
+  'reaction xp goes to the message author, not the reactor',
+  reactionXpTarget('author', 'reactor') === 'author',
+);
+check(
+  'self-reactions and unknown authors earn nothing',
+  reactionXpTarget('same', 'same') === null && reactionXpTarget(undefined, 'reactor') === null && reactionXpTarget(null, 'reactor') === null && reactionXpTarget('', 'reactor') === null,
+);
+db.addUserXp(G, 'reactorX', 40, now);
+const rAuthor = awardReactionXp(db, G, 'authorX', now + 9_000);
+check(
+  'reacted-to message author earns the xp and the reactor stays untouched',
+  rAuthor.xpGained === 1 && rAuthor.xp === 1 && db.getUserXp(G, 'reactorX')?.xp === 40,
+  JSON.stringify({ rAuthor, reactorXp: db.getUserXp(G, 'reactorX')?.xp }),
+);
 const rWin = awardReactionXp(db, G, 'reactor', now + 1_000);
 check('first react awards level + 1 xp', rWin.xpGained === 1 && rWin.xp === 1 && rWin.newLevel === 0 && !rWin.leveledUp, JSON.stringify(rWin));
 const rWin2 = awardReactionXp(db, G, 'reactor', now + 2_000);
