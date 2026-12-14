@@ -145,7 +145,7 @@ export function steamLevelOutline(level: number): BadgeOutline {
 }
 
 export interface XpAwardResult {
-  /** XP gained from this message (5–10) or reaction (level + 1). */
+  /** XP gained from this message (5–10) or reaction received (level + 1). */
   xpGained: number;
   /** The member's new total XP. */
   xp: number;
@@ -175,9 +175,19 @@ export function reactXpAmount(level: number): number {
 }
 
 /**
- * Award `level + 1` XP for one eligible reaction; every reaction earns, with no
- * roll and no cooldown (doubled on weekends, see `timeZone`). XP is stored
- * permanently in the `user_xp` table.
+ * The member who earns XP for a reaction: the author of the reacted-to message,
+ * unless the reactor reacted to their own message (self-farming) or the author
+ * is unknown. Returns null when nothing should be awarded.
+ */
+export function reactionXpTarget(authorId: string | null | undefined, reactorId: string): string | null {
+  if (!authorId || authorId === reactorId) return null;
+  return authorId;
+}
+
+/**
+ * Award `level + 1` XP for one reaction on the member's message; every reaction
+ * the message receives earns, with no roll and no cooldown (doubled on weekends,
+ * see `timeZone`). XP is stored permanently in the `user_xp` table.
  */
 export function awardReactionXp(db: BotDatabase, guildId: string, userId: string, ts: number, timeZone: string | null = null): XpAwardResult {
   const row = db.getUserXp(guildId, userId);

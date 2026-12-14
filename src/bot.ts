@@ -11,9 +11,7 @@ import {
   SlashCommandBuilder,
   type ChatInputCommandInteraction,
   type Message,
-  type PartialUser,
   type TextChannel,
-  type User,
 } from 'discord.js';
 import type { BotDatabase } from './db.js';
 import { config } from './config.js';
@@ -22,7 +20,7 @@ import { consumeBotDeleted } from './botdeletes.js';
 import { activityTypeLabel, countImageAttachments, countSocialLinks, countWords, fmt, fmtDate, fmtDuration, localParts, zonedToUtcMs } from './stats.js';
 import { buildActivityMessage, buildLeaderboardMessage } from './cards.js';
 import { maybeConvert } from './embeds/converter.js';
-import { announceLevelUp, awardMessageXp, awardReactionXp, levelTag, XP_BACKFILL_PER_MESSAGE } from './levels.js';
+import { announceLevelUp, awardMessageXp, awardReactionXp, levelTag, reactionXpTarget, XP_BACKFILL_PER_MESSAGE } from './levels.js';
 import { handleBuilderMessage } from './builder/handler.js';
 import type { BuilderRunner } from './builder/runner.js';
 import { rolesToSwap } from './colors.js';
@@ -396,17 +394,16 @@ async function handleMessageXp(message: Message, db: BotDatabase, levelupChannel
 }
 
 /**
- * Award level + 1 XP for one reaction by a member and, when they levelled up,
- * post the announcement in the configured channel. Best-effort: a failed
- * announcement never breaks reaction tracking.
+ * Award level + 1 XP to the author of a reacted-to message and, when they
+ * levelled up, post the announcement in the configured channel. Best-effort: a
+ * failed announcement never breaks reaction tracking.
  */
-async function handleReactionXp(client: Client, db: BotDatabase, guildId: string, user: User | PartialUser, levelupChannelId: string | null, timeZone: string): Promise<void> {
-  const award = awardReactionXp(db, guildId, user.id, Date.now(), timeZone);
+async function handleReactionXp(client: Client, db: BotDatabase, guildId: string, userId: string, username: string, levelupChannelId: string | null, timeZone: string): Promise<void> {
+  const award = awardReactionXp(db, guildId, userId, Date.now(), timeZone);
   if (!award.leveledUp || !levelupChannelId) return;
   await announceLevelUp(client, guildId, levelupChannelId, {
-    userId: user.id,
-    // A partial reactor has no usable name — best-effort, the card never pings anyway.
-    username: user.partial ? (user.username ?? 'member') : user.displayName,
+    userId,
+    username,
     level: award.newLevel,
     xp: award.xp,
   });
@@ -544,14 +541,15 @@ export function registerEvents(client: Client, db: BotDatabase, builder: Builder
         // Stats and XP need the author: fetch partial messages, and skip them if that fails.
         const full = message.partial ? await message.fetch().catch(() => null) : message;
         if (!full) return;
-        // Reaction XP: every guild reaction by a member earns XP,
-        // including reactions on the bot's own messages.
+        // A bot or webhook message has no member author to reward.
+        if (full.author?.bot || full.webhookId) return;
+        // Reaction XP goes to the message author; a self-reaction earns nothing.
         const settings = db.getSettings(guildId);
-        if (settings.levelingEnabled) {
-          void handleReactionXp(client, db, guildId, user, settings.levelupChannelId, settings.timezone)
+        const target = reactionXpTarget(full.author?.id, user.id);
+        if (settings.levelingEnabled && target) {
+          void handleReactionXp(client, db, guildId, target, full.member?.displayName ?? full.author.displayName, settings.levelupChannelId, settings.timezone)
             .catch((err) => console.error(`[levels] reaction xp failed in guild ${guildId}:`, err));
         }
-        if (full.author?.bot || full.webhookId) return;
         const { key, label } = emojiParts(reaction.emoji);
         db.recordReaction({
           guildId,
