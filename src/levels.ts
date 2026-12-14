@@ -7,8 +7,6 @@ import { NO_MENTIONS } from './discord.js';
 /** XP awarded per eligible message: a random 5–10. */
 export const XP_MIN = 5;
 export const XP_MAX = 10;
-/** Per-user cooldown between XP awards. */
-export const XP_COOLDOWN_MS = 30_000;
 
 /** XP granted per already-recorded message by the one-time `/backfill xp`. */
 export const XP_BACKFILL_PER_MESSAGE = 10;
@@ -147,7 +145,7 @@ export function steamLevelOutline(level: number): BadgeOutline {
 }
 
 export interface XpAwardResult {
-  /** XP gained from this message (5–10) or winning reaction (level + 1). */
+  /** XP gained from this message (5–10) or reaction (level + 1). */
   xpGained: number;
   /** The member's new total XP. */
   xp: number;
@@ -156,44 +154,39 @@ export interface XpAwardResult {
 }
 
 /**
- * Award a random 5–10 XP (10–20 on weekends) for one eligible message, unless
- * the member earned XP within the cooldown window (per user). `timeZone`
- * selects the guild-local weekend; null disables the weekend bonus. Returns
- * null when on cooldown; XP is stored permanently in the `user_xp` table.
+ * Award a random 5–10 XP (10–20 on weekends) for one eligible message; there is
+ * no cooldown, so every message earns. `timeZone` selects the guild-local
+ * weekend; null disables the weekend bonus. XP is stored permanently in the
+ * `user_xp` table.
  */
-export function awardMessageXp(db: BotDatabase, guildId: string, userId: string, ts: number, timeZone: string | null = null): XpAwardResult | null {
+export function awardMessageXp(db: BotDatabase, guildId: string, userId: string, ts: number, timeZone: string | null = null): XpAwardResult {
   const row = db.getUserXp(guildId, userId);
-  if (row && ts - row.lastXpAt < XP_COOLDOWN_MS) return null;
+  const before = levelFromXp(row?.xp ?? 0);
   const multiplier = timeZone ? weekendXpMultiplier(timeZone, ts) : 1;
   const xpGained = rollXp(Math.random, multiplier);
   const xp = db.addUserXp(guildId, userId, xpGained, ts);
   const newLevel = levelFromXp(xp);
-  return { xpGained, xp, newLevel, leveledUp: newLevel > levelFromXp(row?.xp ?? 0) };
+  return { xpGained, xp, newLevel, leveledUp: newLevel > before };
 }
 
-/** Chance per eligible reaction to earn reaction XP. */
-export const REACT_XP_CHANCE = 0.01;
-
-/** XP for one winning reaction: the member's current level + 1 (lvl 0 → 1, lvl 49 → 50). */
+/** XP for one reaction: the member's current level + 1 (lvl 0 → 1, lvl 49 → 50). */
 export function reactXpAmount(level: number): number {
   return level + 1;
 }
 
 /**
- * Roll the 1% reaction-XP chance for one eligible reaction. Returns null when
- * the roll misses (no database read or write); a win adds `level + 1` XP for
- * the member's current level (doubled on weekends, see `timeZone`), refreshing
- * the same cooldown window as message XP. XP is stored permanently in the
- * `user_xp` table. `rand` is injectable for tests.
+ * Award `level + 1` XP for one eligible reaction; every reaction earns, with no
+ * roll and no cooldown (doubled on weekends, see `timeZone`). XP is stored
+ * permanently in the `user_xp` table.
  */
-export function awardReactionXp(db: BotDatabase, guildId: string, userId: string, ts: number, rand: () => number = Math.random, timeZone: string | null = null): XpAwardResult | null {
-  if (rand() >= REACT_XP_CHANCE) return null;
+export function awardReactionXp(db: BotDatabase, guildId: string, userId: string, ts: number, timeZone: string | null = null): XpAwardResult {
   const row = db.getUserXp(guildId, userId);
+  const before = levelFromXp(row?.xp ?? 0);
   const multiplier = timeZone ? weekendXpMultiplier(timeZone, ts) : 1;
-  const xpGained = reactXpAmount(levelFromXp(row?.xp ?? 0)) * multiplier;
+  const xpGained = reactXpAmount(before) * multiplier;
   const xp = db.addUserXp(guildId, userId, xpGained, ts);
   const newLevel = levelFromXp(xp);
-  return { xpGained, xp, newLevel, leveledUp: newLevel > levelFromXp(row?.xp ?? 0) };
+  return { xpGained, xp, newLevel, leveledUp: newLevel > before };
 }
 
 /** Length of one voice XP block. */

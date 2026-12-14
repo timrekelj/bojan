@@ -386,7 +386,7 @@ async function handleMessageXp(message: Message, db: BotDatabase, levelupChannel
   const guildId = message.guildId;
   if (!guildId) return;
   const award = awardMessageXp(db, guildId, message.author.id, Date.now(), timeZone);
-  if (!award?.leveledUp || !levelupChannelId) return;
+  if (!award.leveledUp || !levelupChannelId) return;
   await announceLevelUp(message.client, guildId, levelupChannelId, {
     userId: message.author.id,
     username: message.member?.displayName ?? message.author.displayName,
@@ -396,13 +396,13 @@ async function handleMessageXp(message: Message, db: BotDatabase, levelupChannel
 }
 
 /**
- * Roll the 1% reaction-XP chance (level + 1 XP) for one reaction by a member
- * and, when they levelled up, post the announcement in the configured channel.
- * Best-effort: a failed announcement never breaks reaction tracking.
+ * Award level + 1 XP for one reaction by a member and, when they levelled up,
+ * post the announcement in the configured channel. Best-effort: a failed
+ * announcement never breaks reaction tracking.
  */
 async function handleReactionXp(client: Client, db: BotDatabase, guildId: string, user: User | PartialUser, levelupChannelId: string | null, timeZone: string): Promise<void> {
-  const award = awardReactionXp(db, guildId, user.id, Date.now(), Math.random, timeZone);
-  if (!award?.leveledUp || !levelupChannelId) return;
+  const award = awardReactionXp(db, guildId, user.id, Date.now(), timeZone);
+  if (!award.leveledUp || !levelupChannelId) return;
   await announceLevelUp(client, guildId, levelupChannelId, {
     userId: user.id,
     // A partial reactor has no usable name — best-effort, the card never pings anyway.
@@ -544,7 +544,7 @@ export function registerEvents(client: Client, db: BotDatabase, builder: Builder
         // Stats and XP need the author: fetch partial messages, and skip them if that fails.
         const full = message.partial ? await message.fetch().catch(() => null) : message;
         if (!full) return;
-        // Reaction XP: every guild reaction by a member has the 1% chance,
+        // Reaction XP: every guild reaction by a member earns XP,
         // including reactions on the bot's own messages.
         const settings = db.getSettings(guildId);
         if (settings.levelingEnabled) {
