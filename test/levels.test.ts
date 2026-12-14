@@ -3,7 +3,7 @@ import { MessageFlags } from 'discord.js';
 import { humansPerChannel } from '../src/scheduler.js';
 import { join } from 'node:path';
 import { BotDatabase } from '../src/db.js';
-import { awardMessageXp, awardReactionXp, awardVoiceXp, buildLevelUpMessage, levelFromXp, levelProgress, levelTag, STEAM_LEVEL_OUTLINES, STEAM_LEVEL_SHAPES, steamLevelColors, steamLevelOutline, steamLevelShape, levelUpText, reactXpAmount, REACT_XP_CHANCE, rollXp, totalXpForLevel, voiceXpBlocks, voiceXpEligible, VOICE_XP_BLOCK_MS, weekendXpMultiplier, XP_COOLDOWN_MS } from '../src/levels.js';
+import { awardMessageXp, awardReactionXp, awardVoiceXp, buildLevelUpMessage, levelFromXp, levelProgress, levelTag, STEAM_LEVEL_OUTLINES, STEAM_LEVEL_SHAPES, steamLevelColors, steamLevelOutline, steamLevelShape, levelUpText, reactXpAmount, rollXp, totalXpForLevel, voiceXpBlocks, voiceXpEligible, VOICE_XP_BLOCK_MS, weekendXpMultiplier } from '../src/levels.js';
 import { levelBadge } from '../src/web/views.js';
 
 const now = Date.now();
@@ -95,17 +95,18 @@ check(
   levelBadge(1050),
 );
 const x1 = awardMessageXp(db, G, 'gamer', now);
-check('first message earns 5-10 xp', x1 !== null && x1.xpGained >= 5 && x1.xpGained <= 10 && x1.xp === x1.xpGained && x1.newLevel === 0 && !x1.leveledUp, JSON.stringify(x1));
+check('first message earns 5-10 xp', x1.xpGained >= 5 && x1.xpGained <= 10 && x1.xp === x1.xpGained && x1.newLevel === 0 && !x1.leveledUp, JSON.stringify(x1));
 check('no xp row for a stranger', db.getUserXp(G, 'stranger') === null);
-check('cooldown blocks a second award', awardMessageXp(db, G, 'gamer', now + 5_000) === null);
-const x3 = awardMessageXp(db, G, 'gamer', now + XP_COOLDOWN_MS + 5_000);
-check('xp accrues after the cooldown', x3 !== null && x1 !== null && x3.xp === x1.xp + x3.xpGained && !x3.leveledUp, JSON.stringify({ x1, x3 }));
+const x2 = awardMessageXp(db, G, 'gamer', now + 5_000);
+check('back-to-back messages both earn xp (no cooldown)', x2.xpGained >= 5 && x2.xpGained <= 10 && x2.xp === x1.xp + x2.xpGained && !x2.leveledUp, JSON.stringify({ x1, x2 }));
+const x3 = awardMessageXp(db, G, 'gamer', now + 6_000);
+check('xp accrues across messages', x3.xp === x2.xp + x3.xpGained && !x3.leveledUp, JSON.stringify({ x2, x3 }));
 // 95 xp is exactly one roll (5-10) short of level 1 (100 xp)
 db.addUserXp(G, 'speedrunner', 95, now);
-const up = awardMessageXp(db, G, 'speedrunner', now + XP_COOLDOWN_MS + 6_000);
-check('level-up detected at the crossing', up !== null && up.leveledUp && up.newLevel === 1 && up.xp >= 100 && up.xp <= 105, JSON.stringify(up));
-const up2 = awardMessageXp(db, G, 'speedrunner', now + 2 * XP_COOLDOWN_MS + 7_000);
-check('no level-up without a crossing', up2 !== null && !up2.leveledUp && up2.newLevel === 1, JSON.stringify(up2));
+const up = awardMessageXp(db, G, 'speedrunner', now + 7_000);
+check('level-up detected at the crossing', up.leveledUp && up.newLevel === 1 && up.xp >= 100 && up.xp <= 105, JSON.stringify(up));
+const up2 = awardMessageXp(db, G, 'speedrunner', now + 8_000);
+check('no level-up without a crossing', !up2.leveledUp && up2.newLevel === 1, JSON.stringify(up2));
 const xpTotals = db.getUserXpTotals(G);
 check(
   'xp totals map matches per-user rows',
@@ -125,28 +126,24 @@ check(
 check('level-up text fits the text budget', levelUpText(lvlData).length < 4000);
 const lvlText = levelUpText(lvlData);
 check('level-up text shows XP still needed, not total XP', lvlText.includes('350 XP to level 4') && !lvlText.includes('XP total'), lvlText);
-section("reaction XP (1% chance, level + 1 XP per win)");
+section("reaction XP (every reaction earns level + 1 XP)");
 check('react xp amount is level + 1', reactXpAmount(0) === 1 && reactXpAmount(3) === 4 && reactXpAmount(49) === 50);
-check('react xp chance is 1%', REACT_XP_CHANCE === 0.01);
-check(
-  'missed react roll awards nothing and writes no row',
-  awardReactionXp(db, G, 'reactor', now, () => 0.5) === null && awardReactionXp(db, G, 'reactor', now, () => 0.01) === null && db.getUserXp(G, 'reactor') === null,
-);
-const rWin = awardReactionXp(db, G, 'reactor', now + 1_000, () => 0);
-check('first winning react awards level + 1 xp', rWin !== null && rWin.xpGained === 1 && rWin.xp === 1 && rWin.newLevel === 0 && !rWin.leveledUp, JSON.stringify(rWin));
-const rWin2 = awardReactionXp(db, G, 'reactor', now + 2_000, () => 0.001);
-check('react xp has no cooldown', rWin2 !== null && rWin !== null && rWin2.xp === 2 && rWin2.xpGained === 1 && !rWin2.leveledUp, JSON.stringify(rWin2));
+const rWin = awardReactionXp(db, G, 'reactor', now + 1_000);
+check('first react awards level + 1 xp', rWin.xpGained === 1 && rWin.xp === 1 && rWin.newLevel === 0 && !rWin.leveledUp, JSON.stringify(rWin));
+const rWin2 = awardReactionXp(db, G, 'reactor', now + 2_000);
+check('a second react right after earns xp again', rWin2.xp === 2 && rWin2.xpGained === 1 && !rWin2.leveledUp, JSON.stringify(rWin2));
 db.addUserXp(G, 'reactorLucky', 99, now); // 1 xp short of level 1 (100 xp)
-const rUp = awardReactionXp(db, G, 'reactorLucky', now + 3_000, () => 0.009);
-check('react level-up detected at the crossing', rUp !== null && rUp.leveledUp && rUp.newLevel === 1 && rUp.xp === 100 && rUp.xpGained === 1, JSON.stringify(rUp));
+const rUp = awardReactionXp(db, G, 'reactorLucky', now + 3_000);
+check('react level-up detected at the crossing', rUp.leveledUp && rUp.newLevel === 1 && rUp.xp === 100 && rUp.xpGained === 1, JSON.stringify(rUp));
 db.addUserXp(G, 'reactorGrind', totalXpForLevel(49), now);
-const rHigh = awardReactionXp(db, G, 'reactorGrind', now + 4_000, () => 0);
-check('level 49 member wins 50 xp per react', rHigh !== null && rHigh.xpGained === 50 && rHigh.xp === totalXpForLevel(49) + 50 && rHigh.newLevel === 49 && !rHigh.leveledUp, JSON.stringify(rHigh));
-const rWin3 = awardReactionXp(db, G, 'gamer', now + 5 * XP_COOLDOWN_MS, () => 0);
+const rHigh = awardReactionXp(db, G, 'reactorGrind', now + 4_000);
+check('level 49 member earns 50 xp per react', rHigh.xpGained === 50 && rHigh.xp === totalXpForLevel(49) + 50 && rHigh.newLevel === 49 && !rHigh.leveledUp, JSON.stringify(rHigh));
+const rMixed = awardReactionXp(db, G, 'mixed', now + 5_000);
+const mMixed = awardMessageXp(db, G, 'mixed', now + 5_001);
 check(
-  'react win refreshes the message xp window',
-  rWin3 !== null && rWin3.xpGained === 1 && awardMessageXp(db, G, 'gamer', now + 5 * XP_COOLDOWN_MS + 5_000) === null,
-  JSON.stringify(rWin3),
+  'a react no longer blocks message xp',
+  rMixed.xpGained === 1 && mMixed.xpGained >= 5 && mMixed.xp === rMixed.xp + mMixed.xpGained,
+  JSON.stringify({ rMixed, mMixed }),
 );
 section("weekend double XP (Sat/Sun in the guild time zone)");
 // Fixed instants: 2026-12-05 Sat, 2026-12-06 Sun, 2026-12-07 Mon (UTC).
@@ -159,20 +156,19 @@ check(
 );
 check('doubled xp roll spans 10-20', rollXp(() => 0, 2) === 10 && rollXp(() => 0.999, 2) === 20);
 const wSat = awardMessageXp(db, G, 'weekendMsg', SAT_TS, 'UTC');
-check('weekend message earns 10-20 xp', wSat !== null && wSat.xpGained >= 10 && wSat.xpGained <= 20, JSON.stringify(wSat));
-check('weekend message cooldown still 30s', awardMessageXp(db, G, 'weekendMsg', SAT_TS + 5_000, 'UTC') === null);
+check('weekend message earns 10-20 xp', wSat.xpGained >= 10 && wSat.xpGained <= 20, JSON.stringify(wSat));
+const wSat2 = awardMessageXp(db, G, 'weekendMsg', SAT_TS + 5_000, 'UTC');
+check('back-to-back weekend messages both earn xp', wSat2.xpGained >= 10 && wSat2.xpGained <= 20 && wSat2.xp === wSat.xp + wSat2.xpGained, JSON.stringify({ wSat, wSat2 }));
 const wMon = awardMessageXp(db, G, 'weekdayMsg', MON_TS, 'UTC');
-check('weekday message still earns 5-10 xp', wMon !== null && wMon.xpGained >= 5 && wMon.xpGained <= 10, JSON.stringify(wMon));
+check('weekday message still earns 5-10 xp', wMon.xpGained >= 5 && wMon.xpGained <= 10, JSON.stringify(wMon));
 db.addUserXp(G, 'weekendReact', 3, SAT_TS);
-const wReact = awardReactionXp(db, G, 'weekendReact', SAT_TS, () => 0, 'UTC');
-check('weekend reaction xp is doubled', wReact !== null && wReact.xpGained === 2 && wReact.xp === 5, JSON.stringify(wReact));
+const wReact = awardReactionXp(db, G, 'weekendReact', SAT_TS, 'UTC');
+check('weekend reaction xp is doubled', wReact.xpGained === 2 && wReact.xp === 5, JSON.stringify(wReact));
+const wReact2 = awardReactionXp(db, G, 'weekendReact', SAT_TS + 1_000, 'UTC');
+check('every weekend reaction earns doubled xp', wReact2.xpGained === 2 && wReact2.xp === 7, JSON.stringify(wReact2));
 db.addUserXp(G, 'weekendReact3', totalXpForLevel(3), SAT_TS);
-const wReact3 = awardReactionXp(db, G, 'weekendReact3', SUN_TS, () => 0, 'UTC');
-check('level 3 weekend reaction earns 8 xp', wReact3 !== null && wReact3.xpGained === 8, JSON.stringify(wReact3));
-check(
-  'weekend missed react roll still writes nothing',
-  awardReactionXp(db, G, 'weekendMiss', SAT_TS, () => 0.5, 'UTC') === null && db.getUserXp(G, 'weekendMiss') === null,
-);
+const wReact3 = awardReactionXp(db, G, 'weekendReact3', SUN_TS, 'UTC');
+check('level 3 weekend reaction earns 8 xp', wReact3.xpGained === 8, JSON.stringify(wReact3));
 
 
 section("voice XP (10 xp per 10 min in voice)");

@@ -6,7 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import { BotDatabase } from '../src/db.js';
 import { buildActivityMessage, buildLeaderboardMessage } from '../src/cards.js';
-import { XP_BACKFILL_PER_MESSAGE, XP_COOLDOWN_MS } from '../src/levels.js';
+import { XP_BACKFILL_PER_MESSAGE } from '../src/levels.js';
 import { crowdPleasers, silentSpectators, daySeries, currentWeekBounds, lastWeekBounds, leaderboardLines } from '../src/stats.js';
 import { leaderboard } from '../src/web/views.js';
 
@@ -79,7 +79,7 @@ section("one-time XP backfill (/backfill xp)");
 // alice gets 50 earned XP first, gamer/speedrunner have roll XP but no messages.
 db.recordMessage('guild2', 'c1', 'alice', now, 'g2a');
 db.recordMessage('guild2', 'c1', 'alice', now + 1, 'g2b');
-const bfTs = now + 3 * XP_COOLDOWN_MS;
+const bfTs = now + 90_000;
 db.addUserXp(G, 'alice', 50, bfTs);
 const gamerXpBefore = db.getUserXp(G, 'gamer')?.xp ?? 0;
 const bf = db.backfillMessageXp(G, bfTs);
