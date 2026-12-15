@@ -28,7 +28,7 @@ database (`node:sqlite` — no native dependencies, requires Node >= 22.5).
   now" and the member's top voice channels.
 - **MEE6-style leveling** — every eligible (non-bot, non-webhook) message
   earns a random 5–10 XP (no cooldown), and every reaction a message receives
-  also earns its author level + 1 XP (self-reactions excluded); the totals are
+  also earns its author 10 XP (self-reactions excluded); the totals are
   stored permanently in the `user_xp` table. Each level needs more XP
   than the last (level 1 at 100 XP, 2 at 300, 3 at 600, …), and on a
   level-up the bot posts a Components V2 card (no ping) to the configured
