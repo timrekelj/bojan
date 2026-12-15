@@ -394,7 +394,7 @@ async function handleMessageXp(message: Message, db: BotDatabase, levelupChannel
 }
 
 /**
- * Award level + 1 XP to the author of a reacted-to message and, when they
+ * Award reaction XP to the author of a reacted-to message and, when they
  * levelled up, post the announcement in the configured channel. Best-effort: a
  * failed announcement never breaks reaction tracking.
  */

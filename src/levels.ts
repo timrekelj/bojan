@@ -145,7 +145,7 @@ export function steamLevelOutline(level: number): BadgeOutline {
 }
 
 export interface XpAwardResult {
-  /** XP gained from this message (5–10) or reaction received (level + 1). */
+  /** XP gained from this message (5–10) or reaction received (10). */
   xpGained: number;
   /** The member's new total XP. */
   xp: number;
@@ -169,11 +169,6 @@ export function awardMessageXp(db: BotDatabase, guildId: string, userId: string,
   return { xpGained, xp, newLevel, leveledUp: newLevel > before };
 }
 
-/** XP for one reaction: the member's current level + 1 (lvl 0 → 1, lvl 49 → 50). */
-export function reactXpAmount(level: number): number {
-  return level + 1;
-}
-
 /**
  * The member who earns XP for a reaction: the author of the reacted-to message,
  * unless the reactor reacted to their own message (self-farming) or the author
@@ -185,15 +180,15 @@ export function reactionXpTarget(authorId: string | null | undefined, reactorId:
 }
 
 /**
- * Award `level + 1` XP for one reaction on the member's message; every reaction
- * the message receives earns, with no roll and no cooldown (doubled on weekends,
- * see `timeZone`). XP is stored permanently in the `user_xp` table.
+ * Award 10 XP for one reaction on the member's message; every reaction earns,
+ * doubled on weekends (see `timeZone`). XP is stored permanently in the
+ * `user_xp` table.
  */
 export function awardReactionXp(db: BotDatabase, guildId: string, userId: string, ts: number, timeZone: string | null = null): XpAwardResult {
   const row = db.getUserXp(guildId, userId);
   const before = levelFromXp(row?.xp ?? 0);
   const multiplier = timeZone ? weekendXpMultiplier(timeZone, ts) : 1;
-  const xpGained = reactXpAmount(before) * multiplier;
+  const xpGained = REACTION_XP * multiplier;
   const xp = db.addUserXp(guildId, userId, xpGained, ts);
   const newLevel = levelFromXp(xp);
   return { xpGained, xp, newLevel, leveledUp: newLevel > before };
@@ -203,6 +198,8 @@ export function awardReactionXp(db: BotDatabase, guildId: string, userId: string
 export const VOICE_XP_BLOCK_MS = 600_000;
 /** XP granted per completed voice block. */
 export const VOICE_XP_PER_BLOCK = 10;
+/** XP awarded per reaction on a member's message. */
+export const REACTION_XP = 10;
 /** A channel needs at least this many non-bot members for voice XP to accrue. */
 export const VOICE_XP_MIN_MEMBERS = 2;
 
