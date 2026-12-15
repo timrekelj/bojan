@@ -15,7 +15,7 @@ const wdb = new BotDatabase(join(fsDir, 'web.db'));
 section("dashboard routes");
   {
     const cfg = config;
-    const dClient = { guilds: { cache: new Map() }, users: { cache: new Map() }, ws: { ping: 7 } } as never;
+    const dClient = { guilds: { cache: new Map() }, users: { cache: new Map() }, channels: { fetch: async () => null }, ws: { ping: 7 } } as never;
     // Restored sessions are rechecked on first use: answer Discord's admin check from a stub
     // (token 'gone' is rejected, 'down' simulates an outage); other URLs pass through.
     const realFetch = globalThis.fetch;
@@ -148,6 +148,35 @@ section("dashboard routes");
     check('route: POST /monthly/send-now needs an admin session', p6Anon.status !== 200 && !(p6Anon.headers.get('location') ?? '').startsWith('/dashboard/settings?monthly='), `status=${p6Anon.status} loc=${p6Anon.headers.get('location')}`);
     const flashPage = await (await get('/dashboard/settings?monthly=error&reason=boom%20%3Cb%3E')).text();
     check('route: ?monthly=error becomes a flash on the settings page, escaped', flashPage.includes("Couldn't send monthly recap: boom &lt;b&gt;") && !flashPage.includes('boom <b>') && (await (await get('/dashboard/settings?monthly=sent')).text()).includes('Monthly recap sent.'));
+
+    const routeCh = wdb.createChallenge(
+      { guildId: cfg.guildId, name: 'Route challenge', description: '', metric: 'messages', activityName: null, target: 100, startsAt: now - 1000, endsAt: now + D, channelId: 'c1', rewardRoleId: null, createdBy: 'admin' },
+      now,
+    );
+    const routeGoal = wdb.challengeGoals(routeCh.id)[0]!;
+    wdb.joinChallenge(routeCh.id, 'u1', 'Ana <x>', now);
+    const prEdit = await postForm('/challenge-progress', `challengeId=${routeCh.id}&goalId=${routeGoal.id}&userId=u1&page=1&value=42&reason=typo`);
+    const pEdit = wdb.getChallengeProgressEdit(routeGoal.id, 'u1');
+    const pEvent = wdb.challengeEvents(routeCh.id)[0];
+    check(
+      'route: POST /challenge-progress stores the edit, logs the event and redirects to the progress tab',
+      prEdit.status === 302 && (prEdit.headers.get('location') ?? '').startsWith(`/dashboard/challenges/${routeCh.id}?tab=progress`) &&
+        (prEdit.headers.get('location') ?? '').includes('challengeUpdated=Progress+updated.') &&
+        pEdit?.value === 42 && pEdit?.updatedBy === 'Viewer <i>' && pEvent?.kind === 'progress_edited' &&
+        pEvent?.detail === 'Ana <x> · Messages: 0 → 42 · reason: typo',
+      JSON.stringify({ status: prEdit.status, loc: prEdit.headers.get('location'), edit: pEdit, event: pEvent }),
+    );
+    const prBad = await postForm('/challenge-progress', `challengeId=${routeCh.id}&goalId=${routeGoal.id}&userId=u1&page=1&value=-1`);
+    check('route: POST /challenge-progress rejects an invalid value and keeps the old edit', prBad.status === 302 && (prBad.headers.get('location') ?? '').includes('challengeError=') && wdb.getChallengeProgressEdit(routeGoal.id, 'u1')?.value === 42);
+    const prPage = await (await get(`/dashboard/challenges/${routeCh.id}?tab=progress&editGoal=${routeGoal.id}&editUser=u1`)).text();
+    check(
+      'route: progress tab renders the pen link and the open edit form',
+      prPage.includes('aria-label="Edit progress for Ana &lt;x&gt;"') && prPage.includes('action="/challenge-progress"') && prPage.includes('value="42"') && !prPage.includes('Ana <x>'),
+    );
+    wdb.endChallenge(routeCh.id, Date.now());
+    const prEnded = await postForm('/challenge-progress', `challengeId=${routeCh.id}&goalId=${routeGoal.id}&userId=u1&page=1&value=50`);
+    check('route: POST /challenge-progress refuses an ended challenge', prEnded.status === 302 && (prEnded.headers.get('location') ?? '').includes('challengeError=') && wdb.getChallengeProgressEdit(routeGoal.id, 'u1')?.value === 42);
+    wdb.deleteChallenge(routeCh.id);
     wdb.deleteWebSessionsForUser('uview');
   }
 section("web sessions");

@@ -745,6 +745,24 @@ section("dashboard shell, settings page, favicon, deployment pill");
       (chProg.match(/target 500/g) ?? []).length === 1 && (chProg.match(/target 100/g) ?? []).length === 1 &&
       chProg.includes('120 / 500') && chProg.includes('Page 1 of 2') && chProg.includes('Next'),
   );
+  check(
+    'challengeDetailPage: progress tab rows have a pen control linking to the inline edit form',
+    chProg.includes('aria-label="Edit progress for Ana &lt;x&gt;"') &&
+      chProg.includes('href="/dashboard/challenges/7?tab=progress&amp;editGoal=11&amp;editUser=u1#h-progress"') &&
+      chProg.includes('aria-label="Edit progress for David &lt;y&gt;"') && (chProg.match(/>✎<\/a>/g) ?? []).length === 6 &&
+      !chProg.includes('action="/challenge-progress"'),
+  );
+  const chProgEdit = challengeDetailPage({ ...chDetail, tab: 'progress', progressEdit: { goalId: 11, userId: 'u1' } }, T);
+  check(
+    'challengeDetailPage: open progress edit form has hidden ids, current value, page and optional reason',
+    chProgEdit.includes('action="/challenge-progress"') && chProgEdit.includes('id="progress-edit-11-u1"') &&
+      chProgEdit.includes('name="challengeId" value="7"') && chProgEdit.includes('name="goalId" value="11"') &&
+      chProgEdit.includes('name="userId" value="u1"') && chProgEdit.includes('name="page" value="1"') &&
+      chProgEdit.includes('name="value" min="0" max="1000000" step="1" inputmode="numeric" value="120"') &&
+      chProgEdit.includes('name="reason" maxlength="300"') && chProgEdit.includes('href="/dashboard/challenges/7?tab=progress#h-progress"'),
+  );
+  const chProgEnded = challengeDetailPage({ ...chDetail, tab: 'progress', status: 'ended', challenge: { ...chDetail.challenge, status: 'ended', endedAt: T } }, T);
+  check('challengeDetailPage: progress pen controls are hidden when the challenge ended', !chProgEnded.includes('Edit progress for') && !chProgEnded.includes('editGoal=') && !chProgEnded.includes('action="/challenge-progress"'));
   const chCharts = challengeDetailPage({ ...chDetail, tab: 'charts' }, T);
   check(
     'challengeDetailPage: charts tab renders one SVG per member goal, escaped names, target line and pager',

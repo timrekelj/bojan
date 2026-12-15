@@ -23,9 +23,9 @@ import type { BuilderRunner } from '../builder/runner.js';
 import { OpenCodeAgent, probeAgent, type AgentStatus } from '../builder/opencode.js';
 import { fetchTranscript } from '../builder/transcript.js';
 import { buildColorMessage, COLOR_MARKER, sortColorRoles } from '../colors.js';
-import { challengeStatus, challengeWindow, emptyDraft, entryChangeError, formatChallengeTarget, goalScoringError, MAX_CHALLENGE_GOALS, MAX_SET_VALUE, parseEntryEdits, parseEntryValue, rewardRoleError, parseGoal, parseWizardStep, rankProgress, overallRankProgress, shouldFlagEntry, type ChallengeDraft, type ChallengeWizardStep, type EntryEdit } from '../challenges/form.js';
+import { challengeStatus, challengeWindow, emptyDraft, entryChangeError, formatChallengeTarget, formatChallengeValue, goalScoringError, MAX_CHALLENGE_GOALS, MAX_PROGRESS_VALUE, MAX_SET_VALUE, parseEntryEdits, parseEntryValue, parseProgressValue, rewardRoleError, parseGoal, parseWizardStep, rankProgress, overallRankProgress, shouldFlagEntry, type ChallengeDraft, type ChallengeWizardStep, type EntryEdit } from '../challenges/form.js';
 import { bucketPoints, challengeDays, cumulativeSeries, intervalsToDaily } from '../challenges/series.js';
-import { createAndPostChallenge, finalizeChallenge, isForumChannelType, refreshChallengeCard } from '../challenges/actions.js';
+import { challengeGoalProgress, createAndPostChallenge, finalizeChallenge, isForumChannelType, refreshChallengeCard } from '../challenges/actions.js';
 import { parseNudgeText } from '../challenges/nudge.js';
 import { clampLockMinutes } from '../lockin.js';
 import { aggregationLabel, goalName, isChallengeAggregation, isManualMetric } from '../challenges/types.js';
@@ -902,9 +902,7 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
     const goals = db.challengeGoals(challenge.id);
     const totalsByGoal: Record<number, Record<string, number>> = {};
     const goalsWithRows = goals.map((goal) => {
-      const totals = isManualMetric(goal.metric)
-        ? db.challengeEntryTotals(goal.id, challenge.startsAt, challenge.endsAt, goal.aggregation)
-        : db.challengeTotals(challenge.guildId, goal.metric, goal.activityName, challenge.startsAt, challenge.endsAt, now);
+      const totals = challengeGoalProgress(db, challenge, goal, now);
       totalsByGoal[goal.id] = totals;
       return { goal, rows: rankProgress(participants, totals).map((r) => ({ ...r, name: names.get(r.userId) ?? r.userId })) };
     });
@@ -926,6 +924,14 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
     const eventPages = Math.max(1, Math.ceil(eventTotal / pageSize));
     const eventPage = parsePage(q.page, eventPages);
     const tab: ChallengeTab = q.tab === 'progress' || q.tab === 'charts' || q.tab === 'entries' || q.tab === 'activity' ? q.tab : 'overview';
+    let progressEdit: { goalId: number; userId: string } | null = null;
+    if (tab === 'progress' && challengeStatus(challenge, now) !== 'ended') {
+      const editGoalId = Number(q.editGoal);
+      const editUser = (q.editUser ?? '').trim();
+      if (Number.isSafeInteger(editGoalId) && goalsById.has(editGoalId) && editUser && names.has(editUser)) {
+        progressEdit = { goalId: editGoalId, userId: editUser };
+      }
+    }
     let charts: ChallengeChartsData | null = null;
     if (tab === 'charts') {
       const days = challengeDays(challenge.startsAt, challenge.endsAt, now);
@@ -958,6 +964,7 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
       joined: participants.length,
       goals: goalsWithRows,
       progress: { page: progressPage, pages: progressPages, pageSize, total: participants.length },
+      progressEdit,
       charts,
       entries: { rows: entryRows, page: entryPage, pages: entryPages, pageSize, total: entryTotal, flaggedOnly },
       events: { rows: db.challengeEvents(challenge.id, pageSize, (eventPage - 1) * pageSize), page: eventPage, pages: eventPages, pageSize, total: eventTotal },
@@ -1287,6 +1294,56 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
       return redirect({ updated: `${saved} entries saved, ${deleted} deleted.` });
     }
     return redirect({ error: 'No changes to save.' });
+  });
+
+  app.post('/challenge-progress', requireAdmin, async (c) => {
+    const form = await c.req.parseBody();
+    const challengeId = Number(typeof form.challengeId === 'string' ? form.challengeId : '');
+    const challenge = Number.isSafeInteger(challengeId) ? db.getChallenge(challengeId) : null;
+    if (!challenge || challenge.guildId !== config.guildId) {
+      return c.redirect(`/dashboard/challenges?challengeError=${encodeURIComponent('Challenge not found.')}`);
+    }
+    const page = Math.max(1, Number.parseInt(typeof form.page === 'string' ? form.page : '', 10) || 1);
+    const redirect = (params: { updated?: string; error?: string }) => {
+      const q = new URLSearchParams({ tab: 'progress' });
+      if (page > 1) q.set('page', String(page));
+      if (params.updated) q.set('challengeUpdated', params.updated);
+      if (params.error) q.set('challengeError', params.error);
+      return c.redirect(`/dashboard/challenges/${challenge.id}?${q.toString()}`);
+    };
+
+    const goalId = Number(typeof form.goalId === 'string' ? form.goalId : '');
+    const goal = Number.isSafeInteger(goalId) ? db.getChallengeGoal(goalId) : null;
+    if (!goal || goal.challengeId !== challenge.id) return redirect({ error: 'Goal not found.' });
+
+    const userId = typeof form.userId === 'string' ? form.userId.trim() : '';
+    const participant = db.challengeParticipants(challenge.id).find((p) => p.userId === userId);
+    if (!participant) return redirect({ error: 'Participant not found.' });
+
+    const value = parseProgressValue(goal.metric, typeof form.value === 'string' ? form.value : '');
+    if (value === null) {
+      return redirect({ error: `Enter a whole number between 0 and ${MAX_PROGRESS_VALUE}; voice and activity values are in minutes.` });
+    }
+
+    const session = c.get('session');
+    const now = Date.now();
+    const closedError = entryChangeError(challengeStatus(challenge, now));
+    if (closedError) return redirect({ error: closedError });
+
+    const reason = (typeof form.reason === 'string' ? form.reason : '').trim().slice(0, 300);
+    const oldValue = challengeGoalProgress(db, challenge, goal, now)[userId] ?? 0;
+    db.setChallengeProgressEdit({ goalId: goal.id, userId, value, updatedAt: now, updatedBy: session.username });
+    db.addChallengeEvent({
+      challengeId: challenge.id,
+      ts: now,
+      kind: 'progress_edited',
+      actorId: session.userId,
+      actorName: session.username,
+      detail: `${participant.displayName} · ${goalName(goal)}: ${formatChallengeValue(goal.metric, oldValue)} → ${formatChallengeValue(goal.metric, value)}${reason ? ` · reason: ${reason}` : ''}`,
+    });
+    await refreshChallengeCard(client, db, challenge, now);
+    console.log(`[web] challenge #${challenge.id} goal #${goal.id} progress of ${userId} set to ${value} by ${session.username}`);
+    return redirect({ updated: 'Progress updated.' });
   });
 
   app.post('/challenge-end', requireAdmin, async (c) => {

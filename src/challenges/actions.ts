@@ -19,6 +19,7 @@ import { DEFAULT_NUDGE_TEXT, HOUR_MS, NUDGE_DEFAULTS, nextNudge, parseNudgeSetti
   formatChallengeTarget,
   formatChallengeValue,
   goalRemaining,
+  mergeProgressEdits,
   MAX_SET_VALUE,
   overallRankProgress,
   parseChallengeButtonId,
@@ -54,15 +55,19 @@ export interface NewChallengeInput {
 /** Retention: the reward role is granted permanently to the top 3 with progress > 0. */
 const REWARD_POSITIONS = 3;
 
+/** Computed progress of one goal with stored admin overrides merged in, in storage units. */
+export function challengeGoalProgress(db: BotDatabase, challenge: Challenge, goal: ChallengeGoal, now = Date.now()): Record<string, number> {
+  const base = isManualMetric(goal.metric)
+    ? db.challengeEntryTotals(goal.id, challenge.startsAt, challenge.endsAt, goal.aggregation)
+    : db.challengeTotals(challenge.guildId, goal.metric, goal.activityName, challenge.startsAt, challenge.endsAt, now);
+  return mergeProgressEdits(base, db.challengeProgressEdits(goal.id));
+}
+
 /** Goals of a challenge plus per-goal, per-member progress in storage units. */
 export function challengeGoalTotals(db: BotDatabase, challenge: Challenge, now = Date.now()): { goals: ChallengeGoal[]; totalsByGoal: Record<number, Record<string, number>> } {
   const goals = db.challengeGoals(challenge.id);
   const totalsByGoal: Record<number, Record<string, number>> = {};
-  for (const goal of goals) {
-    totalsByGoal[goal.id] = isManualMetric(goal.metric)
-      ? db.challengeEntryTotals(goal.id, challenge.startsAt, challenge.endsAt, goal.aggregation)
-      : db.challengeTotals(challenge.guildId, goal.metric, goal.activityName, challenge.startsAt, challenge.endsAt, now);
-  }
+  for (const goal of goals) totalsByGoal[goal.id] = challengeGoalProgress(db, challenge, goal, now);
   return { goals, totalsByGoal };
 }
 

@@ -529,6 +529,15 @@ CREATE TABLE IF NOT EXISTS challenge_entries (
 );
 CREATE INDEX IF NOT EXISTS idx_challenge_entries_goal_user ON challenge_entries (goal_id, user_id);
 
+CREATE TABLE IF NOT EXISTS challenge_progress_edits (
+  goal_id INTEGER NOT NULL REFERENCES challenge_goals(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL,
+  value INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  updated_by TEXT NOT NULL,
+  PRIMARY KEY (goal_id, user_id)
+);
+
 CREATE TABLE IF NOT EXISTS challenge_nudges (
   challenge_id INTEGER NOT NULL REFERENCES challenges(id) ON DELETE CASCADE,
   user_id TEXT NOT NULL,
@@ -736,6 +745,15 @@ export interface ChallengeEntry {
   createdAt: number;
 }
 
+/** Admin override of one member's progress in one goal (storage units, e.g. ms for time goals). */
+export interface ChallengeProgressEdit {
+  goalId: number;
+  userId: string;
+  value: number;
+  updatedAt: number;
+  updatedBy: string;
+}
+
 export type ChallengeSort = 'newest' | 'ending' | 'name';
 
 export interface ChallengeNudgeRow {
@@ -824,6 +842,16 @@ function challengeEntryFromRow(r: Record<string, unknown>): ChallengeEntry {
     value: r.value as number,
     flagged: Number(r.flagged) === 1,
     createdAt: r.created_at as number,
+  };
+}
+
+function challengeProgressEditFromRow(r: Record<string, unknown>): ChallengeProgressEdit {
+  return {
+    goalId: r.goal_id as number,
+    userId: r.user_id as string,
+    value: r.value as number,
+    updatedAt: r.updated_at as number,
+    updatedBy: r.updated_by as string,
   };
 }
 
@@ -2629,6 +2657,35 @@ export class BotDatabase {
 
   deleteChallengeEntry(id: number): boolean {
     const res = this.db.prepare('DELETE FROM challenge_entries WHERE id = ?').run(id);
+    return Number(res.changes) > 0;
+  }
+
+  /** Store or replace an admin's progress override for one member in one goal. */
+  setChallengeProgressEdit(e: { goalId: number; userId: string; value: number; updatedAt?: number; updatedBy: string }): void {
+    this.db
+      .prepare(
+        `INSERT INTO challenge_progress_edits (goal_id, user_id, value, updated_at, updated_by)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(goal_id, user_id) DO UPDATE SET
+           value = excluded.value,
+           updated_at = excluded.updated_at,
+           updated_by = excluded.updated_by`,
+      )
+      .run(e.goalId, e.userId, e.value, e.updatedAt ?? Date.now(), e.updatedBy);
+  }
+
+  getChallengeProgressEdit(goalId: number, userId: string): ChallengeProgressEdit | null {
+    const row = this.db.prepare('SELECT * FROM challenge_progress_edits WHERE goal_id = ? AND user_id = ?').get(goalId, userId) as Record<string, unknown> | undefined;
+    return row ? challengeProgressEditFromRow(row) : null;
+  }
+
+  challengeProgressEdits(goalId: number): ChallengeProgressEdit[] {
+    const rows = this.db.prepare('SELECT * FROM challenge_progress_edits WHERE goal_id = ? ORDER BY user_id ASC').all(goalId) as unknown as Record<string, unknown>[];
+    return rows.map(challengeProgressEditFromRow);
+  }
+
+  deleteChallengeProgressEdit(goalId: number, userId: string): boolean {
+    const res = this.db.prepare('DELETE FROM challenge_progress_edits WHERE goal_id = ? AND user_id = ?').run(goalId, userId);
     return Number(res.changes) > 0;
   }
 
