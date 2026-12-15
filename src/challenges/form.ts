@@ -10,6 +10,8 @@ export const MAX_CUSTOM_LABEL = 50;
 export const MAX_CHALLENGE_GOALS = 5;
 /** Largest single manually logged set. */
 export const MAX_SET_VALUE = 5000;
+/** Largest manually edited progress value, in display units (counts, minutes for time goals). */
+export const MAX_PROGRESS_VALUE = MAX_CHALLENGE_TARGET;
 /** A single manual set above this is flagged for admin review (still recorded). */
 export const PUSHUP_FLAG_THRESHOLD = 99;
 export const DAY_MS = 86_400_000;
@@ -115,6 +117,7 @@ export const CHALLENGE_EVENT_LABELS: Record<string, string> = {
   entry_flagged: 'Flagged',
   entry_edited: 'Entry edited',
   entry_deleted: 'Entry deleted',
+  progress_edited: 'Progress edited',
   nudge: 'Nudged',
 };
 
@@ -149,6 +152,8 @@ export function challengeEventText(kind: string, actorName: string | null, detai
       return `Entry edited by ${actor}${rest}`;
     case 'entry_deleted':
       return `Entry deleted by ${actor}${rest}`;
+    case 'progress_edited':
+      return `Progress edited by ${actor}${rest}`;
     case 'nudge':
       return `${actor} nudged${rest}`;
     default:
@@ -217,6 +222,26 @@ export function parseEntryValue(raw: string): number | null {
   if (!/^\d+$/.test(text)) return null;
   const value = Number(text);
   return Number.isSafeInteger(value) && value >= 1 && value <= MAX_SET_VALUE ? value : null;
+}
+
+/**
+ * Admin-edited progress value: a whole number 0..MAX_PROGRESS_VALUE in display
+ * units (counts, or minutes for voice/activity), converted to storage units.
+ * Null for anything else.
+ */
+export function parseProgressValue(metric: ChallengeMetric, raw: string): number | null {
+  const text = raw.trim();
+  if (!/^\d+$/.test(text)) return null;
+  const units = Number(text);
+  if (!Number.isSafeInteger(units) || units < 0 || units > MAX_PROGRESS_VALUE) return null;
+  return isTimeMetric(metric) ? units * 60_000 : units;
+}
+
+/** Merge stored progress overrides into computed per-member totals (storage units). Pure. */
+export function mergeProgressEdits(base: Readonly<Record<string, number>>, edits: readonly { userId: string; value: number }[]): Record<string, number> {
+  const out: Record<string, number> = { ...base };
+  for (const edit of edits) out[edit.userId] = edit.value;
+  return out;
 }
 
 /** One row of the batch entry editor: value and reason as typed, `remove` from the delete checkbox. */

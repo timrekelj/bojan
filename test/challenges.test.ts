@@ -5,8 +5,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import { BotDatabase, type ActivityInput } from '../src/db.js';
 import { buildChallengeCard } from '../src/challenges/cards.js';
-import { createAndPostChallenge, isForumChannelType } from '../src/challenges/actions.js';
-import { CHALLENGE_EVENT_LABELS, challengeButtonId, challengeEventText, challengeLogId, challengeStatus, challengeWindow, dayEndMs, entryChangeError, goalScoringError, personalBestLine, rewardRoleError, ROLE_TOO_HIGH, roleAssignable, dayStartMs, defaultEndDate, emptyDraft, formatChallengeTarget, formatChallengeValue, goalRemaining, goalShare, goalTargetValue, MAX_SET_VALUE, overallRankProgress, parseChallengeButtonId, parseChallengeLogId, parseEntryEdits, parseEntryValue, parseGoal, parseWizardStep, rankProgress, shouldFlagEntry } from '../src/challenges/form.js';
+import { challengeGoalProgress, challengeGoalTotals, createAndPostChallenge, isForumChannelType } from '../src/challenges/actions.js';
+import { CHALLENGE_EVENT_LABELS, challengeButtonId, challengeEventText, challengeLogId, challengeStatus, challengeWindow, dayEndMs, entryChangeError, goalScoringError, mergeProgressEdits, MAX_PROGRESS_VALUE, parseProgressValue, personalBestLine, rewardRoleError, ROLE_TOO_HIGH, roleAssignable, dayStartMs, defaultEndDate, emptyDraft, formatChallengeTarget, formatChallengeValue, goalRemaining, goalShare, goalTargetValue, MAX_SET_VALUE, overallRankProgress, parseChallengeButtonId, parseChallengeLogId, parseEntryEdits, parseEntryValue, parseGoal, parseWizardStep, rankProgress, shouldFlagEntry } from '../src/challenges/form.js';
 import { CHALLENGE_AGGREGATIONS, aggregationLabel, CHALLENGE_METRICS, goalName, isChallengeAggregation, isManualMetric, isTimeMetric, metricLabel, metricTargetUnit } from '../src/challenges/types.js';
 import { DEFAULT_NUDGE_TEXT, HOUR_MS, nextNudge, parseNudgeSettings, parseNudgeText, parseSnapshot, renderNudgeText, snapshotMoved } from '../src/challenges/nudge.js';
 import { leaderboard } from '../src/web/views.js';
@@ -91,6 +91,8 @@ section("challenges");
       challengeEventText('entry_flagged', 'Ana', '120 push-ups · flagged for review') === 'Ana logged 120 push-ups · flagged for review' &&
       challengeEventText('entry_edited', 'Admin', 'Ana: 120 → 100') === 'Entry edited by Admin · Ana: 120 → 100' &&
       challengeEventText('entry_deleted', 'Admin', 'Ana: 100') === 'Entry deleted by Admin · Ana: 100' &&
+      challengeEventText('progress_edited', 'Admin', 'Ana · Messages: 120 → 150 · reason: typo') === 'Progress edited by Admin · Ana · Messages: 120 → 150 · reason: typo' &&
+      CHALLENGE_EVENT_LABELS.progress_edited === 'Progress edited' &&
       challengeEventText('goal_added', 'Admin', 'Push-ups · target 100') === 'Goal added by Admin · Push-ups · target 100' &&
       challengeEventText('challenge_updated', 'Ana', 'reward role: no reward -> @Champ') === 'Challenge updated by Ana · reward role: no reward -> @Champ' &&
       CHALLENGE_EVENT_LABELS.challenge_updated === 'Challenge updated' &&
@@ -158,6 +160,22 @@ section("challenges");
       parseEntryValue('5001') === null && parseEntryValue('1.5') === null && parseEntryValue('-3') === null && parseEntryValue('abc') === null &&
       shouldFlagEntry('pushups', 99) === false && shouldFlagEntry('pushups', 100) === true && shouldFlagEntry('custom', 99) === false && shouldFlagEntry('custom', 100) === true &&
       shouldFlagEntry('messages', 1000) === false && MAX_SET_VALUE === 5000,
+  );
+  check(
+    'parseProgressValue: whole counts or minutes, time converted to ms, capped, rejects garbage',
+    parseProgressValue('messages', ' 42 ') === 42 && parseProgressValue('pushups', '0') === 0 &&
+      parseProgressValue('voice', '90') === 5_400_000 && parseProgressValue('activity', '1') === 60_000 &&
+      parseProgressValue('messages', String(MAX_PROGRESS_VALUE)) === MAX_PROGRESS_VALUE &&
+      parseProgressValue('messages', String(MAX_PROGRESS_VALUE + 1)) === null && parseProgressValue('messages', '-1') === null &&
+      parseProgressValue('messages', '1.5') === null && parseProgressValue('voice', 'abc') === null && parseProgressValue('messages', '') === null,
+  );
+  check(
+    'mergeProgressEdits: stored overrides replace computed totals, zeros kept, pure',
+    (() => {
+      const base = { a: 5, b: 10 };
+      const merged = mergeProgressEdits(base, [{ userId: 'a', value: 42 }, { userId: 'c', value: 0 }]);
+      return merged.a === 42 && merged.b === 10 && merged.c === 0 && base.a === 5;
+    })(),
   );
   const entryEdits = parseEntryEdits({
     challengeId: '7',
@@ -440,6 +458,31 @@ section("challenges");
     'challenges DB: delete removes participants, events, goals and entries (cascade)',
     chDb.deleteChallenge(chChallenge.id) && chDb.getChallenge(chChallenge.id) === null && chDb.challengeParticipants(chChallenge.id).length === 0 &&
       chDb.countChallengeEvents(chChallenge.id) === 0 && chDb.challengeGoals(chChallenge.id).length === 0 && chDb.countChallengeEntries(chChallenge.id) === 0,
+  );
+
+  const pEditChallenge = chDb.createChallenge(
+    { guildId: CHG, name: 'Edits', description: '', metric: 'pushups', activityName: null, target: 100, startsAt: chNow - 1000, endsAt: chNow + 86_400_000, channelId: 'c1', rewardRoleId: null, createdBy: 'admin' },
+    chNow,
+  );
+  const pEditGoal = chDb.challengeGoals(pEditChallenge.id)[0]!;
+  chDb.joinChallenge(pEditChallenge.id, 'u1', 'Ana', chNow);
+  chDb.joinChallenge(pEditChallenge.id, 'u2', 'Bojan', chNow + 1);
+  chDb.addChallengeEntry({ challengeId: pEditChallenge.id, goalId: pEditGoal.id, userId: 'u1', displayName: 'Ana', value: 10, createdAt: chNow + 2 });
+  chDb.setChallengeProgressEdit({ goalId: pEditGoal.id, userId: 'u1', value: 42, updatedAt: chNow + 10, updatedBy: 'Admin' });
+  const pEditRow = chDb.getChallengeProgressEdit(pEditGoal.id, 'u1');
+  chDb.setChallengeProgressEdit({ goalId: pEditGoal.id, userId: 'u1', value: 55, updatedAt: chNow + 20, updatedBy: 'Admin2' });
+  const pEditUpsert = chDb.getChallengeProgressEdit(pEditGoal.id, 'u1');
+  const pEditTotals = challengeGoalTotals(chDb, pEditChallenge, chNow + 30).totalsByGoal[pEditGoal.id] ?? {};
+  check(
+    'challenges DB: progress edit roundtrip, upsert and merge into totals',
+    pEditRow?.value === 42 && pEditRow?.updatedAt === chNow + 10 && pEditRow?.updatedBy === 'Admin' &&
+      pEditUpsert?.value === 55 && pEditUpsert?.updatedAt === chNow + 20 && pEditUpsert?.updatedBy === 'Admin2' &&
+      chDb.challengeProgressEdits(pEditGoal.id).length === 1 && pEditTotals.u1 === 55 && pEditTotals.u2 === undefined &&
+      challengeGoalProgress(chDb, pEditChallenge, pEditGoal, chNow + 30).u1 === 55,
+  );
+  check(
+    'challenges DB: progress edits cascade when the goal/challenge is deleted',
+    chDb.deleteChallengeProgressEdit(pEditGoal.id, 'u2') === false && chDb.deleteChallenge(pEditChallenge.id) && chDb.challengeProgressEdits(pEditGoal.id).length === 0 && chDb.getChallengeProgressEdit(pEditGoal.id, 'u1') === null,
   );
   chDb.close();
 

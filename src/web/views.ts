@@ -10,7 +10,7 @@ import type { AgentStatus } from '../builder/opencode.js';
 import { ALL_STORES, STORE_LABELS, type FreeSettings } from '../freegames/types.js';
 import type { DeployStatus } from '../dokploy.js';
 import type { TranscriptEntry, TranscriptPart } from '../builder/transcript.js';
-import { CHALLENGE_EVENT_LABELS, challengeEventText, formatChallengeTarget, formatChallengeValue, goalTargetValue, MAX_CHALLENGE_GOALS, MAX_SET_VALUE, PUSHUP_FLAG_THRESHOLD, type ChallengeStatus, type ChallengeWizardStep, type ChallengeDraft, type ProgressRow } from '../challenges/form.js';
+import { CHALLENGE_EVENT_LABELS, challengeEventText, formatChallengeTarget, formatChallengeValue, goalTargetValue, MAX_CHALLENGE_GOALS, MAX_PROGRESS_VALUE, MAX_SET_VALUE, PUSHUP_FLAG_THRESHOLD, type ChallengeStatus, type ChallengeWizardStep, type ChallengeDraft, type ProgressRow } from '../challenges/form.js';
 import { dayLabel, progressChartSvg } from '../challenges/series.js';
 import { DEFAULT_NUDGE_TEXT } from '../challenges/nudge.js';
 import { CHALLENGE_AGGREGATIONS, aggregationLabel, CHALLENGE_METRICS, goalName, isManualMetric, isTimeMetric, metricLabel, metricTargetUnit, type ChallengeAggregation, type ChallengeMetric } from '../challenges/types.js';
@@ -856,6 +856,8 @@ export interface ChallengeDetailData {
   /** Every goal with its full ranked leaderboard. */
   goals: ChallengeGoalStanding[];
   progress: { page: number; pages: number; pageSize: number; total: number };
+  /** Goal/member row whose inline progress edit form is open on the Progress tab. */
+  progressEdit?: { goalId: number; userId: string } | null;
   /** Daily cumulative progress for the Charts tab; null on every other tab. */
   charts: ChallengeChartsData | null;
   entries: { rows: ChallengeEntryView[]; page: number; pages: number; pageSize: number; total: number; flaggedOnly: boolean };
@@ -1841,21 +1843,51 @@ export function challengesPage(d: ChallengesPageData, now: number = Date.now()):
   );
 }
 
-function progressTable(rows: ChallengeProgressRow[], metric: ChallengeMetric, target: number, empty: string): string {
+interface ProgressTableEdit {
+  challengeId: number;
+  goalId: number;
+  page: number;
+  openUserId: string | null;
+}
+
+function progressTable(rows: ChallengeProgressRow[], metric: ChallengeMetric, target: number, empty: string, edit?: ProgressTableEdit): string {
   if (rows.length === 0) return emptyState(empty);
   const hasTarget = target > 0;
   const targetValue = isTimeMetric(metric) ? target * 60_000 : target;
+  const columns = 3 + (hasTarget ? 1 : 0) + (edit ? 1 : 0);
   const body = rows
     .map((r) => {
       const pct = targetValue > 0 ? Math.max(0, Math.min(100, Math.round((r.value / targetValue) * 100))) : 0;
       const medal = medalFor(r.rank);
+      const name = escapeHtml(r.name);
       const progress = hasTarget ? `${escapeHtml(formatChallengeValue(metric, r.value))} / ${escapeHtml(formatChallengeTarget(metric, target))}` : escapeHtml(formatChallengeValue(metric, r.value));
       const share = hasTarget ? `<td class="r" data-label="Share">${pct}%</td>` : '';
-      return `<tr><td class="dim" data-label="Rank">${medal ? `<span aria-label="Rank ${r.rank}"><span aria-hidden="true">${medal}</span></span>` : r.rank}</td><td data-label="Member" class="name">${escapeHtml(r.name)}</td><td data-label="Progress">${progress}</td>${share}</tr>`;
+      let editCell = '';
+      let editRow = '';
+      if (edit) {
+        const editHref = `${challengeHref(edit.challengeId, 'progress', edit.page)}&editGoal=${edit.goalId}&editUser=${encodeURIComponent(r.userId)}#h-progress`;
+        editCell = `<td data-label="Edit"><a class="btn ghost" href="${escapeHtml(editHref)}" aria-label="Edit progress for ${name}">✎</a></td>`;
+        if (edit.openUserId === r.userId) {
+          const inputValue = isTimeMetric(metric) ? Math.round(r.value / 60_000) : r.value;
+          const valueLabel = isTimeMetric(metric) ? 'Value (minutes)' : 'Value';
+          const cancelHref = `${challengeHref(edit.challengeId, 'progress', edit.page)}#h-progress`;
+          editRow = `<tr class="edit-row"><td colspan="${columns}"><form method="post" action="/challenge-progress" class="progress-edit" id="progress-edit-${edit.goalId}-${escapeHtml(r.userId)}">
+            <input type="hidden" name="challengeId" value="${edit.challengeId}">
+            <input type="hidden" name="goalId" value="${edit.goalId}">
+            <input type="hidden" name="userId" value="${escapeHtml(r.userId)}">
+            <input type="hidden" name="page" value="${edit.page}">
+            <label>${escapeHtml(valueLabel)} <input type="number" name="value" min="0" max="${MAX_PROGRESS_VALUE}" step="1" inputmode="numeric" value="${inputValue}" required aria-label="${escapeHtml(valueLabel)} for ${name}"></label>
+            <label>Reason <input type="text" name="reason" maxlength="300" placeholder="Reason (optional)" aria-label="Reason for editing ${name}'s progress"></label>
+            <button type="submit">Save</button> <a class="btn ghost" href="${escapeHtml(cancelHref)}">Cancel</a>
+          </form></td></tr>`;
+        }
+      }
+      return `<tr><td class="dim" data-label="Rank">${medal ? `<span aria-label="Rank ${r.rank}"><span aria-hidden="true">${medal}</span></span>` : r.rank}</td><td data-label="Member" class="name">${name}</td><td data-label="Progress">${progress}</td>${share}${editCell}</tr>${editRow}`;
     })
     .join('');
   const shareHead = hasTarget ? '<th scope="col" class="r">Share</th>' : '';
-  return `<div class="tbl"><table><thead><tr><th scope="col">Rank</th><th scope="col">Member</th><th scope="col">Progress</th>${shareHead}</tr></thead><tbody>${body}</tbody></table></div>`;
+  const editHead = edit ? '<th scope="col">Edit</th>' : '';
+  return `<div class="tbl"><table><thead><tr><th scope="col">Rank</th><th scope="col">Member</th><th scope="col">Progress</th>${shareHead}${editHead}</tr></thead><tbody>${body}</tbody></table></div>`;
 }
 
 /** Compact 4-column detail meta block; labels and values are escaped. */
@@ -1988,7 +2020,11 @@ export function challengeDetailPage(d: ChallengeDetailData, now: number = Date.n
   const progressGoals = d.goals
     .map(({ goal, rows }) => {
       const pageRows = rows.slice((d.progress.page - 1) * d.progress.pageSize, d.progress.page * d.progress.pageSize);
-      return `<h3 class="group-h">${escapeHtml(goalHeading(goal))}</h3>${progressTable(pageRows, goal.metric, goal.target, 'No participants yet.')}`;
+      const edit =
+        d.status !== 'ended'
+          ? { challengeId: c.id, goalId: goal.id, page: d.progress.page, openUserId: d.progressEdit?.goalId === goal.id ? d.progressEdit.userId : null }
+          : undefined;
+      return `<h3 class="group-h">${escapeHtml(goalHeading(goal))}</h3>${progressTable(pageRows, goal.metric, goal.target, 'No participants yet.', edit)}`;
     })
     .join('');
   const progress = `<h2 id="h-progress">Progress</h2>${progressGoals || emptyState('No goals yet.')}${progressPager}`;
