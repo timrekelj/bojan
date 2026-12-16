@@ -36,26 +36,26 @@ const CHECK = `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'
 const CSS = `
   :root {
     color-scheme: dark light;
-    --bg: #0f0d14; --side: #14121c; --card: #1a1727; --card-2: #232033; --field: #0c0a12; --hover: rgba(255,255,255,.05);
+    --bg: #0c0e12; --side: #0f1216; --card: #151920; --card-2: #1c222c; --field: #0a0c10; --hover: rgba(255,255,255,.05);
     --line: rgba(255,255,255,.08); --line-2: rgba(255,255,255,.15);
-    --text: #f3f0fa; --text-2: #cdc7dd; --muted: #9a93ad;
-    --accent: #a78bfa; --accent-solid: #6d4ad8; --accent-soft: rgba(167,139,250,.16); --link: #c4b5fd;
+    --text: #eef1f5; --text-2: #c3cad4; --muted: #8a93a0;
+    --accent: #5aa9f8; --accent-solid: #1f6fd0; --accent-soft: rgba(90,169,248,.16); --link: #8cc4fb;
     --ok: #3ecf8e; --warn: #f5a524; --err: #f47272;
     --ok-soft: rgba(62,207,142,.14); --warn-soft: rgba(245,165,36,.15); --err-soft: rgba(244,114,114,.15);
     --shadow: 0 1px 0 rgba(255,255,255,.04) inset, 0 12px 30px -24px rgba(0,0,0,.75);
-    --side-w: 232px; --top-h: 52px; --tab-h: 58px;
-    --page: #0f0d14; --sky: #24164a; --sky-dots: .22; --sky-size: 2000px; --royal: #6d4ad8;
+    --side-w: 232px; --top-h: 52px; --tab-h: 58px; --wrap-w: 1400px;
+    --page: #0c0e12; --sky: #12304d; --sky-dots: .22; --sky-size: 2000px; --royal: #1f6fd0;
   }
   @media (prefers-color-scheme: light) {
     :root {
-      --bg: #f6f4fb; --side: #fff; --card: #fff; --card-2: #f0edf8; --field: #fff; --hover: rgba(24,20,37,.05);
-      --line: rgba(24,20,37,.09); --line-2: rgba(24,20,37,.17);
-      --text: #181425; --text-2: #403a52; --muted: #69627c;
-      --accent: #6d4ad8; --accent-solid: #6d4ad8; --accent-soft: rgba(109,74,216,.12); --link: #5a38c2;
+      --bg: #f3f5f8; --side: #fff; --card: #fff; --card-2: #e9edf3; --field: #fff; --hover: rgba(16,24,38,.05);
+      --line: rgba(16,24,38,.09); --line-2: rgba(16,24,38,.17);
+      --text: #101824; --text-2: #334052; --muted: #5c6878;
+      --accent: #1f6fd0; --accent-solid: #1f6fd0; --accent-soft: rgba(31,111,208,.12); --link: #175db3;
       --ok: #16803c; --warn: #b45309; --err: #c62828;
       --ok-soft: rgba(22,128,60,.10); --warn-soft: rgba(180,83,9,.11); --err-soft: rgba(198,40,40,.09);
       --shadow: 0 1px 2px rgba(24,20,37,.05), 0 12px 30px -24px rgba(24,20,37,.24);
-      --page: #6d4ad8; --sky: #6d4ad8; --sky-dots: 1; --royal: #6d4ad8;
+      --page: #1f6fd0; --sky: #1f6fd0; --sky-dots: 1; --royal: #1f6fd0;
     }
   }
   *, *::before, *::after { box-sizing: border-box; }
@@ -93,7 +93,7 @@ const CSS = `
   .side-deploy:empty { display: none; }
   .side-deploy .pill { max-width: 100%; }
   .main { position: relative; isolation: isolate; margin-left: var(--side-w); min-width: 0; min-height: 100vh; }
-  .wrap { max-width: 1088px; margin: 0 auto; padding: 4px 24px 72px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; }
+  .wrap { max-width: var(--wrap-w); margin: 0 auto; padding: 4px 24px 72px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; }
   .wrap > * { min-width: 0; }
   .live { min-width: 0; }
 
@@ -107,7 +107,7 @@ const CSS = `
   }
   @media (min-width: 2233px), (min-height: 1335px) { :root { --sky-size: 4000px; } }
   .hero { position: relative; display: flex; align-items: flex-end; min-height: 188px; }
-  .hero-in { position: relative; width: 100%; max-width: 1088px; margin: 0 auto; padding: 64px 24px 20px; }
+  .hero-in { position: relative; width: 100%; max-width: var(--wrap-w); margin: 0 auto; padding: 64px 24px 20px; }
   .pagehead { display: inline-block; vertical-align: bottom; min-width: min(100%, 420px); max-width: 100%; padding: 18px 22px 20px; background: var(--card); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--shadow); }
   .hero h1 { font-size: 28px; line-height: 1.15; font-weight: 650; letter-spacing: -.025em; }
   .hero-sub { margin-top: 6px; color: var(--muted); font-size: 14px; max-width: 60ch; }
@@ -165,7 +165,7 @@ const CSS = `
   .chart-card { border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; background: var(--card-2); min-width: 0; }
   .chart-card-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 10px; margin-bottom: 8px; }
   .chart-card-head b { overflow-wrap: anywhere; }
-  .chart-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+  .chart-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; }
   .chart { margin: 0; min-width: 0; }
   .chart svg { display: block; width: 100%; height: auto; }
   .chart .ch-area { fill: var(--accent-soft); }
@@ -194,7 +194,7 @@ const CSS = `
   .card .kpi b { font-size: 22px; }
   .cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 20px; }
   .cols > * { min-width: 0; }
-  .grid12 { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 20px; }
+  .grid12 { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 20px; align-items: start; }
   .grid12 > * { min-width: 0; }
   .s4 { grid-column: span 4; }
   .s5 { grid-column: span 5; }
@@ -236,6 +236,8 @@ const CSS = `
   .pill-tabs { padding: 4px; gap: 4px; border-radius: 999px; }
   .pill-tabs .tab { min-height: 30px; padding: 0 14px; border-radius: 999px; }
   .pill-tabs .tab[aria-current=page] { background: var(--accent-soft); color: var(--text); box-shadow: inset 0 0 0 1px var(--accent); }
+  .challenge-tabs { flex-direction: column; align-items: stretch; border-radius: 14px; }
+  .challenge-tabs .tab { border-radius: 10px; justify-content: flex-start; }
   .tab, .seg a { display: inline-flex; align-items: center; min-height: 28px; padding: 0 12px; border-radius: 7px; color: var(--muted); font-size: 13px; font-weight: 500; text-decoration: none; white-space: nowrap; }
   a.tab:hover, .seg a:hover { color: var(--text); }
   .tab[aria-current=page], .seg a[aria-current=page] { background: var(--card-2); color: var(--text); box-shadow: 0 0 0 1px var(--line-2); }
@@ -308,7 +310,7 @@ const CSS = `
 
   /* ---- forms ---- */
   .stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
-  .secnav { position: sticky; top: 10px; z-index: 30; max-width: 1088px; margin: 0 auto 20px; padding: 0 24px; }
+  .secnav { position: sticky; top: 10px; z-index: 30; max-width: var(--wrap-w); margin: 0 auto 20px; padding: 0 24px; }
   .secnav-in { display: flex; gap: 6px; width: fit-content; max-width: 100%; padding: 6px; background: var(--card); border: 1px solid var(--line-2); border-radius: 999px; box-shadow: var(--shadow); overflow-x: auto; scrollbar-width: none; }
   .secnav-in::-webkit-scrollbar { display: none; }
   .secnav a { flex: none; display: inline-flex; align-items: center; height: 32px; padding: 0 13px; border-radius: 999px; color: var(--text-2); font-size: 13px; font-weight: 500; text-decoration: none; }
@@ -463,6 +465,11 @@ const CSS = `
   .auth p { margin: 0 0 24px; color: var(--muted); }
   .auth .btn { width: 100%; min-height: 44px; }
 
+  @media (min-width: 900px) {
+    .hero { min-height: 140px; }
+    .hero-in { padding: 34px 24px 16px; }
+    .pagehead { padding: 16px 22px 18px; }
+  }
   @media (max-width: 1180px) {
     .kpis, .kpis.six { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   }
@@ -583,7 +590,7 @@ const CSS = `
 // A royal-blue rounded tile with a white cloud built from circles, and a few halftone dots
 // fading off the top-right corner to echo the background. Bold enough to read at 16px.
 const MARK_DOTS: [number, number, number][] = [[27.5, 4, 0.85], [24.5, 7, 0.6], [21.5, 4, 0.4], [27.5, 10, 0.4]];
-const MARK_INNER = `<rect width="32" height="32" rx="8" fill="#6d4ad8"/><g fill="#fff">${MARK_DOTS.map(([x, y, o]) => `<circle cx="${x}" cy="${y}" r=".9" opacity="${o}"/>`).join('')}<circle cx="11.5" cy="19" r="5"/><circle cx="17.5" cy="15.5" r="6.5"/><circle cx="23" cy="19.5" r="4.5"/><rect x="6.5" y="18" width="21" height="6" rx="3"/></g>`;
+const MARK_INNER = `<rect width="32" height="32" rx="8" fill="#1f6fd0"/><g fill="#fff">${MARK_DOTS.map(([x, y, o]) => `<circle cx="${x}" cy="${y}" r=".9" opacity="${o}"/>`).join('')}<circle cx="11.5" cy="19" r="5"/><circle cx="17.5" cy="15.5" r="6.5"/><circle cx="23" cy="19.5" r="4.5"/><rect x="6.5" y="18" width="21" height="6" rx="3"/></g>`;
 
 function mark(size: number): string {
   return `<img class="mark" src="/bot-avatar" width="${size}" height="${size}" alt="">`;
@@ -658,7 +665,7 @@ const NAV: { id: PageId; href: string; label: string; icon: string }[] = [
 const LOGOUT_ICON = ICON('<path d="M8 3.5H5A1.5 1.5 0 0 0 3.5 5v10A1.5 1.5 0 0 0 5 16.5h3M12.5 13.5 16 10l-3.5-3.5M16 10H7.5"/>');
 
 function page(title: string, body: string): string {
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="color-scheme" content="dark light"><meta name="theme-color" content="#14121c" media="(prefers-color-scheme: dark)"><meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)"><link rel="icon" href="/bot-avatar"><title>${escapeHtml(title)}</title><style>${CSS}</style></head><body>${body}</body></html>`;
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="color-scheme" content="dark light"><meta name="theme-color" content="#0f1216" media="(prefers-color-scheme: dark)"><meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)"><link rel="icon" href="/bot-avatar"><title>${escapeHtml(title)}</title><style>${CSS}</style></head><body>${body}</body></html>`;
 }
 
 /** "5 min ago" style age of a timestamp. Pure. */
@@ -1550,8 +1557,8 @@ export function dashboardPage(d: OverviewData, now: number = Date.now()): string
   const body = `
   <div class="grid12">
     ${region('live-kpis', parts, 'kpis s12')}
-    ${region('live-you', parts, 's7')}
-    ${region('live-week', parts, 's5')}
+    ${region('live-you', parts, 's8')}
+    ${region('live-week', parts, 's4')}
     ${region('live-all', parts, 's4')}
     ${region('live-chan-week', parts, 's4')}
     ${region('live-chan-all', parts, 's4')}
@@ -1718,7 +1725,7 @@ export function challengeTabs(id: number, tab: ChallengeTab): string {
   const inner = labels
     .map(([value, label]) => (value === tab ? `<span class="tab" aria-current="page">${escapeHtml(label)}</span>` : `<a class="tab" href="${escapeHtml(challengeHref(id, value))}">${escapeHtml(label)}</a>`))
     .join('');
-  return `<nav class="tabs pill-tabs" aria-label="Challenge sections">${inner}</nav>`;
+  return `<nav class="tabs pill-tabs challenge-tabs" aria-label="Challenge sections">${inner}</nav>`;
 }
 
 function challengeStatusPill(status: ChallengeStatus): string {
@@ -2055,28 +2062,19 @@ export function challengeDetailPage(d: ChallengeDetailData, now: number = Date.n
     )
     .join('');
   const rewardRole = c.rewardRoleId ? d.roles.find((r) => r.id === c.rewardRoleId) : null;
-  const overview = `<div class="grid12">
-    <div class="s8">
-      <h3 class="group-h" id="h-top">Goal standings</h3>
-      ${goalCards || emptyState('No goals yet.')}
-      ${d.status !== 'ended' && goalCount < MAX_CHALLENGE_GOALS ? addGoalForm(c, goalCount) : ''}
-    </div>
-    <div class="s4">
-      ${challengeMetaGrid([
-        ['Status', d.status === 'ended' ? 'Completed' : d.status === 'upcoming' ? 'Upcoming' : 'Active'],
-        ['Goals', fmt(goalCount)],
-        ['Participants', `${fmt(d.joined)} joined`],
-        ['Starts', fmtDate(c.startsAt, d.timezone)],
-        ['Ends', `${fmtDate(c.endsAt, d.timezone)}${d.status === 'ended' ? ` · ended ${fmtDate(c.endedAt ?? c.endsAt, d.timezone)}` : ''}`],
-        ['Channel', `#${d.channelName}`],
-        ['Reward role', c.rewardRoleId ? (rewardRole ? `@${rewardRole.name}` : 'Deleted role') : 'No reward role'],
-        ['Created by', `${d.createdByName} · ${fmtDate(c.createdAt, d.timezone)}`],
-      ])}
-      ${d.status !== 'ended' ? rewardRoleForm(d) : ''}
-      ${c.description ? `<p class="muted">${escapeHtml(c.description)}</p>` : ''}
-    </div>
-  </div>
-  <div class="savebar">${actions}</div>`;
+  const meta = challengeMetaGrid([
+    ['Status', d.status === 'ended' ? 'Completed' : d.status === 'upcoming' ? 'Upcoming' : 'Active'],
+    ['Goals', fmt(goalCount)],
+    ['Participants', `${fmt(d.joined)} joined`],
+    ['Starts', fmtDate(c.startsAt, d.timezone)],
+    ['Ends', `${fmtDate(c.endsAt, d.timezone)}${d.status === 'ended' ? ` · ended ${fmtDate(c.endedAt ?? c.endsAt, d.timezone)}` : ''}`],
+    ['Channel', `#${d.channelName}`],
+    ['Reward role', c.rewardRoleId ? (rewardRole ? `@${rewardRole.name}` : 'Deleted role') : 'No reward role'],
+    ['Created by', `${d.createdByName} · ${fmtDate(c.createdAt, d.timezone)}`],
+  ]);
+  const overview = `<h3 class="group-h" id="h-top">Goal standings</h3>
+    ${goalCards || emptyState('No goals yet.')}
+    ${d.status !== 'ended' && goalCount < MAX_CHALLENGE_GOALS ? addGoalForm(c, goalCount) : ''}`;
 
   const progressGoals = d.goals
     .map(({ goal, rows }) => {
@@ -2158,16 +2156,21 @@ export function challengeDetailPage(d: ChallengeDetailData, now: number = Date.n
   const activity = `${eventsTable}${eventPager}`;
   const tabLabels: Record<ChallengeTab, string> = { overview: 'Overview', progress: 'Progress', charts: 'Charts', entries: 'Entries', activity: 'Activity' };
   const tabContent = d.tab === 'progress' ? progress : d.tab === 'charts' ? charts : d.tab === 'entries' ? entries : d.tab === 'activity' ? activity : overview;
-  const body = `<section class="card" aria-labelledby="h-challenge">
-      <div class="card-head"><h2 id="h-challenge">#${c.id} ${escapeHtml(c.name)}</h2><span class="sub">${escapeHtml(fmt(goalCount))} goal${goalCount === 1 ? '' : 's'}</span></div>
+  const rail = `<section class="card" aria-labelledby="h-challenge">
       <p class="muted"><a href="/dashboard/challenges">← All challenges</a></p>
+      <div class="card-head"><h2 id="h-challenge">#${c.id} ${escapeHtml(c.name)}</h2><span class="sub">${escapeHtml(fmt(goalCount))} goal${goalCount === 1 ? '' : 's'}</span></div>
       ${challengeTabs(c.id, d.tab)}
-      ${d.flash ? `<div class="flash" role="${d.flash.kind === 'error' ? 'alert' : 'status'}">${escapeHtml(d.flash.message)}</div>` : ''}
-    </section>
-    <section class="card" aria-labelledby="h-${d.tab}">
+      ${meta}
+      ${d.status !== 'ended' ? rewardRoleForm(d) : ''}
+      ${c.description ? `<p class="muted">${escapeHtml(c.description)}</p>` : ''}
+      <div class="savebar">${actions}</div>
+    </section>`;
+  const detail = `<section class="card" aria-labelledby="h-${d.tab}">
       <div class="card-head"><h2 id="h-${d.tab}">${escapeHtml(tabLabels[d.tab])}</h2></div>
       ${tabContent}
-    </section>
+    </section>`;
+  const body = `<div class="hist-layout"><aside class="hist-rail">${rail}</aside><div class="hist-detail">${detail}</div></div>
+    ${d.flash ? `<div class="flash" role="${d.flash.kind === 'error' ? 'alert' : 'status'}">${escapeHtml(d.flash.message)}</div>` : ''}
     ${d.flash ? CLEAR_CHALLENGE_FLASH_SCRIPT : ''}`;
   return layout(
     {

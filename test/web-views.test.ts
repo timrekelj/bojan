@@ -441,27 +441,41 @@ section("dashboard shell, settings page, favicon, deployment pill");
     Object.keys(ovParts).sort().join() === 'live-all,live-chan-all,live-chan-week,live-deploy,live-emojis,live-health,live-kpis,live-week,live-you' && Object.entries(ovParts).every(([id, html]) => new RegExp(`id="${id}"[^>]*>`).test(ovHtml) && ovHtml.includes(`>${html}</div>`)),
   );
   check(
-    'dashboardPage: Plum twilight palette and both theme-color metas',
-    ovHtml.includes('--bg: #0f0d14') && ovHtml.includes('--side: #14121c') && ovHtml.includes('--card: #1a1727') &&
-      ovHtml.includes('--accent: #a78bfa') && ovHtml.includes('--accent-solid: #6d4ad8') && ovHtml.includes('--link: #c4b5fd') &&
-      ovHtml.includes('--sky: #24164a') && ovHtml.includes('--bg: #f6f4fb') &&
-      ovHtml.includes('--text: #181425') && ovHtml.includes('--link: #5a38c2') && ovHtml.includes('--sky-dots: .22') &&
-      ovHtml.includes('<meta name="theme-color" content="#14121c" media="(prefers-color-scheme: dark)">') &&
+    'dashboardPage: Harbor blue palette and both theme-color metas',
+    ovHtml.includes('--bg: #0c0e12') && ovHtml.includes('--side: #0f1216') && ovHtml.includes('--card: #151920') &&
+      ovHtml.includes('--accent: #5aa9f8') && ovHtml.includes('--accent-solid: #1f6fd0') && ovHtml.includes('--link: #8cc4fb') &&
+      ovHtml.includes('--sky: #12304d') && ovHtml.includes('--royal: #1f6fd0') && ovHtml.includes('--wrap-w: 1400px') &&
+      ovHtml.includes('--bg: #f3f5f8') && ovHtml.includes('--text: #101824') && ovHtml.includes('--link: #175db3') &&
+      ovHtml.includes('--accent: #1f6fd0') && ovHtml.includes('--sky: #1f6fd0') && ovHtml.includes('--sky-dots: .22') &&
+      ovHtml.includes('<meta name="theme-color" content="#0f1216" media="(prefers-color-scheme: dark)">') &&
       ovHtml.includes('<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">') &&
-      faviconSvg().includes('fill="#6d4ad8"'),
+      faviconSvg().includes('fill="#1f6fd0"'),
   );
   check(
     'dashboardPage: grid12 with every live region as a direct child',
     ovHtml.includes('<div class="grid12">') &&
       ovHtml.includes('<div class="live kpis s12" id="live-kpis">') &&
-      ovHtml.includes('<div class="live s7" id="live-you">') &&
-      ovHtml.includes('<div class="live s5" id="live-week">') &&
+      ovHtml.includes('<div class="live s8" id="live-you">') &&
+      ovHtml.includes('<div class="live s4" id="live-week">') &&
       ovHtml.includes('<div class="live s4" id="live-all">') &&
       ovHtml.includes('<div class="live s4" id="live-chan-week">') &&
       ovHtml.includes('<div class="live s4" id="live-chan-all">') &&
       ovHtml.includes('<div class="live s12" id="live-emojis">') &&
       ovHtml.includes('<section class="card s12" aria-labelledby="h-embeds">') &&
       !ovHtml.includes('<div class="cols"><div class="live'),
+  );
+  check(
+    'dashboardPage: desktop shell wraps wider, no old purple hexes',
+    ovHtml.includes('--wrap-w: 1400px') && ovHtml.includes('.wrap { max-width: var(--wrap-w);') &&
+      ovHtml.includes('.hero-in { position: relative; width: 100%; max-width: var(--wrap-w);') &&
+      ovHtml.includes('.secnav { position: sticky; top: 10px; z-index: 30; max-width: var(--wrap-w);') &&
+      ovHtml.includes('@media (min-width: 900px)') && ovHtml.includes('min-height: 140px') &&
+      ovHtml.includes('padding: 34px 24px 16px') && ovHtml.includes('padding: 16px 22px 18px') &&
+      ovHtml.includes('.grid12 { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 20px; align-items: start; }') &&
+      ovHtml.includes('.challenge-tabs { flex-direction: column; align-items: stretch; border-radius: 14px; }') &&
+      ovHtml.includes('.challenge-tabs .tab { border-radius: 10px; justify-content: flex-start; }') &&
+      ovHtml.includes('minmax(240px, 1fr)') &&
+      !/6d4ad8|a78bfa|24164a/i.test(ovHtml),
   );
   check(
     'dashboardPage: no duplicate Reactions panel, emoji usage stays',
@@ -768,7 +782,7 @@ section("dashboard shell, settings page, favicon, deployment pill");
   const chDet = challengeDetailPage(chDetail, T);
   check(
     'challengeDetailPage: tabs with aria-current, per-goal overview, escaped names, actions, flash script',
-    chDet.includes('aria-label="Challenge sections"') && chDet.includes('<span class="tab" aria-current="page">Overview</span>') &&
+    chDet.includes('class="tabs pill-tabs challenge-tabs"') && chDet.includes('aria-label="Challenge sections"') && chDet.includes('<span class="tab" aria-current="page">Overview</span>') &&
       chDet.includes('href="/dashboard/challenges/7?tab=progress"') && chDet.includes('href="/dashboard/challenges/7?tab=entries"') && chDet.includes('href="/dashboard/challenges/7?tab=activity"') &&
       chDet.includes('Goal standings') && chDet.includes('Messages') && chDet.includes('Push-ups') && chDet.includes('Ana &lt;x&gt;') && chDet.includes('David &lt;y&gt;') && chDet.includes('120 / 500') && chDet.includes('120 / 100') &&
       chDet.includes('class="ch-meta"') && (chDet.match(/<dt>/g) ?? []).length === 8 &&
@@ -779,10 +793,10 @@ section("dashboard shell, settings page, favicon, deployment pill");
       chDet.includes("searchParams.delete('challengeUpdated')") && !chDet.includes('Ana <x>'),
   );
   check(
-    'challengeDetailPage: pill tabs, tab body card and split overview wrapper',
-    chDet.includes('class="tabs pill-tabs"') && chDet.includes('aria-labelledby="h-overview"') &&
-      chDet.includes('<h2 id="h-overview">Overview</h2>') &&
-      chDet.includes('<div class="grid12">') && chDet.includes('<div class="s8">') && chDet.includes('<div class="s4">'),
+    'challengeDetailPage: sticky rail layout with tabs, meta grid and tab body card',
+    chDet.includes('<div class="hist-layout">') && chDet.includes('<aside class="hist-rail">') && chDet.includes('<div class="hist-detail">') &&
+      chDet.includes('class="tabs pill-tabs challenge-tabs"') && chDet.includes('aria-labelledby="h-overview"') &&
+      chDet.includes('<h2 id="h-overview">Overview</h2>') && !chDet.includes('<div class="grid12">'),
   );
   const chDetEnded = challengeDetailPage({ ...chDetail, status: 'ended', challenge: { ...chDetail.challenge, status: 'ended', endedAt: T } }, T);
   check(
@@ -808,7 +822,9 @@ section("dashboard shell, settings page, favicon, deployment pill");
     'challengeDetailPage: progress tab has one table per goal and a pager',
     chProg.includes('<span class="tab" aria-current="page">Progress</span>') && chProg.includes('id="h-progress"') && chProg.includes('Ana &lt;x&gt;') &&
       (chProg.match(/target 500/g) ?? []).length === 1 && (chProg.match(/target 100/g) ?? []).length === 1 &&
-      chProg.includes('120 / 500') && chProg.includes('Page 1 of 2') && chProg.includes('Next'),
+      chProg.includes('120 / 500') && chProg.includes('Page 1 of 2') && chProg.includes('Next') &&
+      chProg.includes('<aside class="hist-rail">') && chProg.includes('<div class="hist-detail">') &&
+      chProg.includes('class="ch-meta"') && (chProg.match(/<dt>/g) ?? []).length === 8 && !chProg.includes('<div class="grid12">'),
   );
   check(
     'challengeDetailPage: progress tab rows have a pen control linking to the inline edit form',
@@ -855,7 +871,8 @@ section("dashboard shell, settings page, favicon, deployment pill");
   check(
     'challengeDetailPage: activity tab uses event labels/text and a pager',
     chAct.includes('<span class="tab" aria-current="page">Activity</span>') && chAct.includes('id="h-activity"') && chAct.includes('Joined') &&
-      chAct.includes('Ana &lt;x&gt; joined') && chAct.includes('Created by admin &lt;a&gt;') && chAct.includes('Page 1 of 2'),
+      chAct.includes('Ana &lt;x&gt; joined') && chAct.includes('Created by admin &lt;a&gt;') && chAct.includes('Page 1 of 2') &&
+      chAct.includes('<aside class="hist-rail">') && chAct.includes('class="ch-meta"') && (chAct.match(/<dt>/g) ?? []).length === 8 && !chAct.includes('<div class="grid12">'),
   );
   check(
     'challengeTabs: selected tab is plain text, other tabs are links',
@@ -900,8 +917,8 @@ section("dashboard shell, settings page, favicon, deployment pill");
 
   const fav = faviconSvg();
   check(
-    'faviconSvg: standalone svg, cloud glyph on a royal-blue tile, no script or external refs; same mark in the shell',
-    fav.startsWith('<svg xmlns="http://www.w3.org/2000/svg"') && fav.endsWith('</svg>') && fav.includes('viewBox="0 0 32 32"') && fav.includes('<rect width="32" height="32" rx="8" fill="#6d4ad8"/>') && (fav.match(/<circle /g) ?? []).length >= 3 && !fav.includes('crispEdges') && !/<script|href=|https?:\/\/(?!www\.w3\.org)/.test(fav) && fav === faviconSvg() && ovHtml.includes('<img class="mark" src="/bot-avatar" width="28" height="28" alt="">'),
+    'faviconSvg: standalone svg, cloud glyph on a harbor-blue tile, no script or external refs; same mark in the shell',
+    fav.startsWith('<svg xmlns="http://www.w3.org/2000/svg"') && fav.endsWith('</svg>') && fav.includes('viewBox="0 0 32 32"') && fav.includes('<rect width="32" height="32" rx="8" fill="#1f6fd0"/>') && (fav.match(/<circle /g) ?? []).length >= 3 && !fav.includes('crispEdges') && !/<script|href=|https?:\/\/(?!www\.w3\.org)/.test(fav) && fav === faviconSvg() && ovHtml.includes('<img class="mark" src="/bot-avatar" width="28" height="28" alt="">'),
   );
   const loginHtml = loginPage('https://discord.com/oauth2/authorize?a=1&b="2"');
   check('loginPage / errorPage: auth card on the cloud background, escaped, no chrome or polling', loginHtml.includes('class="sky"') && loginHtml.includes(CLOUDS_URL) && loginHtml.includes('<img class="mark" src="/bot-avatar" width="56" height="56" alt="">') && loginHtml.includes('href="https://discord.com/oauth2/authorize?a=1&amp;b=&quot;2&quot;"') && !loginHtml.includes('class="chrome"') && !loginHtml.includes(LIVE_SCRIPT) && errorPage('no <b>').includes('no &lt;b&gt;') && errorPage('x').includes('href="/login"'));
