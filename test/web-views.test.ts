@@ -6,8 +6,8 @@ import { steamLevelColors, totalXpForLevel } from '../src/levels.js';
 import { currentWeekBounds, lastWeekBounds } from '../src/stats.js';
 import { PUSHUP_FLAG_THRESHOLD } from '../src/challenges/form.js';
 import { ALL_STORES } from '../src/freegames/types.js';
-import { builderSection, challengeDetailPage, challengeMetaGrid, challengesPage, challengeTabs, chromeParts, CLOUDS_URL, dashboardPage, deployPill, emojiGlyph, emojiHref, emojiList, emojiSection, errorPage, faviconSvg, fmtAgo, channelLeaderboard, awardsGrid, healthPills, historyHref, historyPage, leaderboard, levelBar, LIVE_SCRIPT, loginPage, monthAwardGroups, weekAwardGroups, logsPage, logsParts, medalFor, overviewHref, overviewParts, parseExpand, pickEmoji, settingsPage, toggleExpand, weekTabs, youSection, type ChallengeDetailData, type ChallengesPageData, type EmojiSectionData, type HistoryPageData, type OverviewData, type SettingsPageData } from '../src/web/views.js';
-import { pagerHtml, rangeSummary, databaseHref, databasePage, formatDbValue, isSensitiveColumn } from '../src/web/views.js';
+import { builderSection, challengeDetailPage, challengeMetaGrid, challengesPage, challengeTabs, chromeParts, CLOUDS_URL, dashboardPage, deployPill, emojiGlyph, emojiHref, emojiList, emojiSection, errorPage, faviconSvg, fmtAgo, channelLeaderboard, awardsGrid, healthPills, historyHref, historyPage, historyPeriodTable, leaderboard, levelBar, LIVE_SCRIPT, loginPage, monthAwardGroups, weekAwardGroups, logsPage, logsParts, medalFor, overviewHref, overviewParts, parseExpand, pickEmoji, settingsPage, toggleExpand, weekTabs, youSection, type ChallengeDetailData, type ChallengesPageData, type EmojiSectionData, type HistoryPageData, type OverviewData, type SettingsPageData } from '../src/web/views.js';
+import { pagerHtml, rangeSummary, databaseHref, databaseParts, databasePage, formatDbValue, isSensitiveColumn } from '../src/web/views.js';
 import { deltaPercent, historyPeriod, historyPeriods } from '../src/history.js';
 import { bucketPoints, challengeDays, cumulativeSeries, dayIndex, intervalsToDaily, progressChartSvg } from '../src/challenges/series.js';
 
@@ -268,6 +268,15 @@ section("history: completed periods, deltas, page");
       user: { username: 'Two', avatar: null },
     };
     const hHtml = historyPage(histData, HN);
+    const periodTds = [...historyPeriodTable(histData).matchAll(/<td\b[^>]*>/g)].map((m) => m[0]);
+    check(
+      'historyPeriodTable: every td has a non-empty data-label for mobile card mode',
+      periodTds.length > 0 && periodTds.every((td) => /data-label="[^"]+"/.test(td)) &&
+        periodTds.some((td) => td.includes('data-label="Period"')) &&
+        periodTds.some((td) => td.includes('data-label="Messages"')) &&
+        periodTds.some((td) => td.includes('data-label="Active members"')),
+      periodTds.join(' '),
+    );
     check(
       'historyPage: nav active, period links, pager and adjacent navigation',
       hHtml.includes('href="/dashboard/history" aria-current="page"') &&
@@ -407,6 +416,17 @@ section("dashboard shell, settings page, favicon, deployment pill");
       ovHtml.includes(`url("${CLOUDS_URL}")`) &&
       ovHtml.includes('image-rendering: pixelated') &&
       ovHtml.includes('<div class="pagehead"><div class="pagehead-top"><h1>Overview</h1><span class="livestat" id="livestat"'),
+  );
+  check(
+    'dashboardPage: nav centring script and responsive nav/pagehead CSS guards',
+    ovHtml.includes("n.scrollLeft=Math.max(0,c.offsetLeft-(n.clientWidth-c.offsetWidth)/2)") &&
+      ovHtml.includes('overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; scroll-snap-type: x proximity;') &&
+      ovHtml.includes('.nav a { flex: 1 0 68px; min-width: 68px;') &&
+      ovHtml.includes('white-space: nowrap; scroll-snap-align: center;') &&
+      ovHtml.includes('.pagehead-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; }') &&
+      ovHtml.includes('.pagehead-top h1 { min-width: 0; overflow-wrap: anywhere; }') &&
+      ovHtml.includes('.tbl td[colspan] { display: block !important; text-align: left; }') &&
+      ovHtml.includes('.tbl td[colspan]::before { display: none; }'),
   );
   check(
     'dashboardPage: every live region holds exactly what overviewParts renders',
@@ -869,6 +889,25 @@ section("database page: stats, table browsing helpers and rendering");
   const state = pdb.dbTable('bot_state')!;
   const stateHtml = databasePage({ stats, tables: stats.tables, table: 'bot_state', columns: state.columns, rows: pdb.dbTableRows('bot_state', 10, 0), page: 1, pages: 1, pageSize: 10, total: 1, user: { username: 'Admin', avatar: null } });
   check('databasePage: masks tokens, renders the pager and escaped cells', webHtml.includes('••••') && !webHtml.includes('secret-token') && webHtml.includes('Page 1 of 2') && webHtml.includes('id="h-db-tables"') && stateHtml.includes('&lt;script&gt;alert(1)&lt;/script&gt;') && !stateHtml.includes('<script>alert(1)</script>'));
+  const dbParts = databaseParts({ stats, tables: stats.tables, table: 'bot_state', columns: state.columns, rows: pdb.dbTableRows('bot_state', 10, 0), page: 1, pages: 1, pageSize: 10, total: 1, user: { username: 'Admin', avatar: null } });
+  const dbTds = ['live-db-tables', 'live-db-schema', 'live-db-rows'].flatMap((k) => [...dbParts[k]!.matchAll(/<td\b[^>]*>/g)].map((m) => m[0]));
+  check(
+    'databaseParts: every td has a non-empty data-label, row labels match escaped column names',
+    dbTds.length > 0 && dbTds.every((td) => /data-label="[^"]+"/.test(td)) &&
+      ['Table', 'Rows', 'Size', 'Column', 'Type', 'Not null', 'Primary key'].every((l) => dbTds.some((td) => td.includes(`data-label="${l}"`))) &&
+      state.columns.every((c) => dbTds.some((td) => td.includes(`data-label="${c.name.replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]!))}"`))),
+    dbTds.join(' '),
+  );
+  const escapedParts = databaseParts({
+    stats, tables: [], table: 'weird', columns: [{ name: 'a<b>"c', type: 'TEXT', notNull: false, pk: false }],
+    rows: [{ 'a<b>"c': 'x' }], page: 1, pages: 1, pageSize: 10, total: 1, user: { username: 'Admin', avatar: null },
+  });
+  check(
+    'databaseParts: dynamic row and schema labels escape column names',
+    escapedParts['live-db-rows']!.includes('data-label="a&lt;b&gt;&quot;c"') &&
+      escapedParts['live-db-schema']!.includes('data-label="Column">a&lt;b&gt;&quot;c</td>') &&
+      !escapedParts['live-db-rows']!.includes('data-label="a<b>'),
+  );
   pdb.close();
 }
 
