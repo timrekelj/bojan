@@ -286,6 +286,14 @@ section("history: completed periods, deltas, page");
         hHtml.includes('href="/dashboard/history?kind=week&amp;key=2026-11-16">← Older</a>') &&
         hHtml.includes('<span class="pager-btn" aria-disabled="true">Newer →</span>'),
     );
+    const railStart = hHtml.indexOf('<aside class="hist-rail">');
+    const railEnd = railStart >= 0 ? hHtml.indexOf('</aside>', railStart) : -1;
+    const railHtml = railStart >= 0 && railEnd > railStart ? hHtml.slice(railStart, railEnd) : '';
+    check(
+      'historyPage: hist-layout with a period rail',
+      hHtml.includes('<div class="hist-layout">') && hHtml.includes('<div class="hist-detail">') &&
+        railHtml.includes('/dashboard/history?kind=week&amp;key=2026-11-23') && railHtml.includes('id="h-periods"'),
+    );
     check(
       'historyPage: names and labels escaped, KPIs and bars rendered',
       hHtml.includes('&lt;b&gt;evil&lt;/b&gt;') && !hHtml.includes('<b>evil</b>') && hHtml.includes('gen&lt;eral&gt;') &&
@@ -431,6 +439,29 @@ section("dashboard shell, settings page, favicon, deployment pill");
   check(
     'dashboardPage: every live region holds exactly what overviewParts renders',
     Object.keys(ovParts).sort().join() === 'live-all,live-chan-all,live-chan-week,live-deploy,live-emojis,live-health,live-kpis,live-week,live-you' && Object.entries(ovParts).every(([id, html]) => new RegExp(`id="${id}"[^>]*>`).test(ovHtml) && ovHtml.includes(`>${html}</div>`)),
+  );
+  check(
+    'dashboardPage: Plum twilight palette and both theme-color metas',
+    ovHtml.includes('--bg: #0f0d14') && ovHtml.includes('--side: #14121c') && ovHtml.includes('--card: #1a1727') &&
+      ovHtml.includes('--accent: #a78bfa') && ovHtml.includes('--accent-solid: #6d4ad8') && ovHtml.includes('--link: #c4b5fd') &&
+      ovHtml.includes('--sky: #24164a') && ovHtml.includes('--bg: #f6f4fb') &&
+      ovHtml.includes('--text: #181425') && ovHtml.includes('--link: #5a38c2') && ovHtml.includes('--sky-dots: .22') &&
+      ovHtml.includes('<meta name="theme-color" content="#14121c" media="(prefers-color-scheme: dark)">') &&
+      ovHtml.includes('<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">') &&
+      faviconSvg().includes('fill="#6d4ad8"'),
+  );
+  check(
+    'dashboardPage: grid12 with every live region as a direct child',
+    ovHtml.includes('<div class="grid12">') &&
+      ovHtml.includes('<div class="live kpis s12" id="live-kpis">') &&
+      ovHtml.includes('<div class="live s7" id="live-you">') &&
+      ovHtml.includes('<div class="live s5" id="live-week">') &&
+      ovHtml.includes('<div class="live s4" id="live-all">') &&
+      ovHtml.includes('<div class="live s4" id="live-chan-week">') &&
+      ovHtml.includes('<div class="live s4" id="live-chan-all">') &&
+      ovHtml.includes('<div class="live s12" id="live-emojis">') &&
+      ovHtml.includes('<section class="card s12" aria-labelledby="h-embeds">') &&
+      !ovHtml.includes('<div class="cols"><div class="live'),
   );
   check(
     'dashboardPage: no duplicate Reactions panel, emoji usage stays',
@@ -597,6 +628,14 @@ section("dashboard shell, settings page, favicon, deployment pill");
       chPage.includes('Skelce &lt;x&gt;') && !chPage.includes('Details, schedule, review') && !chPage.includes('Skelce <x>') &&
       chPage.includes('class="pager"') && chPage.includes('Page 1 of 2') && chPage.includes('Next') && chPage.includes('Manage Roles granted'),
   );
+  const tbStart = chPage.indexOf('<div class="toolbar">');
+  const tbEnd = tbStart >= 0 ? chPage.indexOf('<div class="tbl">', tbStart) : -1;
+  const tbHtml = tbStart >= 0 && tbEnd > tbStart ? chPage.slice(tbStart, tbEnd) : '';
+  check(
+    'challengesPage: one toolbar combines filters, sort and the new-challenge trigger',
+    tbStart >= 0 && tbHtml.includes('aria-label="Challenge status"') && tbHtml.includes('aria-label="Sort challenges"') &&
+      tbHtml.includes('id="challenge-new"') && chPage.includes('<div class="cols">') && !chPage.includes('<div class="filters">'),
+  );
   const chStep2 = challengesPage({ ...chData, wizard: { step: 2, draft: chData.wizard.draft, errors: [] } }, T);
   check(
     'challengesPage: step 2 opens the wizard and carries step 1 as hidden inputs',
@@ -739,6 +778,12 @@ section("dashboard shell, settings page, favicon, deployment pill");
       chDet.includes('action="/challenge-end"') && chDet.includes('action="/challenge-delete"') && chDet.includes('Challenge #7 ended.') &&
       chDet.includes("searchParams.delete('challengeUpdated')") && !chDet.includes('Ana <x>'),
   );
+  check(
+    'challengeDetailPage: pill tabs, tab body card and split overview wrapper',
+    chDet.includes('class="tabs pill-tabs"') && chDet.includes('aria-labelledby="h-overview"') &&
+      chDet.includes('<h2 id="h-overview">Overview</h2>') &&
+      chDet.includes('<div class="grid12">') && chDet.includes('<div class="s8">') && chDet.includes('<div class="s4">'),
+  );
   const chDetEnded = challengeDetailPage({ ...chDetail, status: 'ended', challenge: { ...chDetail.challenge, status: 'ended', endedAt: T } }, T);
   check(
     'challengeDetailPage: personal-best marker and scoring form, hidden once ended',
@@ -856,7 +901,7 @@ section("dashboard shell, settings page, favicon, deployment pill");
   const fav = faviconSvg();
   check(
     'faviconSvg: standalone svg, cloud glyph on a royal-blue tile, no script or external refs; same mark in the shell',
-    fav.startsWith('<svg xmlns="http://www.w3.org/2000/svg"') && fav.endsWith('</svg>') && fav.includes('viewBox="0 0 32 32"') && fav.includes('<rect width="32" height="32" rx="8" fill="#2b5ce6"/>') && (fav.match(/<circle /g) ?? []).length >= 3 && !fav.includes('crispEdges') && !/<script|href=|https?:\/\/(?!www\.w3\.org)/.test(fav) && fav === faviconSvg() && ovHtml.includes('<img class="mark" src="/bot-avatar" width="28" height="28" alt="">'),
+    fav.startsWith('<svg xmlns="http://www.w3.org/2000/svg"') && fav.endsWith('</svg>') && fav.includes('viewBox="0 0 32 32"') && fav.includes('<rect width="32" height="32" rx="8" fill="#6d4ad8"/>') && (fav.match(/<circle /g) ?? []).length >= 3 && !fav.includes('crispEdges') && !/<script|href=|https?:\/\/(?!www\.w3\.org)/.test(fav) && fav === faviconSvg() && ovHtml.includes('<img class="mark" src="/bot-avatar" width="28" height="28" alt="">'),
   );
   const loginHtml = loginPage('https://discord.com/oauth2/authorize?a=1&b="2"');
   check('loginPage / errorPage: auth card on the cloud background, escaped, no chrome or polling', loginHtml.includes('class="sky"') && loginHtml.includes(CLOUDS_URL) && loginHtml.includes('<img class="mark" src="/bot-avatar" width="56" height="56" alt="">') && loginHtml.includes('href="https://discord.com/oauth2/authorize?a=1&amp;b=&quot;2&quot;"') && !loginHtml.includes('class="chrome"') && !loginHtml.includes(LIVE_SCRIPT) && errorPage('no <b>').includes('no &lt;b&gt;') && errorPage('x').includes('href="/login"'));
