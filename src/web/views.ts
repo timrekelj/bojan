@@ -112,7 +112,8 @@ const CSS = `
   .pagehead { display: inline-block; vertical-align: bottom; min-width: min(100%, 420px); max-width: 100%; padding: 18px 22px 20px; background: var(--card); border: 1px solid var(--line); border-radius: 16px; box-shadow: var(--shadow); }
   .hero h1 { font-size: 28px; line-height: 1.15; font-weight: 650; letter-spacing: -.025em; }
   .hero-sub { margin-top: 6px; color: var(--muted); font-size: 14px; max-width: 60ch; }
-  .pagehead-top { display: flex; align-items: center; justify-content: space-between; gap: 12px 24px; }
+  .pagehead-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; }
+  .pagehead-top h1 { min-width: 0; overflow-wrap: anywhere; }
   .livestat { flex: none; display: inline-flex; align-items: center; gap: 7px; height: 26px; padding: 0 10px; border-radius: 999px; background: var(--card-2); border: 1px solid var(--line); color: var(--muted); font-size: 12px; font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap; }
   .livestat i { width: 6px; height: 6px; border-radius: 1px; background: var(--ok); animation: pulse 2.4s ease-in-out infinite; }
   .livestat a { display: none; color: inherit; font-weight: 600; }
@@ -145,6 +146,8 @@ const CSS = `
   .card { --pad: 22px; background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: var(--pad); min-width: 0; box-shadow: var(--shadow); }
   .card-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; margin-bottom: 16px; }
   .card-head.tight { margin-bottom: 4px; }
+  .card-head > * { min-width: 0; }
+  .card-head h2, .help, .hero-sub { overflow-wrap: anywhere; }
   details.card > summary { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; cursor: pointer; font-size: 15.5px; font-weight: 600; letter-spacing: -.01em; list-style: none; }
   details.card > summary::-webkit-details-marker { display: none; }
   details.card > summary::after { content: '+'; color: var(--muted); font-weight: 500; }
@@ -227,7 +230,7 @@ const CSS = `
   .lb li.you { background: var(--accent-soft); border-radius: 10px; border-top-color: transparent; }
   .lb li.you + li { border-top-color: transparent; }
   .lb li.you .av { box-shadow: 0 0 0 2px var(--accent); }
-  .lb .name { display: flex; align-items: center; gap: 8px; }
+  .lb .name { display: flex; align-items: center; gap: 8px; min-width: 0; }
   .lb li.you .name, .top .name { font-weight: 600; }
   .lb .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
   .you-tag { flex: none; height: 18px; padding: 0 6px; border-radius: 5px; background: var(--accent-solid); color: #fff; font-size: 11px; font-weight: 600; line-height: 18px; }
@@ -246,7 +249,7 @@ const CSS = `
   .chanlb { list-style: none; margin: 0; padding: 0; }
   .chanlb li { display: grid; grid-template-columns: 26px minmax(0, 1fr) auto; align-items: center; gap: 5px 10px; padding: 9px 8px; margin: 0 -8px; border-top: 1px solid var(--line); }
   .chanlb li:first-child { border-top: 0; }
-  .chanlb .name { display: flex; align-items: center; gap: 8px; }
+  .chanlb .name { display: flex; align-items: center; gap: 8px; min-width: 0; }
   .chanlb .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
   .chanlb li.top .name { font-weight: 600; }
   .chanlb .share { grid-column: 2 / 4; }
@@ -300,6 +303,10 @@ const CSS = `
   .help { display: block; margin-top: 2px; color: var(--muted); font-size: 12.5px; line-height: 1.45; max-width: 62ch; }
   .row-c { display: flex; align-items: center; justify-content: flex-end; gap: 8px; min-width: 0; }
   .row.block .row-c { justify-content: flex-start; }
+  .progress-edit { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px 10px; text-align: left; }
+  .progress-edit label { display: flex; flex-direction: column; gap: 4px; flex: 1 1 160px; min-width: 0; color: var(--text-2); font-size: 12.5px; font-weight: 500; }
+  .progress-edit label input[type=text], .progress-edit label input[type=number] { width: 100%; text-align: left; }
+  .progress-edit button, .progress-edit .btn { flex: none; }
   .group-h { margin: 22px 0 0; padding: 0 0 8px; color: var(--muted); font-size: 11.5px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; border-bottom: 1px solid var(--line); }
   .group-h + .rows > .row:first-child { padding-top: 15px; }
   select, input[type=text], input[type=number] { width: 100%; min-width: 0; height: 40px; padding: 0 12px; background: var(--field); color: var(--text); border: 1px solid var(--line-2); border-radius: 10px; font: inherit; font-size: 14px; -webkit-appearance: none; appearance: none; transition: border-color .12s; }
@@ -445,12 +452,14 @@ const CSS = `
     .brand { padding: 0; }
     .brand span { display: none; }
     .chrome-title { display: block; flex: 1; min-width: 0; font-size: 16px; font-weight: 600; letter-spacing: -.01em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .nav { position: fixed; left: 0; right: 0; bottom: 0; z-index: 40; flex-direction: row; gap: 0; background: var(--side); border-top: 1px solid var(--line); padding: 0 max(4px, env(safe-area-inset-right)) env(safe-area-inset-bottom) max(4px, env(safe-area-inset-left)); }
-    .nav a { flex: 1; flex-direction: column; justify-content: center; gap: 3px; min-height: var(--tab-h); padding: 6px 2px; border-radius: 0; color: var(--muted); font-size: 11px; }
+    html { scroll-padding-top: calc(var(--top-h) + env(safe-area-inset-top) + 16px); }
+    .nav { position: fixed; left: 0; right: 0; bottom: 0; z-index: 40; flex-direction: row; gap: 0; overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; scroll-snap-type: x proximity; background: var(--side); border-top: 1px solid var(--line); padding: 0 max(4px, env(safe-area-inset-right)) env(safe-area-inset-bottom) max(4px, env(safe-area-inset-left)); }
+    .nav::-webkit-scrollbar { display: none; }
+    .nav a { flex: 1 0 68px; min-width: 68px; flex-direction: column; justify-content: center; gap: 3px; min-height: var(--tab-h); padding: 6px 2px; border-radius: 0; color: var(--muted); font-size: 11px; white-space: nowrap; scroll-snap-align: center; }
     .nav a, .nav a:hover, .nav a[aria-current=page] { background: none; }
     .nav a[aria-current=page] { color: var(--accent); }
     .nav a[aria-current=page]::before { content: ''; position: absolute; top: -1px; left: 50%; width: 24px; height: 2px; margin-left: -12px; background: var(--accent); }
-    .me { margin: 0; display: flex; align-items: center; gap: 4px; }
+    .me { margin: 0; flex: none; display: flex; align-items: center; gap: 4px; }
     .me-user { padding: 0; border: 0; gap: 2px; }
     .me-name, .logout span { display: none; }
     .logout { width: 44px; height: 44px; }
@@ -475,7 +484,10 @@ const CSS = `
     .tbl tr { padding: 12px var(--pad); border-top: 1px solid var(--line); }
     .tbl tbody tr:first-child { border-top: 0; }
     .tbl td, .tbl td:first-child, .tbl td:last-child { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; padding: 3px 0; border: 0; white-space: normal; text-align: right; overflow-wrap: anywhere; }
-    .tbl td::before { content: attr(data-label); flex: none; color: var(--muted); font-size: 12px; font-weight: 500; text-align: left; }
+    .tbl td::before { content: attr(data-label); flex: 0 0 40%; max-width: 45%; overflow-wrap: anywhere; color: var(--muted); font-size: 12px; font-weight: 500; text-align: left; }
+    .tbl td > * { min-width: 0; }
+    .tbl td[colspan] { display: block !important; text-align: left; }
+    .tbl td[colspan]::before { display: none; }
     .tbl td.url, .tbl td.req { display: block; width: auto; max-width: none; text-align: left; white-space: nowrap; }
     .tbl td.url::before { display: block; }
     .tbl td.req::before { content: none; }
@@ -506,7 +518,10 @@ const CSS = `
     .kpi b { font-size: 22px; }
     .row { grid-template-columns: minmax(0, 1fr); gap: 10px; }
     .row.switch { grid-template-columns: minmax(0, 1fr) auto; gap: 16px; }
-    .row-c { justify-content: flex-start; }
+    .row-c { flex-wrap: wrap; justify-content: flex-start; }
+    .row-c > * { max-width: 100%; }
+    .progress-edit label { flex: 1 1 100%; }
+    .progress-edit button, .progress-edit .btn { flex: 1 1 auto; }
     .row-c.split > * { flex: 1; }
     .meters { grid-template-columns: minmax(0, 1fr); }
     .savebar { justify-content: stretch; }
@@ -684,7 +699,8 @@ function layout(o: PageOpts, chrome: ChromeData): string {
   const stat = o.live === 'status' ? '<span class="livestat" id="livestat" data-state="ok"><i></i><span id="livetext">Live</span><a href="">reload</a></span>' : '';
   const hero = `<div class="hero"><div class="hero-in"><div class="pagehead"><div class="pagehead-top"><h1>${escapeHtml(o.title)}</h1>${stat}</div>${o.sub}</div></div></div>`;
   const live = o.live === 'none' || (o.live === 'quiet' && !chrome.deploy) ? '' : ` data-live="${escapeHtml(o.liveView ?? o.active)}"`;
-  return page(`${o.title} · Bojan`, `<a class="skip" href="#main">Skip to content</a>${header}<main class="main" id="main"${live}>${SKY}${hero}${o.between ?? ''}<div class="wrap">${o.body}</div></main>${live ? `<script>${LIVE_SCRIPT}</script>` : ''}`);
+  const navScript = `<script>(()=>{const n=document.querySelector('.nav');const c=n&&n.querySelector('[aria-current="page"]');if(n&&c)n.scrollLeft=Math.max(0,c.offsetLeft-(n.clientWidth-c.offsetWidth)/2);})()</script>`;
+  return page(`${o.title} · Bojan`, `<a class="skip" href="#main">Skip to content</a>${header}<main class="main" id="main"${live}>${SKY}${hero}${o.between ?? ''}<div class="wrap">${o.body}</div></main>${live ? `<script>${LIVE_SCRIPT}</script>` : ''}${navScript}`);
 }
 
 const SKY = '<div class="sky" aria-hidden="true"></div>';
@@ -1397,7 +1413,7 @@ export function historyPeriodTable(d: HistoryPageData): string {
   const rows = d.rows.map((r) => {
     const href = historyHref(d.kind, r.key);
     const selected = r.key === d.selected?.key;
-    return `<tr data-href="${escapeHtml(href)}"${selected ? ' class="sel"' : ''}><td><a class="row-link" href="${escapeHtml(href)}"${selected ? ' aria-current="true"' : ''}>${escapeHtml(r.label)}</a></td><td class="r">${fmt(r.messages)}</td><td class="r">${fmt(r.members)}</td></tr>`;
+    return `<tr data-href="${escapeHtml(href)}"${selected ? ' class="sel"' : ''}><td data-label="Period"><a class="row-link" href="${escapeHtml(href)}"${selected ? ' aria-current="true"' : ''}>${escapeHtml(r.label)}</a></td><td class="r" data-label="Messages">${fmt(r.messages)}</td><td class="r" data-label="Active members">${fmt(r.members)}</td></tr>`;
   });
   const pager = pagerHtml({
     page: d.page,
@@ -2312,13 +2328,13 @@ export function databaseParts(d: DatabasePageData): Record<string, string> {
     kpi(s.journalMode, 'Journal mode', 'SQLite'),
   ].join('')}</div>`;
   const tableRows = d.tables.map(
-    (t) => `<tr><td><a href="${escapeHtml(databaseHref(t.name))}"${t.name === d.table ? ' aria-current="page"' : ''}>${escapeHtml(t.name)}</a></td><td class="r">${fmt(t.rows)}</td><td class="r dim">${dbSizeLabel(t.bytes)}</td></tr>`,
+    (t) => `<tr><td data-label="Table"><a href="${escapeHtml(databaseHref(t.name))}"${t.name === d.table ? ' aria-current="page"' : ''}>${escapeHtml(t.name)}</a></td><td class="r" data-label="Rows">${fmt(t.rows)}</td><td class="r dim" data-label="Size">${dbSizeLabel(t.bytes)}</td></tr>`,
   );
   const tables = `<div class="tbl"><table><thead><tr><th scope="col">Table</th><th scope="col" class="r">Rows</th><th scope="col" class="r">Size</th></tr></thead><tbody>${tableRows.join('')}</tbody></table></div>`;
   const schema =
     d.table && d.columns.length > 0
       ? `<div class="tbl"><table><thead><tr><th scope="col">Column</th><th scope="col">Type</th><th scope="col">Not null</th><th scope="col">Primary key</th></tr></thead><tbody>${d.columns
-          .map((c) => `<tr><td>${escapeHtml(c.name)}</td><td class="dim">${escapeHtml(c.type || '—')}</td><td class="dim">${c.notNull ? 'yes' : '—'}</td><td class="dim">${c.pk ? 'yes' : '—'}</td></tr>`)
+          .map((c) => `<tr><td data-label="Column">${escapeHtml(c.name)}</td><td class="dim" data-label="Type">${escapeHtml(c.type || '—')}</td><td class="dim" data-label="Not null">${c.notNull ? 'yes' : '—'}</td><td class="dim" data-label="Primary key">${c.pk ? 'yes' : '—'}</td></tr>`)
           .join('')}</tbody></table></div>`
       : emptyState('Select a table to see its schema.');
   const pager = pagerHtml({
@@ -2333,7 +2349,7 @@ export function databaseParts(d: DatabasePageData): Record<string, string> {
   const rows =
     d.table && d.columns.length > 0
       ? `<div class="tbl"><table><thead><tr>${d.columns.map((c) => `<th scope="col">${escapeHtml(c.name)}</th>`).join('')}</tr></thead><tbody>${d.rows
-          .map((row) => `<tr>${d.columns.map((c) => `<td>${isSensitiveColumn(d.table, c.name) ? '••••' : escapeHtml(formatDbValue(row[c.name]))}</td>`).join('')}</tr>`)
+          .map((row) => `<tr>${d.columns.map((c) => `<td data-label="${escapeHtml(c.name)}">${isSensitiveColumn(d.table, c.name) ? '••••' : escapeHtml(formatDbValue(row[c.name]))}</td>`).join('')}</tr>`)
           .join('')}</tbody></table></div>${d.total === 0 ? '' : pager}`
       : emptyState(d.table ? 'This table has no columns.' : 'Select a table to browse its rows.');
   return { 'live-db-stats': stats, 'live-db-tables': tables, 'live-db-schema': schema, 'live-db-rows': rows };
