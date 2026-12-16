@@ -36,27 +36,26 @@ const CHECK = `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'
 const CSS = `
   :root {
     color-scheme: dark light;
-    --bg: #0b0b0d; --side: #101012; --card: #151518; --card-2: #1d1d21; --field: #0e0e11; --hover: rgba(255,255,255,.05);
+    --bg: #0f0d14; --side: #14121c; --card: #1a1727; --card-2: #232033; --field: #0c0a12; --hover: rgba(255,255,255,.05);
     --line: rgba(255,255,255,.08); --line-2: rgba(255,255,255,.15);
-    --text: #f4f4f6; --text-2: #c9c9d1; --muted: #9a9aa6;
-    --accent: #4c7dff; --accent-solid: #3565e8; --accent-soft: rgba(76,125,255,.15); --link: #8fadff;
+    --text: #f3f0fa; --text-2: #cdc7dd; --muted: #9a93ad;
+    --accent: #a78bfa; --accent-solid: #6d4ad8; --accent-soft: rgba(167,139,250,.16); --link: #c4b5fd;
     --ok: #3ecf8e; --warn: #f5a524; --err: #f47272;
     --ok-soft: rgba(62,207,142,.14); --warn-soft: rgba(245,165,36,.15); --err-soft: rgba(244,114,114,.15);
-    --shadow: 0 1px 0 rgba(255,255,255,.03) inset, 0 18px 40px -24px rgba(0,0,0,.7);
+    --shadow: 0 1px 0 rgba(255,255,255,.04) inset, 0 12px 30px -24px rgba(0,0,0,.75);
     --side-w: 232px; --top-h: 52px; --tab-h: 58px;
-    --page: #0b0b0d; --sky: #0a1230; --sky-dots: .3; --sky-size: 2000px; --royal: #2b5ce6;
+    --page: #0f0d14; --sky: #24164a; --sky-dots: .22; --sky-size: 2000px; --royal: #6d4ad8;
   }
   @media (prefers-color-scheme: light) {
     :root {
-      --bg: #f4f5f8; --side: #fff; --card: #fff; --card-2: #f2f3f7; --field: #fff; --hover: rgba(15,20,40,.05);
-      --line: rgba(15,20,40,.09); --line-2: rgba(15,20,40,.17);
-      --text: #111318; --text-2: #3a3d48; --muted: #5d606c;
-      --accent: #2f5fe0; --accent-solid: #2f5fe0; --accent-soft: rgba(47,95,224,.10); --link: #2553cf;
+      --bg: #f6f4fb; --side: #fff; --card: #fff; --card-2: #f0edf8; --field: #fff; --hover: rgba(24,20,37,.05);
+      --line: rgba(24,20,37,.09); --line-2: rgba(24,20,37,.17);
+      --text: #181425; --text-2: #403a52; --muted: #69627c;
+      --accent: #6d4ad8; --accent-solid: #6d4ad8; --accent-soft: rgba(109,74,216,.12); --link: #5a38c2;
       --ok: #16803c; --warn: #b45309; --err: #c62828;
       --ok-soft: rgba(22,128,60,.10); --warn-soft: rgba(180,83,9,.11); --err-soft: rgba(198,40,40,.09);
-      --shadow: 0 1px 2px rgba(15,20,40,.05), 0 18px 40px -28px rgba(15,20,40,.25);
-      --page: #2b5ce6; --sky: #2b5ce6; --sky-dots: 1;
-      --shadow: 0 0 0 1px rgba(8,25,90,.10), 0 2px 4px rgba(8,25,90,.12), 0 14px 34px -10px rgba(8,25,90,.5);
+      --shadow: 0 1px 2px rgba(24,20,37,.05), 0 12px 30px -24px rgba(24,20,37,.24);
+      --page: #6d4ad8; --sky: #6d4ad8; --sky-dots: 1; --royal: #6d4ad8;
     }
   }
   *, *::before, *::after { box-sizing: border-box; }
@@ -109,7 +108,7 @@ const CSS = `
   @media (min-width: 2233px), (min-height: 1335px) { :root { --sky-size: 4000px; } }
   .hero { position: relative; display: flex; align-items: flex-end; min-height: 188px; }
   .hero-in { position: relative; width: 100%; max-width: 1088px; margin: 0 auto; padding: 64px 24px 20px; }
-  .pagehead { display: inline-block; vertical-align: bottom; min-width: min(100%, 420px); max-width: 100%; padding: 18px 22px 20px; background: var(--card); border: 1px solid var(--line); border-radius: 16px; box-shadow: var(--shadow); }
+  .pagehead { display: inline-block; vertical-align: bottom; min-width: min(100%, 420px); max-width: 100%; padding: 18px 22px 20px; background: var(--card); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--shadow); }
   .hero h1 { font-size: 28px; line-height: 1.15; font-weight: 650; letter-spacing: -.025em; }
   .hero-sub { margin-top: 6px; color: var(--muted); font-size: 14px; max-width: 60ch; }
   .pagehead-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; }
@@ -143,15 +142,15 @@ const CSS = `
   .badge.accent { background: var(--accent-soft); color: var(--link); }
 
   /* ---- cards, tiles ---- */
-  .card { --pad: 22px; background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: var(--pad); min-width: 0; box-shadow: var(--shadow); }
-  .card-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; margin-bottom: 16px; }
+  .card { --pad: 20px; background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: var(--pad); min-width: 0; box-shadow: var(--shadow); }
+  .card-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; margin-bottom: 14px; }
   .card-head.tight { margin-bottom: 4px; }
   .card-head > * { min-width: 0; }
   .card-head h2, .help, .hero-sub { overflow-wrap: anywhere; }
   details.card > summary { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; cursor: pointer; font-size: 15.5px; font-weight: 600; letter-spacing: -.01em; list-style: none; }
   details.card > summary::-webkit-details-marker { display: none; }
   details.card > summary::after { content: '+'; color: var(--muted); font-weight: 500; }
-  details.card[open] > summary { margin-bottom: 16px; }
+  details.card[open] > summary { margin-bottom: 14px; }
   details.card[open] > summary::after { content: '−'; }
   details.card.chall-new:not([open]) { padding: 0; background: none; border-color: transparent; box-shadow: none; }
   details.card.chall-new > summary { width: fit-content; min-height: 38px; padding: 0 14px; margin: 0; align-items: center; gap: 8px; border-radius: 999px; font-size: 14px; background: var(--accent-solid); color: #fff; transition: filter .15s, transform .15s; }
@@ -159,8 +158,8 @@ const CSS = `
   details.card.chall-new > summary:active { transform: translateY(1px); }
   details.card.chall-new > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   details.card.chall-new > summary::after { color: #fff; }
-  details.card.chall-new[open] > summary { margin-bottom: 16px; }
-  .ch-meta { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px 20px; margin: 0 0 16px; padding: 12px 0 0; border-top: 1px solid var(--line); }
+  details.card.chall-new[open] > summary { margin-bottom: 14px; }
+  .ch-meta { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 20px; margin: 0 0 16px; padding: 12px 0 0; border-top: 1px solid var(--line); }
   .ch-meta dt { color: var(--muted); font-size: 12px; font-weight: 500; }
   .ch-meta dd { margin: 2px 0 0; font-size: 13.5px; overflow-wrap: anywhere; }
   .chart-card { border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; background: var(--card-2); min-width: 0; }
@@ -187,7 +186,7 @@ const CSS = `
   .kpis.six { grid-template-columns: repeat(6, minmax(0, 1fr)); }
   .kpis.six .kpi { padding: 16px 14px; }
   .kpis.six .kpi b { font-size: 21px; }
-  .kpi { min-width: 0; background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 16px 18px; box-shadow: var(--shadow); }
+  .kpi { min-width: 0; background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px 18px; box-shadow: var(--shadow); }
   .kpi span { display: block; color: var(--muted); font-size: 13px; font-weight: 500; }
   .kpi b { display: block; margin-top: 6px; font-size: 26px; line-height: 1.15; font-weight: 600; letter-spacing: -.025em; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
   .kpi small { display: block; margin-top: 4px; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -195,6 +194,19 @@ const CSS = `
   .card .kpi b { font-size: 22px; }
   .cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 20px; }
   .cols > * { min-width: 0; }
+  .grid12 { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 20px; }
+  .grid12 > * { min-width: 0; }
+  .s4 { grid-column: span 4; }
+  .s5 { grid-column: span 5; }
+  .s7 { grid-column: span 7; }
+  .s8 { grid-column: span 8; }
+  .s12 { grid-column: span 12; }
+  .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px; margin-bottom: 16px; }
+  .toolbar .seg { margin: 0; }
+  .toolbar .chall-new { margin-left: auto; }
+  .toolbar .chall-new[open] { flex: 1 0 100%; margin-left: 0; }
+  .cols > .row { grid-template-columns: minmax(0, 1fr); align-items: start; gap: 8px; padding: 0; border-top: 0; }
+  .cols > .row .row-c { justify-content: flex-start; }
 
   /* ---- your stats ---- */
   #you .kpis { margin-bottom: 18px; }
@@ -221,6 +233,9 @@ const CSS = `
   /* ---- leaderboards ---- */
   .tabs, .seg { display: inline-flex; gap: 2px; padding: 3px; background: var(--field); border: 1px solid var(--line); border-radius: 10px; }
   .tabs { margin: 0 0 10px; }
+  .pill-tabs { padding: 4px; gap: 4px; border-radius: 999px; }
+  .pill-tabs .tab { min-height: 30px; padding: 0 14px; border-radius: 999px; }
+  .pill-tabs .tab[aria-current=page] { background: var(--accent-soft); color: var(--text); box-shadow: inset 0 0 0 1px var(--accent); }
   .tab, .seg a { display: inline-flex; align-items: center; min-height: 28px; padding: 0 12px; border-radius: 7px; color: var(--muted); font-size: 13px; font-weight: 500; text-decoration: none; white-space: nowrap; }
   a.tab:hover, .seg a:hover { color: var(--text); }
   .tab[aria-current=page], .seg a[aria-current=page] { background: var(--card-2); color: var(--text); box-shadow: 0 0 0 1px var(--line-2); }
@@ -269,6 +284,12 @@ const CSS = `
   .emojitoggle, .lbtoggle { margin: 10px 0 0; font-size: 13px; }
 
   /* ---- history ---- */
+  .hist-layout { display: grid; grid-template-columns: 280px minmax(0, 1fr); gap: 20px; align-items: start; }
+  .hist-layout > * { min-width: 0; }
+  .hist-rail { position: sticky; top: 16px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; min-width: 0; }
+  .hist-rail .tabs { margin: 0; }
+  .hist-detail { display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; min-width: 0; }
+  .hist-detail > * { min-width: 0; }
   .hist-nav { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
   .hist-nav .sub { min-width: 0; }
   .hist-h { margin: 20px 0 0; color: var(--muted); font-size: 11.5px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; }
@@ -366,7 +387,7 @@ const CSS = `
 
   /* ---- tables ---- */
   .tbl { margin: 0 calc(var(--pad) * -1); overflow-x: auto; border-top: 1px solid var(--line); }
-  .card > .tbl:last-child { margin-bottom: calc(var(--pad) * -1); border-radius: 0 0 16px 16px; }
+  .card > .tbl:last-child { margin-bottom: calc(var(--pad) * -1); border-radius: 0 0 14px 14px; }
   table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
   th, td { text-align: left; padding: 11px 12px; border-top: 1px solid var(--line); white-space: nowrap; vertical-align: top; }
   th:first-child, td:first-child { padding-left: var(--pad); }
@@ -445,7 +466,18 @@ const CSS = `
   @media (max-width: 1180px) {
     .kpis, .kpis.six { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   }
-  @media (max-width: 1080px) { .cols { grid-template-columns: minmax(0, 1fr); } }
+  @media (max-width: 1080px) {
+    .cols { grid-template-columns: minmax(0, 1fr); }
+    .grid12 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .s4, .s5, .s7, .s8 { grid-column: auto; }
+    .s12 { grid-column: span 2; }
+    .hist-layout { grid-template-columns: minmax(0, 1fr); }
+    .hist-rail { position: static; }
+  }
+  @media (max-width: 640px) {
+    .grid12 { grid-template-columns: minmax(0, 1fr); }
+    .s12 { grid-column: auto; }
+  }
   @media (max-width: 899px) {
     .ch-meta { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .chrome { position: sticky; bottom: auto; width: auto; flex-direction: row; align-items: center; gap: 10px; height: calc(var(--top-h) + env(safe-area-inset-top)); padding: env(safe-area-inset-top) max(8px, env(safe-area-inset-right)) 0 max(14px, env(safe-area-inset-left)); border-right: 0; border-bottom: 1px solid var(--line); }
@@ -551,7 +583,7 @@ const CSS = `
 // A royal-blue rounded tile with a white cloud built from circles, and a few halftone dots
 // fading off the top-right corner to echo the background. Bold enough to read at 16px.
 const MARK_DOTS: [number, number, number][] = [[27.5, 4, 0.85], [24.5, 7, 0.6], [21.5, 4, 0.4], [27.5, 10, 0.4]];
-const MARK_INNER = `<rect width="32" height="32" rx="8" fill="#2b5ce6"/><g fill="#fff">${MARK_DOTS.map(([x, y, o]) => `<circle cx="${x}" cy="${y}" r=".9" opacity="${o}"/>`).join('')}<circle cx="11.5" cy="19" r="5"/><circle cx="17.5" cy="15.5" r="6.5"/><circle cx="23" cy="19.5" r="4.5"/><rect x="6.5" y="18" width="21" height="6" rx="3"/></g>`;
+const MARK_INNER = `<rect width="32" height="32" rx="8" fill="#6d4ad8"/><g fill="#fff">${MARK_DOTS.map(([x, y, o]) => `<circle cx="${x}" cy="${y}" r=".9" opacity="${o}"/>`).join('')}<circle cx="11.5" cy="19" r="5"/><circle cx="17.5" cy="15.5" r="6.5"/><circle cx="23" cy="19.5" r="4.5"/><rect x="6.5" y="18" width="21" height="6" rx="3"/></g>`;
 
 function mark(size: number): string {
   return `<img class="mark" src="/bot-avatar" width="${size}" height="${size}" alt="">`;
@@ -626,7 +658,7 @@ const NAV: { id: PageId; href: string; label: string; icon: string }[] = [
 const LOGOUT_ICON = ICON('<path d="M8 3.5H5A1.5 1.5 0 0 0 3.5 5v10A1.5 1.5 0 0 0 5 16.5h3M12.5 13.5 16 10l-3.5-3.5M16 10H7.5"/>');
 
 function page(title: string, body: string): string {
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="color-scheme" content="dark light"><meta name="theme-color" content="#101012" media="(prefers-color-scheme: dark)"><meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)"><link rel="icon" href="/bot-avatar"><title>${escapeHtml(title)}</title><style>${CSS}</style></head><body>${body}</body></html>`;
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="color-scheme" content="dark light"><meta name="theme-color" content="#14121c" media="(prefers-color-scheme: dark)"><meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)"><link rel="icon" href="/bot-avatar"><title>${escapeHtml(title)}</title><style>${CSS}</style></head><body>${body}</body></html>`;
 }
 
 /** "5 min ago" style age of a timestamp. Pure. */
@@ -1485,13 +1517,14 @@ export function historyPage(d: HistoryPageData, now: number = Date.now()): strin
     ${trend}`;
   }
 
+  const rail = `<aside class="hist-rail">${tabs}${list}</aside>`;
   return layout(
     {
       active: 'history',
       title: 'History',
       sub: '<p class="hero-sub">Every completed week and month, rebuilt on demand from the recorded stats. Nothing is snapshotted.</p>',
       live: 'quiet',
-      body: `${tabs}${list}${detail}`,
+      body: `<div class="hist-layout">${rail}<div class="hist-detail">${detail}</div></div>`,
       now,
     },
     { user: d.user, deploy: d.deploy },
@@ -1515,14 +1548,18 @@ const region = (id: string, parts: Record<string, string>, cls = ''): string => 
 export function dashboardPage(d: OverviewData, now: number = Date.now()): string {
   const parts = overviewParts(d, now);
   const body = `
-  ${region('live-kpis', parts, 'kpis')}
-  ${region('live-you', parts)}
-  <div class="cols">${region('live-week', parts)}${region('live-all', parts)}</div>
-  <div class="cols">${region('live-chan-week', parts)}${region('live-chan-all', parts)}</div>
-  ${region('live-emojis', parts)}
-  <section class="card" aria-labelledby="h-embeds"><div class="card-head"><h2 id="h-embeds">Embed conversions</h2><span class="sub">${fmt(d.embedPage.total)} converted</span></div>
-    ${d.recentEmbeds.length === 0 ? emptyState('Nothing converted yet.') : embedRows(d) + embedPager(d)}
-  </section>`;
+  <div class="grid12">
+    ${region('live-kpis', parts, 'kpis s12')}
+    ${region('live-you', parts, 's7')}
+    ${region('live-week', parts, 's5')}
+    ${region('live-all', parts, 's4')}
+    ${region('live-chan-week', parts, 's4')}
+    ${region('live-chan-all', parts, 's4')}
+    ${region('live-emojis', parts, 's12')}
+    <section class="card s12" aria-labelledby="h-embeds"><div class="card-head"><h2 id="h-embeds">Embed conversions</h2><span class="sub">${fmt(d.embedPage.total)} converted</span></div>
+      ${d.recentEmbeds.length === 0 ? emptyState('Nothing converted yet.') : embedRows(d) + embedPager(d)}
+    </section>
+  </div>`;
   const sub = `<div class="live pills" id="live-health" role="group" aria-label="Bot health">${parts['live-health'] ?? ''}</div>`;
   return layout({ active: 'overview', title: 'Overview', sub, live: 'status', body, now }, { user: d.user, deploy: d.deploy });
 }
@@ -1681,7 +1718,7 @@ export function challengeTabs(id: number, tab: ChallengeTab): string {
   const inner = labels
     .map(([value, label]) => (value === tab ? `<span class="tab" aria-current="page">${escapeHtml(label)}</span>` : `<a class="tab" href="${escapeHtml(challengeHref(id, value))}">${escapeHtml(label)}</a>`))
     .join('');
-  return `<nav class="tabs" aria-label="Challenge sections">${inner}</nav>`;
+  return `<nav class="tabs pill-tabs" aria-label="Challenge sections">${inner}</nav>`;
 }
 
 function challengeStatusPill(status: ChallengeStatus): string {
@@ -1725,7 +1762,7 @@ export function challengeWizard(d: Pick<ChallengesPageData, 'wizard' | 'channels
 
   if (w.step === 2) {
     return `<form method="post" action="/challenge-wizard"><input type="hidden" name="step" value="2">${hidden(detailsPairs(w.draft))}
-      <div class="rows">
+      <div class="cols">
         ${row({ id: 'challengeTarget', label: 'Target (optional)', help: `Whole number (${metricTargetUnit(w.draft.metric)}); leave empty or 0 for no target.`, control: targetEl('challengeTarget', w.draft.target) })}
         ${row({ id: 'challengeStart', label: 'Start date', help: 'YYYY-MM-DD, empty = starts when created. UTC day.', control: dateEl('challengeStart', 'startDate', w.draft.startDate) })}
         ${row({ id: 'challengeEnd', label: 'End date', help: 'The whole UTC day counts. Must be in the future.', control: dateEl('challengeEnd', 'endDate', w.draft.endDate) })}
@@ -1753,7 +1790,7 @@ export function challengeWizard(d: Pick<ChallengesPageData, 'wizard' | 'channels
     </form>`;
   }
   return `<form method="post" action="/challenge-wizard"><input type="hidden" name="step" value="1">
-      <div class="rows">
+      <div class="cols">
         ${row({ id: 'challengeName', label: 'Name', help: '1–100 characters, shown as the card title.', control: textEl('challengeName', 'name', w.draft.name, false) })}
         ${row({ id: 'challengeDescription', label: 'Description', help: 'Up to 500 characters. Say what counts and how it is measured.', control: textareaEl('challengeDescription', 'description', w.draft.description, 500) })}
         ${row({ id: 'challengeMetric', label: 'Goal type', help: 'Measured from the stats the bot already records, or logged by hand (push-ups, custom).', control: selectEl('challengeMetric', 'metric', metricOptions) })}
@@ -1833,15 +1870,17 @@ export function challengesPage(d: ChallengesPageData, now: number = Date.now()):
   });
   const body = `
     ${challengeFlash(d.flash)}
-    <details class="card chall-new" id="challenge-new"${open ? ' open' : ''}><summary><span>New challenge</span></summary>
-      ${errors}
-      ${challengeWizard(d)}
-    </details>
     <section class="card" aria-labelledby="h-challenges"><div class="card-head"><h2 id="h-challenges">Challenges</h2><span class="sub">${escapeHtml(fmt(d.counts.all))} total</span></div>
       <p class="card-sub">Time-limited goals on the existing stats, plus manually logged push-ups and custom goals (squats, steps, anything). Members join on the posted card; progress counts from the challenge start for everyone who joined. When it ends, the top 3 by overall goal share get the reward role permanently.</p>
       <div class="pills card-pills">${rolePill}</div>
-      <div class="filters"><nav class="seg" aria-label="Challenge status">${filters}</nav></div>
-      <div class="filters"><nav class="seg" aria-label="Sort challenges">${sorts}</nav></div>
+      <div class="toolbar">
+        <nav class="seg" aria-label="Challenge status">${filters}</nav>
+        <nav class="seg" aria-label="Sort challenges">${sorts}</nav>
+        <details class="card chall-new" id="challenge-new"${open ? ' open' : ''}><summary><span>New challenge</span></summary>
+          ${errors}
+          ${challengeWizard(d)}
+        </details>
+      </div>
       ${d.list.length > 0 ? challengesTable(d.list, d.timezone) : emptyState(d.status === 'all' ? 'No challenges yet — create one above.' : `No ${statusLabel(d.status).toLowerCase()} challenges.`)}
       ${pager}
     </section>
@@ -2016,22 +2055,28 @@ export function challengeDetailPage(d: ChallengeDetailData, now: number = Date.n
     )
     .join('');
   const rewardRole = c.rewardRoleId ? d.roles.find((r) => r.id === c.rewardRoleId) : null;
-  const overview = `${challengeMetaGrid([
-    ['Status', d.status === 'ended' ? 'Completed' : d.status === 'upcoming' ? 'Upcoming' : 'Active'],
-    ['Goals', fmt(goalCount)],
-    ['Participants', `${fmt(d.joined)} joined`],
-    ['Starts', fmtDate(c.startsAt, d.timezone)],
-    ['Ends', `${fmtDate(c.endsAt, d.timezone)}${d.status === 'ended' ? ` · ended ${fmtDate(c.endedAt ?? c.endsAt, d.timezone)}` : ''}`],
-    ['Channel', `#${d.channelName}`],
-    ['Reward role', c.rewardRoleId ? (rewardRole ? `@${rewardRole.name}` : 'Deleted role') : 'No reward role'],
-    ['Created by', `${d.createdByName} · ${fmtDate(c.createdAt, d.timezone)}`],
-  ])}
-    ${d.status !== 'ended' ? rewardRoleForm(d) : ''}
-    ${c.description ? `<p class="muted">${escapeHtml(c.description)}</p>` : ''}
-    <h3 class="group-h" id="h-top">Goal standings</h3>
-    ${goalCards || emptyState('No goals yet.')}
-    ${d.status !== 'ended' && goalCount < MAX_CHALLENGE_GOALS ? addGoalForm(c, goalCount) : ''}
-    <div class="savebar">${actions}</div>`;
+  const overview = `<div class="grid12">
+    <div class="s8">
+      <h3 class="group-h" id="h-top">Goal standings</h3>
+      ${goalCards || emptyState('No goals yet.')}
+      ${d.status !== 'ended' && goalCount < MAX_CHALLENGE_GOALS ? addGoalForm(c, goalCount) : ''}
+    </div>
+    <div class="s4">
+      ${challengeMetaGrid([
+        ['Status', d.status === 'ended' ? 'Completed' : d.status === 'upcoming' ? 'Upcoming' : 'Active'],
+        ['Goals', fmt(goalCount)],
+        ['Participants', `${fmt(d.joined)} joined`],
+        ['Starts', fmtDate(c.startsAt, d.timezone)],
+        ['Ends', `${fmtDate(c.endsAt, d.timezone)}${d.status === 'ended' ? ` · ended ${fmtDate(c.endedAt ?? c.endsAt, d.timezone)}` : ''}`],
+        ['Channel', `#${d.channelName}`],
+        ['Reward role', c.rewardRoleId ? (rewardRole ? `@${rewardRole.name}` : 'Deleted role') : 'No reward role'],
+        ['Created by', `${d.createdByName} · ${fmtDate(c.createdAt, d.timezone)}`],
+      ])}
+      ${d.status !== 'ended' ? rewardRoleForm(d) : ''}
+      ${c.description ? `<p class="muted">${escapeHtml(c.description)}</p>` : ''}
+    </div>
+  </div>
+  <div class="savebar">${actions}</div>`;
 
   const progressGoals = d.goals
     .map(({ goal, rows }) => {
@@ -2043,7 +2088,7 @@ export function challengeDetailPage(d: ChallengeDetailData, now: number = Date.n
       return `<h3 class="group-h">${escapeHtml(goalHeading(goal))}</h3>${progressTable(pageRows, goal.metric, goal.target, 'No participants yet.', edit)}`;
     })
     .join('');
-  const progress = `<h2 id="h-progress">Progress</h2>${progressGoals || emptyState('No goals yet.')}${progressPager}`;
+  const progress = `${progressGoals || emptyState('No goals yet.')}${progressPager}`;
 
   const chartsPager = pagerHtml({
     page: d.progress.page,
@@ -2083,8 +2128,7 @@ export function challengeDetailPage(d: ChallengeDetailData, now: number = Date.n
       : d.charts.members.length === 0
         ? 'No participants yet.'
         : 'No goals yet.';
-  const charts = `<h2 id="h-charts">Charts</h2>
-    <p class="card-sub">Cumulative progress for each participant over the UTC challenge days. A dashed line marks each goal's target.</p>
+  const charts = `<p class="card-sub">Cumulative progress for each participant over the UTC challenge days. A dashed line marks each goal's target.</p>
     ${chartCards ? `<div class="chart-grid">${chartCards}</div>` : emptyState(chartsEmpty)}
     ${chartsPager}`;
 
@@ -2107,18 +2151,22 @@ export function challengeDetailPage(d: ChallengeDetailData, now: number = Date.n
         : `<a class="tab" href="${escapeHtml(challengeHref(c.id, 'entries', 1, flagged))}">${escapeHtml(label)}</a>`;
     })
     .join('');
-  const entries = `<h2 id="h-entries">Entries</h2>
-    <p class="card-sub">Sets logged by members. Sets above ${PUSHUP_FLAG_THRESHOLD} in any manual goal are flagged for review. Flagged sets still count towards the leaderboard until an admin corrects or deletes them (editing re-checks the flag). Every change is recorded in the Activity log with the admin and reason.</p>
+  const entries = `<p class="card-sub">Sets logged by members. Sets above ${PUSHUP_FLAG_THRESHOLD} in any manual goal are flagged for review. Flagged sets still count towards the leaderboard until an admin corrects or deletes them (editing re-checks the flag). Every change is recorded in the Activity log with the admin and reason.</p>
     <div class="filters"><nav class="seg" aria-label="Entry review">${entryFilters}</nav></div>
     ${entriesTable}${entriesPager}`;
 
-  const activity = `<h2 id="h-activity">Activity</h2>${eventsTable}${eventPager}`;
+  const activity = `${eventsTable}${eventPager}`;
+  const tabLabels: Record<ChallengeTab, string> = { overview: 'Overview', progress: 'Progress', charts: 'Charts', entries: 'Entries', activity: 'Activity' };
+  const tabContent = d.tab === 'progress' ? progress : d.tab === 'charts' ? charts : d.tab === 'entries' ? entries : d.tab === 'activity' ? activity : overview;
   const body = `<section class="card" aria-labelledby="h-challenge">
       <div class="card-head"><h2 id="h-challenge">#${c.id} ${escapeHtml(c.name)}</h2><span class="sub">${escapeHtml(fmt(goalCount))} goal${goalCount === 1 ? '' : 's'}</span></div>
       <p class="muted"><a href="/dashboard/challenges">← All challenges</a></p>
       ${challengeTabs(c.id, d.tab)}
       ${d.flash ? `<div class="flash" role="${d.flash.kind === 'error' ? 'alert' : 'status'}">${escapeHtml(d.flash.message)}</div>` : ''}
-      ${d.tab === 'progress' ? progress : d.tab === 'charts' ? charts : d.tab === 'entries' ? entries : d.tab === 'activity' ? activity : overview}
+    </section>
+    <section class="card" aria-labelledby="h-${d.tab}">
+      <div class="card-head"><h2 id="h-${d.tab}">${escapeHtml(tabLabels[d.tab])}</h2></div>
+      ${tabContent}
     </section>
     ${d.flash ? CLEAR_CHALLENGE_FLASH_SCRIPT : ''}`;
   return layout(
