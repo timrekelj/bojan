@@ -1,3 +1,4 @@
+import { THEMES, type Theme } from '../db.js';
 import type { BuildJob, BuildUsage, BuilderSettings, ChannelRow, ChatThread, LogRow, Settings, UserRow, UserStats, EmbedLogRow, EmojiRow, EmojiUserRow, ReactionStats, VoiceStats, VoiceChannelRow, CurrentVoiceRow, ActivityAggregateRow, CurrentActivityRow, Challenge, ChallengeEntry, ChallengeEvent, ChallengeGoal, ChallengeSort, DbColumnInfo, DbStats, DbTableStats } from '../db.js';
 import { activityTypeLabel, fmt, fmtDate, fmtDuration, fmtHoursMinutes, weekRangeLabel } from '../stats.js';
 import type { HistoryKind, HistoryPeriod } from '../history.js';
@@ -34,7 +35,7 @@ const CHEVRON = `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/sv
 const CHECK = `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.6 6.3 5 8.6l4.4-5' fill='none' stroke='white' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")`;
 
 const CSS = `
-  :root {
+  :root, :root[data-theme="dark"] {
     color-scheme: dark light;
     --bg: #0e0e0e; --side: #121212; --card: #161616; --card-2: #1e1e1e; --field: #0a0a0a; --hover: rgba(255,255,255,.07);
     --line: rgba(255,255,255,.2); --line-2: rgba(255,255,255,.4);
@@ -46,8 +47,20 @@ const CSS = `
     --side-w: 232px; --top-h: 52px; --tab-h: 58px; --wrap-w: 1400px;
     --page: #0e0e0e; --sky: #1a1a1a; --sky-dots: .22; --sky-size: 2000px; --royal: #d9231f;
   }
+  :root[data-theme="light"] {
+    color-scheme: light;
+    --bg: #f2f0ea; --side: #fff; --card: #fff; --card-2: #e7e4dc; --field: #fff; --hover: rgba(0,0,0,.05);
+    --line: rgba(0,0,0,.2); --line-2: rgba(0,0,0,.4);
+    --text: #111; --text-2: #333; --muted: #5c5a54;
+    --accent: #d9231f; --accent-solid: #d9231f; --accent-soft: rgba(217,35,31,.12); --link: #b91c18;
+    --ok: #16803c; --warn: #b45309; --err: #c62828;
+    --ok-soft: rgba(22,128,60,.10); --warn-soft: rgba(180,83,9,.11); --err-soft: rgba(198,40,40,.09);
+    --shadow: none;
+    --page: #f2f0ea; --sky: #d9231f; --sky-dots: 1; --royal: #d9231f;
+  }
   @media (prefers-color-scheme: light) {
-    :root {
+    :root[data-theme="auto"] {
+      color-scheme: light;
       --bg: #f2f0ea; --side: #fff; --card: #fff; --card-2: #e7e4dc; --field: #fff; --hover: rgba(0,0,0,.05);
       --line: rgba(0,0,0,.2); --line-2: rgba(0,0,0,.4);
       --text: #111; --text-2: #333; --muted: #5c5a54;
@@ -57,6 +70,18 @@ const CSS = `
       --shadow: none;
       --page: #f2f0ea; --sky: #d9231f; --sky-dots: 1; --royal: #d9231f;
     }
+  }
+  :root[data-theme="neo"] {
+    color-scheme: light;
+    --bg: #ffd84d; --side: #fff; --card: #fff; --card-2: #fff3c4; --field: #fff; --hover: rgba(0,0,0,.08);
+    --line: #000; --line-2: #000;
+    --text: #000; --text-2: #111; --muted: #333;
+    --accent: #ff2d20; --accent-solid: #e01b12; --accent-soft: rgba(255,45,32,.18); --link: #c4160e;
+    --ok: #007a33; --warn: #a35000; --err: #c40000;
+    --ok-soft: #d6ffe0; --warn-soft: #ffe9b8; --err-soft: #ffd6d6;
+    --shadow: 5px 5px 0 #000;
+    --side-w: 232px; --top-h: 52px; --tab-h: 58px; --wrap-w: 1400px;
+    --page: #ffd84d; --sky: #fff3c4; --sky-dots: 0; --sky-size: 2000px; --royal: #e01b12;
   }
   *, *::before, *::after { box-sizing: border-box; border-radius: 0; }
   html { -webkit-text-size-adjust: 100%; scroll-behavior: smooth; }
@@ -103,12 +128,13 @@ const CSS = `
   .sky { position: absolute; z-index: -1; top: 0; left: 0; right: 0; height: min(100vh, 1334px); background: var(--sky); pointer-events: none; -webkit-mask: linear-gradient(to bottom, #000 30%, #0000); mask: linear-gradient(to bottom, #000 30%, #0000); }
   .sky::before { content: ''; position: absolute; inset: 0; background: url("${CLOUDS_URL}") 70% top / var(--sky-size) auto no-repeat; image-rendering: pixelated; opacity: var(--sky-dots); }
   @media (prefers-color-scheme: light) {
-    .sky { position: fixed; left: var(--side-w); height: 100vh; -webkit-mask: none; mask: none; }
+    :root[data-theme="auto"] .sky { position: fixed; left: var(--side-w); height: 100vh; -webkit-mask: none; mask: none; }
   }
+  :root[data-theme="light"] .sky, :root[data-theme="neo"] .sky { position: fixed; left: var(--side-w); height: 100vh; -webkit-mask: none; mask: none; }
   @media (min-width: 2233px), (min-height: 1335px) { :root { --sky-size: 4000px; } }
   .hero { position: relative; display: flex; align-items: flex-end; min-height: 188px; }
   .hero-in { position: relative; width: 100%; max-width: var(--wrap-w); margin: 0 auto; padding: 64px 24px 20px; }
-  .pagehead { display: block; vertical-align: bottom; width: fit-content; min-width: min(100%, 420px); max-width: 100%; padding: 20px 24px 22px; background: var(--card); border: 1px solid var(--line); border-top: 4px solid var(--accent-solid); border-radius: 0; box-shadow: none; }
+  .pagehead { display: block; vertical-align: bottom; width: fit-content; min-width: min(100%, 420px); max-width: 100%; padding: 20px 24px 22px; background: var(--card); border: 1px solid var(--line); border-top: 4px solid var(--accent-solid); border-radius: 0; box-shadow: var(--shadow); }
   .hero h1 { font-size: 40px; line-height: 1; font-weight: 700; letter-spacing: -.04em; }
   .hero-sub { margin-top: 8px; color: var(--muted); font-size: 14px; max-width: 60ch; }
   .pagehead-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; }
@@ -142,7 +168,7 @@ const CSS = `
   .badge.accent { background: var(--accent-soft); color: var(--link); }
 
   /* ---- cards, tiles ---- */
-  .card { --pad: 20px; background: var(--card); border: 1px solid var(--line); border-radius: 0; padding: var(--pad); min-width: 0; box-shadow: none; }
+  .card { --pad: 20px; background: var(--card); border: 1px solid var(--line); border-radius: 0; padding: var(--pad); min-width: 0; box-shadow: var(--shadow); }
   .card-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; margin-bottom: 14px; padding-bottom: 10px; border-bottom: 1px solid var(--line); }
   .card-head.tight { margin-bottom: 4px; }
   .card-head > * { min-width: 0; }
@@ -186,11 +212,11 @@ const CSS = `
   .kpis.six { grid-template-columns: repeat(6, minmax(0, 1fr)); }
   .kpis.six .kpi { padding: 16px 14px; }
   .kpis.six .kpi b { font-size: 21px; }
-  .kpi { min-width: 0; background: var(--card); border: 1px solid var(--line); border-top: 2px solid var(--accent); border-radius: 0; padding: 16px 18px; box-shadow: none; }
+  .kpi { min-width: 0; background: var(--card); border: 1px solid var(--line); border-top: 2px solid var(--accent); border-radius: 0; padding: 16px 18px; box-shadow: var(--shadow); }
   .kpi span { display: block; color: var(--muted); font-size: 11px; font-weight: 700; letter-spacing: .07em; text-transform: uppercase; }
   .kpi b { display: block; margin-top: 6px; font-size: 26px; line-height: 1.15; font-weight: 700; letter-spacing: -.03em; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
   .kpi small { display: block; margin-top: 4px; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .card .kpi { background: var(--card-2); border-color: transparent; border-top-color: var(--accent); box-shadow: none; padding: 14px 16px; }
+  .card .kpi { background: var(--card-2); border-color: transparent; border-top-color: var(--accent); box-shadow: var(--shadow); padding: 14px 16px; }
   .card .kpi b { font-size: 22px; }
   .cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 20px; }
   .cols > * { min-width: 0; }
@@ -214,13 +240,15 @@ const CSS = `
   .levelno { display: flex; flex-direction: column; align-items: center; gap: 4px; line-height: 1.1; }
   .levelbadge { display: block; width: 52px; height: 52px; overflow: visible; color: var(--lv-from); }
   .levelbadge text { font-weight: 700; font-variant-numeric: tabular-nums; }
-  @media (prefers-color-scheme: light) { .levelbadge { color: var(--lv-to); } }
+  @media (prefers-color-scheme: light) { :root[data-theme="auto"] .levelbadge { color: var(--lv-to); } }
+  :root[data-theme="light"] .levelbadge, :root[data-theme="neo"] .levelbadge { color: var(--lv-to); }
   .levelcap { color: var(--muted); font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; }
   .levelmeter { display: grid; gap: 6px; min-width: 0; }
   .levelnums { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
   .levelbar { height: 8px; border-radius: 0; background: var(--card-2); overflow: hidden; }
   .levelbar i { display: block; height: 100%; border-radius: 0; background: var(--lv-from, var(--accent)); }
-  @media (prefers-color-scheme: light) { .levelbar i { background: var(--lv-to, var(--accent)); } }
+  @media (prefers-color-scheme: light) { :root[data-theme="auto"] .levelbar i { background: var(--lv-to, var(--accent)); } }
+  :root[data-theme="light"] .levelbar i, :root[data-theme="neo"] .levelbar i { background: var(--lv-to, var(--accent)); }
   .you-cols { margin-top: 20px; padding-top: 18px; border-top: 1px solid var(--line); gap: 20px 40px; }
   .mini-h { margin: 0 0 8px; color: var(--muted); font-size: 11px; font-weight: 700; letter-spacing: .07em; text-transform: uppercase; }
   .mini { list-style: none; margin: 0; padding: 0; }
@@ -311,7 +339,7 @@ const CSS = `
   /* ---- forms ---- */
   .stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
   .secnav { position: sticky; top: 10px; z-index: 30; max-width: var(--wrap-w); margin: 0 auto 20px; padding: 0 24px; }
-  .secnav-in { display: flex; gap: 0; width: fit-content; max-width: 100%; padding: 0; background: var(--card); border: 1px solid var(--line-2); border-radius: 0; box-shadow: none; overflow-x: auto; scrollbar-width: none; }
+  .secnav-in { display: flex; gap: 0; width: fit-content; max-width: 100%; padding: 0; background: var(--card); border: 1px solid var(--line-2); border-radius: 0; box-shadow: var(--shadow); overflow-x: auto; scrollbar-width: none; }
   .secnav-in::-webkit-scrollbar { display: none; }
   .secnav a { flex: none; display: inline-flex; align-items: center; height: 32px; padding: 0 13px; border-radius: 0; color: var(--text-2); font-size: 12px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; text-decoration: none; }
   .secnav a:hover { background: var(--hover); color: var(--text); }
@@ -365,7 +393,7 @@ const CSS = `
   .savebar { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 10px 16px; }
   .savebar .muted { margin-right: auto; }
   .card > .savebar { margin-top: 18px; padding-top: 18px; border-top: 1px solid var(--line); }
-  .formgroup .savebar { padding: 12px 12px 12px 22px; background: var(--card); border: 1px solid var(--line); border-radius: 0; box-shadow: none; }
+  .formgroup .savebar { padding: 12px 12px 12px 22px; background: var(--card); border: 1px solid var(--line); border-radius: 0; box-shadow: var(--shadow); }
   .meters { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-top: 14px; }
   .meter { min-width: 0; padding: 12px 14px; border-radius: 0; background: var(--card-2); }
   .meter-top { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; font-size: 13px; font-weight: 500; }
@@ -378,7 +406,7 @@ const CSS = `
   .meter small { display: block; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 
   /* ---- toasts ---- */
-  .flash { position: fixed; right: 24px; bottom: 24px; z-index: 60; max-width: min(380px, calc(100vw - 32px)); display: flex; align-items: center; gap: 10px; padding: 12px 16px; background: var(--card-2); border: 1px solid var(--line-2); border-left: 4px solid var(--ok); border-radius: 2px; box-shadow: none; font-weight: 500; animation: toast 4.4s ease forwards; }
+  .flash { position: fixed; right: 24px; bottom: 24px; z-index: 60; max-width: min(380px, calc(100vw - 32px)); display: flex; align-items: center; gap: 10px; padding: 12px 16px; background: var(--card-2); border: 1px solid var(--line-2); border-left: 4px solid var(--ok); border-radius: 2px; box-shadow: var(--shadow); font-weight: 500; animation: toast 4.4s ease forwards; }
   .flash::before { content: ''; flex: none; width: 8px; height: 8px; border-radius: 0; background: var(--ok); }
   .flash[role=alert]::before { background: var(--err); }
   .flash[role=alert] { border-left-color: var(--err); }
@@ -460,11 +488,38 @@ const CSS = `
   .center { position: relative; isolation: isolate; min-height: 100vh; min-height: 100dvh; display: grid; place-items: center; padding: 24px; background: var(--royal); }
   .center .sky { position: fixed; left: 0; height: 100vh; background: var(--royal); -webkit-mask: none; mask: none; }
   .center .sky::before { opacity: 1; background-position: 40% 30%; }
-  .auth { width: 100%; max-width: 384px; text-align: left; padding: 36px 30px 30px; background: var(--card); border: 1px solid var(--line-2); border-top: 4px solid var(--accent-solid); border-radius: 0; box-shadow: none; }
+  .auth { width: 100%; max-width: 384px; text-align: left; padding: 36px 30px 30px; background: var(--card); border: 1px solid var(--line-2); border-top: 4px solid var(--accent-solid); border-radius: 0; box-shadow: var(--shadow); }
   .auth .mark { margin: 0; }
   .auth h1 { margin: 20px 0 8px; font-size: 30px; font-weight: 700; letter-spacing: -.03em; }
   .auth p { margin: 0 0 24px; color: var(--muted); }
   .auth .btn { width: 100%; min-height: 44px; }
+
+  /* ---- neo-brutalism overrides ---- */
+  :root[data-theme="neo"] .pagehead,
+  :root[data-theme="neo"] .card,
+  :root[data-theme="neo"] .kpi,
+  :root[data-theme="neo"] .secnav-in,
+  :root[data-theme="neo"] .auth { border: 2px solid #000; box-shadow: var(--shadow); }
+  :root[data-theme="neo"] .formgroup .savebar,
+  :root[data-theme="neo"] .flash { border: 2px solid #000; box-shadow: var(--shadow); }
+  :root[data-theme="neo"] .card .kpi { border: 2px solid #000; }
+  :root[data-theme="neo"] button,
+  :root[data-theme="neo"] .btn { border: 2px solid #000; box-shadow: 3px 3px 0 #000; }
+  :root[data-theme="neo"] button:active,
+  :root[data-theme="neo"] .btn:active { transform: translate(2px, 2px); box-shadow: 1px 1px 0 #000; }
+  :root[data-theme="neo"] select,
+  :root[data-theme="neo"] input[type=text],
+  :root[data-theme="neo"] input[type=number],
+  :root[data-theme="neo"] .chip span { border: 2px solid #000; box-shadow: 2px 2px 0 #000; }
+  :root[data-theme="neo"] .pill,
+  :root[data-theme="neo"] .badge { border: 2px solid #000; box-shadow: 2px 2px 0 #000; }
+  :root[data-theme="neo"] .tabs,
+  :root[data-theme="neo"] .seg { border: 2px solid #000; box-shadow: 2px 2px 0 #000; }
+  :root[data-theme="neo"] .tab,
+  :root[data-theme="neo"] .seg a { border: 2px solid #000; }
+  :root[data-theme="neo"] .nav a[aria-current=page],
+  :root[data-theme="neo"] .tab[aria-current=page],
+  :root[data-theme="neo"] .seg a[aria-current=page] { box-shadow: 3px 3px 0 #000; }
 
   @media (min-width: 900px) {
     .hero { min-height: 140px; }
@@ -509,7 +564,7 @@ const CSS = `
     .side-deploy .pill .t { display: none; }
     .main { margin-left: 0; padding-bottom: calc(var(--tab-h) + env(safe-area-inset-bottom)); }
     .wrap { padding-bottom: 40px; }
-    .sky { left: 0; }
+    :root .sky { left: 0; }
     .secnav { top: calc(var(--top-h) + env(safe-area-inset-top) + 8px); }
     .card[id], .formgroup[id] { scroll-margin-top: calc(var(--top-h) + 72px); }
     .flash { bottom: calc(var(--tab-h) + env(safe-area-inset-bottom) + 12px); }
@@ -649,6 +704,8 @@ export interface ChromeData {
   user: { username: string; avatar: string | null };
   /** Dokploy deployment status; null/undefined = not configured (indicator hidden). */
   deploy?: DeployStatus;
+  /** Dashboard colour theme. */
+  theme?: Theme;
 }
 
 const ICON = (path: string): string => `<svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${path}</svg>`;
@@ -663,8 +720,8 @@ const NAV: { id: PageId; href: string; label: string; icon: string }[] = [
 ];
 const LOGOUT_ICON = ICON('<path d="M8 3.5H5A1.5 1.5 0 0 0 3.5 5v10A1.5 1.5 0 0 0 5 16.5h3M12.5 13.5 16 10l-3.5-3.5M16 10H7.5"/>');
 
-function page(title: string, body: string): string {
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="color-scheme" content="dark light"><meta name="theme-color" content="#0e0e0e" media="(prefers-color-scheme: dark)"><meta name="theme-color" content="#f2f0ea" media="(prefers-color-scheme: light)"><link rel="icon" href="/bot-avatar"><title>${escapeHtml(title)}</title><style>${CSS}</style></head><body>${body}</body></html>`;
+function page(title: string, body: string, theme: Theme = 'auto'): string {
+  return `<!doctype html><html lang="en" data-theme="${escapeHtml(theme)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="color-scheme" content="dark light"><meta name="theme-color" content="#0e0e0e" media="(prefers-color-scheme: dark)"><meta name="theme-color" content="#f2f0ea" media="(prefers-color-scheme: light)"><link rel="icon" href="/bot-avatar"><title>${escapeHtml(title)}</title><style>${CSS}</style></head><body>${body}</body></html>`;
 }
 
 /** "5 min ago" style age of a timestamp. Pure. */
@@ -738,7 +795,7 @@ function layout(o: PageOpts, chrome: ChromeData): string {
   const hero = `<div class="hero"><div class="hero-in"><div class="pagehead"><div class="pagehead-top"><h1>${escapeHtml(o.title)}</h1>${stat}</div>${o.sub}</div></div></div>`;
   const live = o.live === 'none' || (o.live === 'quiet' && !chrome.deploy) ? '' : ` data-live="${escapeHtml(o.liveView ?? o.active)}"`;
   const navScript = `<script>(()=>{const n=document.querySelector('.nav');const c=n&&n.querySelector('[aria-current="page"]');if(n&&c)n.scrollLeft=Math.max(0,c.offsetLeft-(n.clientWidth-c.offsetWidth)/2);})()</script>`;
-  return page(`${o.title} · Bojan`, `<a class="skip" href="#main">Skip to content</a>${header}<main class="main" id="main"${live}>${SKY}${hero}${o.between ?? ''}<div class="wrap">${o.body}</div></main>${live ? `<script>${LIVE_SCRIPT}</script>` : ''}${navScript}`);
+  return page(`${o.title} · Bojan`, `<a class="skip" href="#main">Skip to content</a>${header}<main class="main" id="main"${live}>${SKY}${hero}${o.between ?? ''}<div class="wrap">${o.body}</div></main>${live ? `<script>${LIVE_SCRIPT}</script>` : ''}${navScript}`, chrome.theme);
 }
 
 const SKY = '<div class="sky" aria-hidden="true"></div>';
@@ -799,6 +856,7 @@ export interface OverviewData {
   channelNames: Record<string, string>;
   /** Total XP per member, for level tags next to leaderboard rows. */
   xpByUser: Record<string, number>;
+  theme?: Theme;
   user: { id: string; username: string; avatar: string | null };
   you: YouData;
 }
@@ -810,6 +868,7 @@ export interface SettingsPageData {
   challengeChannels: { id: string; name: string }[];
   user: { username: string; avatar: string | null };
   deploy?: DeployStatus;
+  theme?: Theme;
   saved: boolean;
   weeklyFlash: { kind: 'sent' } | { kind: 'error'; reason: string } | null;
   monthlyFlash: { kind: 'sent' } | { kind: 'error'; reason: string } | null;
@@ -871,6 +930,7 @@ export interface ChallengesPageData {
   flash: { kind: 'saved' | 'error'; message: string } | null;
   user: { username: string; avatar: string | null };
   deploy?: DeployStatus;
+  theme?: Theme;
 }
 
 export type ChallengeTab = 'overview' | 'progress' | 'charts' | 'entries' | 'activity';
@@ -925,6 +985,7 @@ export interface ChallengeDetailData {
   flash: { kind: 'saved' | 'error'; message: string } | null;
   user: { username: string; avatar: string | null };
   deploy?: DeployStatus;
+  theme?: Theme;
 }
 
 const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
@@ -1331,6 +1392,7 @@ export interface HistoryPageData {
   timezone: string;
   user: { username: string; avatar: string | null };
   deploy?: DeployStatus;
+  theme?: Theme;
 }
 
 /** History URL for a kind, optionally a period key and a page. Pure. */
@@ -1533,7 +1595,7 @@ export function historyPage(d: HistoryPageData, now: number = Date.now()): strin
       body: `<div class="hist-layout">${rail}<div class="hist-detail">${detail}</div></div>`,
       now,
     },
-    { user: d.user, deploy: d.deploy },
+    { user: d.user, deploy: d.deploy, theme: d.theme },
   );
 }
 
@@ -1567,7 +1629,7 @@ export function dashboardPage(d: OverviewData, now: number = Date.now()): string
     </section>
   </div>`;
   const sub = `<div class="live pills" id="live-health" role="group" aria-label="Bot health">${parts['live-health'] ?? ''}</div>`;
-  return layout({ active: 'overview', title: 'Overview', sub, live: 'status', body, now }, { user: d.user, deploy: d.deploy });
+  return layout({ active: 'overview', title: 'Overview', sub, live: 'status', body, now }, { user: d.user, deploy: d.deploy, theme: d.theme });
 }
 
 // ---- settings ------------------------------------------------------------------
@@ -1600,12 +1662,15 @@ const textEl = (id: string, name: string, value: string, mono: boolean): string 
 const numberEl = (id: string, name: string, value: number, min: number, max: number): string =>
   `<input type="number" id="${escapeHtml(id)}" name="${escapeHtml(name)}" min="${min}" max="${max}" step="1" inputmode="numeric" value="${escapeHtml(String(value))}" aria-describedby="${escapeHtml(id)}-help">`;
 
+const THEME_LABELS: Record<Theme, string> = { auto: 'Follow system', dark: 'Dark', light: 'Light', neo: 'Neo-brutalism' };
+
 function generalForm(d: SettingsPageData): string {
   const s = d.settings;
   const chanOpts = (selected: string | null): string => d.channels.map((c) => `<option value="${escapeHtml(c.id)}"${selected === c.id ? ' selected' : ''}>#${escapeHtml(c.name)}</option>`).join('');
   const challengeChanOpts = d.challengeChannels.map((c) => `<option value="${escapeHtml(c.id)}"${s.challengeChannelId === c.id ? ' selected' : ''}>#${escapeHtml(c.name)}</option>`).join('');
   const dayOptions = DAYS.map((name, i) => `<option value="${i}"${s.weeklyDay === i ? ' selected' : ''}>${name}</option>`).join('');
   const hourOptions = Array.from({ length: 24 }, (_, h) => `<option value="${h}"${s.weeklyHour === h ? ' selected' : ''}>${String(h).padStart(2, '0')}:00</option>`).join('');
+  const themeOptions = THEMES.map((t) => `<option value="${t}"${s.theme === t ? ' selected' : ''}>${THEME_LABELS[t]}</option>`).join('');
   const embedChips = d.channels.map((c) => chip('embedChannels', c.id, s.embedChannels.includes(c.id), `#${c.name}`)).join('');
   const schedule = `<div class="row"><div class="row-l"><span class="lbl" id="weeklyWhen">Schedule</span><span class="help">Day and hour, in the timezone below.</span></div><div class="row-c split"><select id="weeklyDay" name="weeklyDay" aria-label="Day">${dayOptions}</select><select id="weeklyHour" name="weeklyHour" aria-label="Hour">${hourOptions}</select></div></div>`;
   const sendNow = `<div class="row"><div class="row-l"><span class="lbl">Test</span><span class="help">Posts last week's stats to the saved channel right now. Doesn't affect the schedule.</span></div><div class="row-c"><button type="submit" class="btn ghost" form="send-now-form" onclick="return confirm('Post last week\\'s stats to the channel now?')">Send now</button></div></div>`;
@@ -1645,7 +1710,12 @@ function generalForm(d: SettingsPageData): string {
         ${row({ id: 'lockMinutes', label: 'Default /lock-in duration', help: 'Minutes (1–40320); used when /lock-in gets no time.', control: numberEl('lockMinutes', 'lockMinutes', s.lockInMinutes, 1, 40320) })}
       </div>
     </section>
-    <div class="savebar"><span class="muted">Saves weekly &amp; monthly stats, link embeds, leveling, challenge posts, inactivity nudges and moderation together.</span><button type="submit">Save settings</button></div>
+    <section class="card" id="appearance" aria-labelledby="h-appearance"><div class="card-head"><h2 id="h-appearance">Appearance</h2></div><p class="card-sub">Colour theme for the dashboard.</p>
+      <div class="rows">
+        ${row({ id: 'theme', label: 'Theme', help: 'Applies to every dashboard page.', control: selectEl('theme', 'theme', themeOptions) })}
+      </div>
+    </section>
+    <div class="savebar"><span class="muted">Saves appearance, weekly &amp; monthly stats, link embeds, leveling, challenge posts, inactivity nudges and moderation together.</span><button type="submit">Save settings</button></div>
   </form><form id="send-now-form" method="post" action="/weekly/send-now"></form><form id="monthly-send-now-form" method="post" action="/monthly/send-now"></form></div>`;
 }
 
@@ -1900,7 +1970,7 @@ export function challengesPage(d: ChallengesPageData, now: number = Date.now()):
       body,
       now,
     },
-    { user: d.user, deploy: d.deploy },
+    { user: d.user, deploy: d.deploy, theme: d.theme },
   );
 }
 
@@ -2180,7 +2250,7 @@ export function challengeDetailPage(d: ChallengeDetailData, now: number = Date.n
       body,
       now,
     },
-    { user: d.user, deploy: d.deploy },
+    { user: d.user, deploy: d.deploy, theme: d.theme },
   );
 }
 
@@ -2249,10 +2319,10 @@ export function settingsPage(d: SettingsPageData, now: number = Date.now()): str
     d.monthlyFlash?.kind === 'error' ? `<div class="flash" role="alert">Couldn't send monthly recap: ${escapeHtml(d.monthlyFlash.reason || 'unknown error')}</div>` : '',
     d.free.flash?.kind === 'saved' ? '<div class="flash" role="status">Free games settings saved.</div>' : '',
   ].join('');
-  const anchors: [string, string][] = [['weekly', 'Weekly'], ['embeds', 'Embeds'], ['leveling', 'Leveling'], ['challenge-posting', 'Challenge posts'], ['moderation', 'Moderation'], ['colors', 'Colours'], ['free', 'Free games'], ['builder', 'Assistant']];
+  const anchors: [string, string][] = [['weekly', 'Weekly'], ['embeds', 'Embeds'], ['leveling', 'Leveling'], ['challenge-posting', 'Challenge posts'], ['moderation', 'Moderation'], ['appearance', 'Appearance'], ['colors', 'Colours'], ['free', 'Free games'], ['builder', 'Assistant']];
   const secnav = `<nav class="secnav" aria-label="Settings sections"><div class="secnav-in">${anchors.map(([id, label]) => `<a href="#${id}">${label}</a>`).join('')}</div></nav>`;
   const body = `${flashes}${generalForm(d)}${colorSection(d)}${freeSection(d)}${builderSection(d)}${d.saved || d.weeklyFlash || d.monthlyFlash || d.free.flash || d.builder.flash || d.color.flash ? CLEAR_FLASH_SCRIPT : ''}`;
-  return layout({ active: 'settings', title: 'Settings', sub: '<p class="hero-sub">Everything the bot does is configured here. Each section saves on its own.</p>', live: 'quiet', between: secnav, body, now }, { user: d.user, deploy: d.deploy });
+  return layout({ active: 'settings', title: 'Settings', sub: '<p class="hero-sub">Everything the bot does is configured here. Each section saves on its own.</p>', live: 'quiet', between: secnav, body, now }, { user: d.user, deploy: d.deploy, theme: d.theme });
 }
 
 // ---- logs ------------------------------------------------------------------------
@@ -2269,6 +2339,7 @@ export interface LogsPageData {
   timezone: string;
   user: { username: string; avatar: string | null };
   deploy?: DeployStatus;
+  theme?: Theme;
 }
 
 /** Link to a Logs page; filters are kept, page 1 is the default. */
@@ -2314,7 +2385,7 @@ export function logsPage(d: LogsPageData, now: number = Date.now()): string {
     <div class="filters"><nav class="seg" aria-label="Level">${levelLinks}</nav>${tagForm}</div>
     ${region('live-logs', parts)}
   </section>`;
-  return layout({ active: 'logs', title: 'Logs', sub: '<p class="hero-sub">What the bot printed to its console, newest first.</p>', live: 'status', body, now }, { user: d.user, deploy: d.deploy });
+  return layout({ active: 'logs', title: 'Logs', sub: '<p class="hero-sub">What the bot printed to its console, newest first.</p>', live: 'status', body, now }, { user: d.user, deploy: d.deploy, theme: d.theme });
 }
 
 // ---- database ---------------------------------------------------------------------
@@ -2332,6 +2403,7 @@ export interface DatabasePageData {
   total: number;
   user: { username: string; avatar: string | null };
   deploy?: DeployStatus;
+  theme?: Theme;
   flash?: PageFlash;
 }
 
@@ -2418,7 +2490,7 @@ export function databasePage(d: DatabasePageData, now: number = Date.now()): str
   <section class="card" aria-labelledby="h-db-maint"><div class="card-head"><h2 id="h-db-maint">Maintenance</h2><span class="sub">the browser is read-only</span></div>
     <ul class="mini">${action('optimize', 'Optimize', 'Update query-planner statistics.')}${action('checkpoint', 'Checkpoint WAL', 'Fold the write-ahead log back into the database file.')}${action('vacuum', 'Vacuum', 'Rebuild the file and reclaim free pages.')}<li><span class="name">Backup<br><small class="muted">Download a consistent snapshot of the database.</small></span><a class="btn ghost" href="/dashboard/database/backup">Download</a></li></ul>
   </section>`;
-  return layout({ active: 'database', title: 'Database', sub: '<p class="hero-sub">Row counts, storage use and a read-only browser for every table.</p>', live: 'quiet', body, now }, { user: d.user, deploy: d.deploy });
+  return layout({ active: 'database', title: 'Database', sub: '<p class="hero-sub">Row counts, storage use and a read-only browser for every table.</p>', live: 'quiet', body, now }, { user: d.user, deploy: d.deploy, theme: d.theme });
 }
 
 // ---- chats + feature requests -----------------------------------------------------
@@ -2444,6 +2516,7 @@ export interface RequestsPageData {
   members: Record<string, string>;
   user: { username: string; avatar: string | null };
   deploy?: DeployStatus;
+  theme?: Theme;
   /** One-shot toast after a cancel/retry redirect. */
   flash?: PageFlash;
 }
@@ -2563,7 +2636,7 @@ export function requestsPage(d: RequestsPageData, now: number = Date.now()): str
   ${region('live-chats', parts)}
   ${region('live-req-kpis', parts, 'kpis six')}
   ${region('live-reqs', parts)}`;
-  return layout({ active: 'requests', title: 'Chats & requests', sub: '<p class="hero-sub">AI assistant usage. Costs are estimates from OpenCode Go list prices.</p>', live: 'status', body, now }, { user: d.user, deploy: d.deploy });
+  return layout({ active: 'requests', title: 'Chats & requests', sub: '<p class="hero-sub">AI assistant usage. Costs are estimates from OpenCode Go list prices.</p>', live: 'status', body, now }, { user: d.user, deploy: d.deploy, theme: d.theme });
 }
 
 // ---- session transcript ------------------------------------------------------------
@@ -2582,6 +2655,7 @@ export interface SessionPageData {
   members: Record<string, string>;
   user: { username: string; avatar: string | null };
   deploy?: DeployStatus;
+  theme?: Theme;
   /** One-shot toast after a cancel/retry redirect. */
   flash?: PageFlash;
 }
@@ -2718,6 +2792,6 @@ export function sessionPage(d: SessionPageData, now: number = Date.now()): strin
       body,
       now,
     },
-    { user: d.user, deploy: d.deploy },
+    { user: d.user, deploy: d.deploy, theme: d.theme },
   );
 }

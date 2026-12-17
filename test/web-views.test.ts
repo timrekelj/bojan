@@ -457,6 +457,14 @@ section("dashboard shell, settings page, favicon, deployment pill");
       faviconSvg().includes('fill="#d9231f"'),
   );
   check(
+    'dashboardPage: default auto theme, neo-brutalism tokens and card shadow hook',
+    ovHtml.includes('<html lang="en" data-theme="auto">') &&
+      ovHtml.includes(':root[data-theme="neo"]') && ovHtml.includes(':root[data-theme="light"]') &&
+      ovHtml.includes('--shadow: 5px 5px 0 #000') && ovHtml.includes('--sky-dots: 0') &&
+      ovHtml.includes('.card { --pad: 20px; background: var(--card); border: 1px solid var(--line); border-radius: 0; padding: var(--pad); min-width: 0; box-shadow: var(--shadow); }') &&
+      dashboardPage({ ...ovData, theme: 'neo' }, T).includes('<html lang="en" data-theme="neo">'),
+  );
+  check(
     'dashboardPage: grid12 with every live region as a direct child',
     ovHtml.includes('<div class="grid12">') &&
       ovHtml.includes('<div class="live kpis s12" id="live-kpis">') &&
@@ -513,7 +521,7 @@ section("dashboard shell, settings page, favicon, deployment pill");
   check('chromeParts: deploy chip only when configured', Object.keys(chromeParts(null, T)).length === 0 && chromeParts({ ok: false, error: 'x' }, T)['live-deploy']!.includes('Deploy status unavailable') && !dashboardPage({ ...ovData, deploy: null }, T).includes('id="live-deploy"'));
 
   const setData: SettingsPageData = {
-    settings: { guildId: G, statsChannelId: 'c2', weeklyEnabled: true, weeklyDay: 3, weeklyHour: 18, timezone: 'Europe/Ljubljana', embedChannels: ['c1'], levelingEnabled: false, levelupChannelId: null, monthlyEnabled: true, challengeChannelId: 'c1', challengeNudgeEnabled: false, challengeNudgeIdleHours: 12, challengeNudgeRepeatHours: 3, challengeNudgeText: '', lockInMinutes: 30 },
+    settings: { guildId: G, statsChannelId: 'c2', weeklyEnabled: true, weeklyDay: 3, weeklyHour: 18, timezone: 'Europe/Ljubljana', embedChannels: ['c1'], levelingEnabled: false, levelupChannelId: null, monthlyEnabled: true, challengeChannelId: 'c1', challengeNudgeEnabled: false, challengeNudgeIdleHours: 12, challengeNudgeRepeatHours: 3, challengeNudgeText: '', lockInMinutes: 30, theme: 'auto' },
     challengeChannels: [{ id: 'c1', name: 'general' }, { id: 'c2', name: 'challenges' }],
     channels: [{ id: 'c1', name: 'general' }, { id: 'c2', name: 'bots <b>' }],
     user: { username: 'Two', avatar: null },
@@ -566,8 +574,20 @@ section("dashboard shell, settings page, favicon, deployment pill");
       !general.includes('name="stores"') && !general.includes('name="chatModel"'),
   );
   check(
-    'settingsPage: weekly, embeds, leveling, challenge posts and moderation are separate cards inside the one general form',
-    ['id="weekly"', 'id="embeds"', 'id="leveling"', 'id="challenge-posting"', 'id="moderation"'].every((id) => general.includes(`<section class="card" ${id}`)) && (general.match(/<section class="card"/g) ?? []).length === 5,
+    'settingsPage: weekly, embeds, leveling, challenge posts, moderation and appearance are separate cards inside the one general form',
+    ['id="weekly"', 'id="embeds"', 'id="leveling"', 'id="challenge-posting"', 'id="moderation"', 'id="appearance"'].every((id) => general.includes(`<section class="card" ${id}`)) && (general.match(/<section class="card"/g) ?? []).length === 6,
+  );
+  const neoSettings = settingsPage({ ...setData, theme: 'neo' as const, settings: { ...setData.settings, theme: 'neo' as const } }, T);
+  check(
+    'settingsPage: appearance card has the theme select, all four options and the saved choice',
+    general.includes('<select id="theme" name="theme"') && general.includes('<label for="theme">Theme</label>') &&
+      ['auto', 'dark', 'light', 'neo'].every((t) => general.includes(`<option value="${t}"`)) &&
+      ['Follow system', 'Dark', 'Light', 'Neo-brutalism'].every((label) => general.includes(label)) &&
+      general.includes('<option value="auto" selected>Follow system</option>') &&
+      neoSettings.includes('<option value="neo" selected>Neo-brutalism</option>') &&
+      neoSettings.includes('<html lang="en" data-theme="neo">') &&
+      setHtmlV.includes('<html lang="en" data-theme="auto">') &&
+      setHtmlV.includes('<a href="#appearance">Appearance</a>') && setHtmlV.includes(' id="appearance"'),
   );
   check(
     'settingsPage: free games form keeps its field names',
@@ -895,6 +915,7 @@ section("dashboard shell, settings page, favicon, deployment pill");
       logsHtml.includes('<td class="logmsg" data-label="Message"><pre>boom &lt;x&gt;\n  at y</pre></td>') && logsHtml.includes('<span class="badge error">error</span>') && logsHtml.includes('<span class="badge ">info</span>') &&
       logsHtml.includes('data-live="logs"') && logsHtml.includes('1–2 of 2') && logsHtml.includes('<a href="/dashboard/logs" aria-current="page">'),
   );
+  check('logsPage: non-settings page carries the passed theme', logsPage({ rows: [], tags: [], level: 'all', tag: null, page: 1, pages: 1, pageSize: 50, total: 0, timezone: 'UTC', user: { username: 'x', avatar: null }, theme: 'light' }, T).includes('<html lang="en" data-theme="light">'));
   check('logsParts: empty state', logsParts({ rows: [], tags: [], level: 'all', tag: null, page: 1, pages: 1, pageSize: 50, total: 0, timezone: 'UTC', user: { username: 'x', avatar: null } }, T)['live-logs']!.includes('No log entries match.'));
   const lrow = { id: 1, ts: T, level: 'info' as const, tag: null, message: 'm' };
   const lp = logsParts({ rows: [lrow], tags: ['web'], level: 'warn', tag: 'web&x', page: 2, pages: 3, pageSize: 50, total: 120, timezone: 'UTC', user: { username: 'x', avatar: null } }, T);
