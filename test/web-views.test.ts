@@ -441,15 +441,20 @@ section("dashboard shell, settings page, favicon, deployment pill");
     Object.keys(ovParts).sort().join() === 'live-all,live-chan-all,live-chan-week,live-deploy,live-emojis,live-health,live-kpis,live-week,live-you' && Object.entries(ovParts).every(([id, html]) => new RegExp(`id="${id}"[^>]*>`).test(ovHtml) && ovHtml.includes(`>${html}</div>`)),
   );
   check(
-    'dashboardPage: Harbor blue palette and both theme-color metas',
-    ovHtml.includes('--bg: #0c0e12') && ovHtml.includes('--side: #0f1216') && ovHtml.includes('--card: #151920') &&
-      ovHtml.includes('--accent: #5aa9f8') && ovHtml.includes('--accent-solid: #1f6fd0') && ovHtml.includes('--link: #8cc4fb') &&
-      ovHtml.includes('--sky: #12304d') && ovHtml.includes('--royal: #1f6fd0') && ovHtml.includes('--wrap-w: 1400px') &&
-      ovHtml.includes('--bg: #f3f5f8') && ovHtml.includes('--text: #101824') && ovHtml.includes('--link: #175db3') &&
-      ovHtml.includes('--accent: #1f6fd0') && ovHtml.includes('--sky: #1f6fd0') && ovHtml.includes('--sky-dots: .22') &&
-      ovHtml.includes('<meta name="theme-color" content="#0f1216" media="(prefers-color-scheme: dark)">') &&
-      ovHtml.includes('<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">') &&
-      faviconSvg().includes('fill="#1f6fd0"'),
+    'dashboardPage: Swiss dark/light tokens, flat surfaces and both theme-color metas',
+    ovHtml.includes('--bg: #0e0e0e') && ovHtml.includes('--side: #121212') && ovHtml.includes('--card: #161616') &&
+      ovHtml.includes('--card-2: #1e1e1e') && ovHtml.includes('--field: #0a0a0a') &&
+      ovHtml.includes('--line: rgba(255,255,255,.2)') && ovHtml.includes('--text: #f4f2ec') && ovHtml.includes('--muted: #a09d94') &&
+      ovHtml.includes('--accent: #ff4438') && ovHtml.includes('--accent-solid: #d9231f') && ovHtml.includes('--link: #ff6b60') &&
+      ovHtml.includes('--wrap-w: 1400px') &&
+      ovHtml.includes('--bg: #f2f0ea') && ovHtml.includes('--card: #fff') && ovHtml.includes('--text: #111') &&
+      ovHtml.includes('--accent: #d9231f') && ovHtml.includes('--line: rgba(0,0,0,.2)') &&
+      ovHtml.includes("'Helvetica Neue', Helvetica, Arial, sans-serif") &&
+      ovHtml.includes('text-transform: uppercase') && ovHtml.includes('font-variant-numeric: tabular-nums') &&
+      !ovHtml.includes('box-shadow: 0') && !ovHtml.includes('border-radius: 14px') && !ovHtml.includes('border-radius: 999px') &&
+      ovHtml.includes('<meta name="theme-color" content="#0e0e0e" media="(prefers-color-scheme: dark)">') &&
+      ovHtml.includes('<meta name="theme-color" content="#f2f0ea" media="(prefers-color-scheme: light)">') &&
+      faviconSvg().includes('fill="#d9231f"'),
   );
   check(
     'dashboardPage: grid12 with every live region as a direct child',
@@ -472,8 +477,8 @@ section("dashboard shell, settings page, favicon, deployment pill");
       ovHtml.includes('@media (min-width: 900px)') && ovHtml.includes('min-height: 140px') &&
       ovHtml.includes('padding: 34px 24px 16px') && ovHtml.includes('padding: 16px 22px 18px') &&
       ovHtml.includes('.grid12 { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 20px; align-items: start; }') &&
-      ovHtml.includes('.challenge-tabs { flex-direction: column; align-items: stretch; border-radius: 14px; }') &&
-      ovHtml.includes('.challenge-tabs .tab { border-radius: 10px; justify-content: flex-start; }') &&
+      ovHtml.includes('.challenge-tabs { flex-direction: column; align-items: stretch; border-radius: 0; }') &&
+      ovHtml.includes('.challenge-tabs .tab { border-radius: 0; justify-content: flex-start; }') &&
       ovHtml.includes('minmax(240px, 1fr)') &&
       !/6d4ad8|a78bfa|24164a/i.test(ovHtml),
   );
@@ -917,8 +922,8 @@ section("dashboard shell, settings page, favicon, deployment pill");
 
   const fav = faviconSvg();
   check(
-    'faviconSvg: standalone svg, cloud glyph on a harbor-blue tile, no script or external refs; same mark in the shell',
-    fav.startsWith('<svg xmlns="http://www.w3.org/2000/svg"') && fav.endsWith('</svg>') && fav.includes('viewBox="0 0 32 32"') && fav.includes('<rect width="32" height="32" rx="8" fill="#1f6fd0"/>') && (fav.match(/<circle /g) ?? []).length >= 3 && !fav.includes('crispEdges') && !/<script|href=|https?:\/\/(?!www\.w3\.org)/.test(fav) && fav === faviconSvg() && ovHtml.includes('<img class="mark" src="/bot-avatar" width="28" height="28" alt="">'),
+    'faviconSvg: standalone svg, cloud glyph on a sharp Swiss-red square, no script or external refs; same mark in the shell',
+    fav.startsWith('<svg xmlns="http://www.w3.org/2000/svg"') && fav.endsWith('</svg>') && fav.includes('viewBox="0 0 32 32"') && fav.includes('<rect width="32" height="32" rx="0" fill="#d9231f"/>') && (fav.match(/<circle /g) ?? []).length === 3 && !fav.includes('opacity=') && !fav.includes('crispEdges') && !/<script|href=|https?:\/\/(?!www\.w3\.org)/.test(fav) && fav === faviconSvg() && ovHtml.includes('<img class="mark" src="/bot-avatar" width="28" height="28" alt="">'),
   );
   const loginHtml = loginPage('https://discord.com/oauth2/authorize?a=1&b="2"');
   check('loginPage / errorPage: auth card on the cloud background, escaped, no chrome or polling', loginHtml.includes('class="sky"') && loginHtml.includes(CLOUDS_URL) && loginHtml.includes('<img class="mark" src="/bot-avatar" width="56" height="56" alt="">') && loginHtml.includes('href="https://discord.com/oauth2/authorize?a=1&amp;b=&quot;2&quot;"') && !loginHtml.includes('class="chrome"') && !loginHtml.includes(LIVE_SCRIPT) && errorPage('no <b>').includes('no &lt;b&gt;') && errorPage('x').includes('href="/login"'));
