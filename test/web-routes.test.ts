@@ -139,6 +139,8 @@ section("dashboard routes");
     check('route: dashboard HTML after saving the theme carries data-theme', (await (await get('/dashboard')).text()).includes('<html lang="en" data-theme="neo">'));
     await postForm('/settings', 'weeklyEnabled=1&statsChannel=c1&weeklyDay=3&weeklyHour=18&timezone=Europe%2FLjubljana&challengeNudgeText=');
     check('route: POST /settings without theme keeps the saved theme', wdb.getSettings(cfg.guildId).theme === 'neo');
+    await postForm('/settings', 'weeklyEnabled=1&statsChannel=c1&weeklyDay=3&weeklyHour=18&timezone=Europe%2FLjubljana&challengeNudgeText=&theme=clay');
+    check('route: POST /settings saves the clay theme', wdb.getSettings(cfg.guildId).theme === 'clay' && (await (await get('/dashboard')).text()).includes('<html lang="en" data-theme="clay">'));
     await postForm('/settings', 'weeklyEnabled=1&statsChannel=c1&weeklyDay=3&weeklyHour=18&timezone=Europe%2FLjubljana&challengeNudgeText=&theme=x');
     check('route: POST /settings with a bogus theme falls back to auto', wdb.getSettings(cfg.guildId).theme === 'auto');
     const p2 = await postForm('/free-settings', 'channel=&pingRole=&stores=steam&includeBeta=1');

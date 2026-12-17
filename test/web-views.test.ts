@@ -451,7 +451,7 @@ section("dashboard shell, settings page, favicon, deployment pill");
       ovHtml.includes('--accent: #d9231f') && ovHtml.includes('--line: rgba(0,0,0,.2)') &&
       ovHtml.includes("'Helvetica Neue', Helvetica, Arial, sans-serif") &&
       ovHtml.includes('text-transform: uppercase') && ovHtml.includes('font-variant-numeric: tabular-nums') &&
-      !ovHtml.includes('box-shadow: 0') && !ovHtml.includes('border-radius: 14px') && !ovHtml.includes('border-radius: 999px') &&
+      !ovHtml.slice(0, ovHtml.indexOf('neo-brutalism overrides')).includes('box-shadow: 0') && !ovHtml.includes('border-radius: 14px') && !ovHtml.includes('border-radius: 999px') &&
       ovHtml.includes('<meta name="theme-color" content="#0e0e0e" media="(prefers-color-scheme: dark)">') &&
       ovHtml.includes('<meta name="theme-color" content="#f2f0ea" media="(prefers-color-scheme: light)">') &&
       faviconSvg().includes('fill="#d9231f"'),
@@ -463,6 +463,18 @@ section("dashboard shell, settings page, favicon, deployment pill");
       ovHtml.includes('--shadow: 5px 5px 0 #000') && ovHtml.includes('--sky-dots: 0') &&
       ovHtml.includes('.card { --pad: 20px; background: var(--card); border: 1px solid var(--line); border-radius: 0; padding: var(--pad); min-width: 0; box-shadow: var(--shadow); }') &&
       dashboardPage({ ...ovData, theme: 'neo' }, T).includes('<html lang="en" data-theme="neo">'),
+  );
+  check(
+    'dashboardPage: claymorphism tokens, overrides and theme attribute',
+    ovHtml.includes(':root[data-theme="clay"]') &&
+      ovHtml.includes('--bg: #e8e3f5') && ovHtml.includes('--card: #ece7f8') &&
+      ovHtml.includes('--text: #2c2840') && ovHtml.includes('--accent: #8b5cf6') &&
+      ovHtml.includes('--accent-solid: #7c3aed') && ovHtml.includes('--radius: 22px') &&
+      ovHtml.includes('/* ---- claymorphism overrides ---- */') &&
+      ovHtml.includes(':root[data-theme="clay"] .card,') &&
+      ovHtml.includes(':root[data-theme="clay"] .nav a[aria-current=page],') &&
+      ovHtml.includes(':root[data-theme="clay"] .chrome {') &&
+      dashboardPage({ ...ovData, theme: 'clay' }, T).includes('<html lang="en" data-theme="clay">'),
   );
   check(
     'dashboardPage: grid12 with every live region as a direct child',
@@ -578,13 +590,16 @@ section("dashboard shell, settings page, favicon, deployment pill");
     ['id="weekly"', 'id="embeds"', 'id="leveling"', 'id="challenge-posting"', 'id="moderation"', 'id="appearance"'].every((id) => general.includes(`<section class="card" ${id}`)) && (general.match(/<section class="card"/g) ?? []).length === 6,
   );
   const neoSettings = settingsPage({ ...setData, theme: 'neo' as const, settings: { ...setData.settings, theme: 'neo' as const } }, T);
+  const claySettings = settingsPage({ ...setData, theme: 'clay' as const, settings: { ...setData.settings, theme: 'clay' as const } }, T);
   check(
-    'settingsPage: appearance card has the theme select, all four options and the saved choice',
+    'settingsPage: appearance card has the theme select, all five options and the saved choice',
     general.includes('<select id="theme" name="theme"') && general.includes('<label for="theme">Theme</label>') &&
-      ['auto', 'dark', 'light', 'neo'].every((t) => general.includes(`<option value="${t}"`)) &&
-      ['Follow system', 'Dark', 'Light', 'Neo-brutalism'].every((label) => general.includes(label)) &&
+      ['auto', 'dark', 'light', 'neo', 'clay'].every((t) => general.includes(`<option value="${t}"`)) &&
+      ['Follow system', 'Dark', 'Light', 'Neo-brutalism', 'Claymorphism'].every((label) => general.includes(label)) &&
       general.includes('<option value="auto" selected>Follow system</option>') &&
       neoSettings.includes('<option value="neo" selected>Neo-brutalism</option>') &&
+      claySettings.includes('<option value="clay" selected>Claymorphism</option>') &&
+      claySettings.includes('<html lang="en" data-theme="clay">') &&
       neoSettings.includes('<html lang="en" data-theme="neo">') &&
       setHtmlV.includes('<html lang="en" data-theme="auto">') &&
       setHtmlV.includes('<a href="#appearance">Appearance</a>') && setHtmlV.includes(' id="appearance"'),
