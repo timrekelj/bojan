@@ -96,6 +96,19 @@ const CSS = `
     --page: #e8e3f5; --sky: #ece7f8; --sky-dots: 0; --sky-size: 2000px; --royal: #7c3aed;
     --radius: 22px;
   }
+  :root[data-theme="glass"] {
+    color-scheme: dark;
+    --bg: #131a33; --side: rgba(255,255,255,.07); --card: rgba(255,255,255,.09); --card-2: rgba(255,255,255,.13); --field: rgba(255,255,255,.08); --hover: rgba(255,255,255,.12);
+    --line: rgba(255,255,255,.22); --line-2: rgba(255,255,255,.34);
+    --text: #eef1ff; --text-2: #d3d9f4; --muted: #9aa4c7;
+    --accent: #7c9cff; --accent-solid: #5b7cfa; --accent-soft: rgba(124,156,255,.22); --link: #a8bdff;
+    --ok: #5ee0a8; --warn: #f6b756; --err: #ff8f8f;
+    --ok-soft: rgba(94,224,168,.16); --warn-soft: rgba(246,183,86,.16); --err-soft: rgba(255,143,143,.16);
+    --shadow: 0 18px 48px rgba(8,12,35,.35);
+    --side-w: 232px; --top-h: 52px; --tab-h: 58px; --wrap-w: 1400px;
+    --page: linear-gradient(135deg, #0f1736 0%, #1b1f4b 45%, #2a2160 100%); --sky: linear-gradient(160deg, #1c2a63 0%, #40297a 55%, #1a2350 100%); --sky-dots: .5; --sky-size: 2000px; --royal: #3a2d7a;
+    --radius: 18px;
+  }
   *, *::before, *::after { box-sizing: border-box; border-radius: 0; }
   html { -webkit-text-size-adjust: 100%; scroll-behavior: smooth; }
   body { margin: 0; background: var(--page); color: var(--text); font: 400 14px/1.5 'Helvetica Neue', Helvetica, Arial, sans-serif; -webkit-font-smoothing: antialiased; }
@@ -134,6 +147,9 @@ const CSS = `
   .wrap { max-width: var(--wrap-w); margin: 0 auto; padding: 4px 24px 72px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; }
   .wrap > * { min-width: 0; }
   .live { min-width: 0; }
+  /* Themes can pick a shell layout (themeLayout): floating insets the sidebar like a glass panel. */
+  body[data-layout="floating"] .chrome { top: 14px; bottom: 14px; left: 14px; border-radius: var(--radius, 18px); }
+  body[data-layout="floating"] .main { margin-left: calc(var(--side-w) + 28px); }
 
   /* ---- cloud background + page header ---- */
   /* Dark: the sky sits at the top of the page and fades into the page colour, so long tables
@@ -143,7 +159,7 @@ const CSS = `
   @media (prefers-color-scheme: light) {
     :root[data-theme="auto"] .sky { position: fixed; left: var(--side-w); height: 100vh; -webkit-mask: none; mask: none; }
   }
-  :root[data-theme="light"] .sky, :root[data-theme="neo"] .sky, :root[data-theme="clay"] .sky { position: fixed; left: var(--side-w); height: 100vh; -webkit-mask: none; mask: none; }
+  :root[data-theme="light"] .sky, :root[data-theme="neo"] .sky, :root[data-theme="clay"] .sky, :root[data-theme="glass"] .sky { position: fixed; left: var(--side-w); height: 100vh; -webkit-mask: none; mask: none; }
   @media (min-width: 2233px), (min-height: 1335px) { :root { --sky-size: 4000px; } }
   .hero { position: relative; display: flex; align-items: flex-end; min-height: 188px; }
   .hero-in { position: relative; width: 100%; max-width: var(--wrap-w); margin: 0 auto; padding: 64px 24px 20px; }
@@ -254,14 +270,14 @@ const CSS = `
   .levelbadge { display: block; width: 52px; height: 52px; overflow: visible; color: var(--lv-from); }
   .levelbadge text { font-weight: 700; font-variant-numeric: tabular-nums; }
   @media (prefers-color-scheme: light) { :root[data-theme="auto"] .levelbadge { color: var(--lv-to); } }
-  :root[data-theme="light"] .levelbadge, :root[data-theme="neo"] .levelbadge, :root[data-theme="clay"] .levelbadge { color: var(--lv-to); }
+  :root[data-theme="light"] .levelbadge, :root[data-theme="neo"] .levelbadge, :root[data-theme="clay"] .levelbadge, :root[data-theme="glass"] .levelbadge { color: var(--lv-to); }
   .levelcap { color: var(--muted); font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; }
   .levelmeter { display: grid; gap: 6px; min-width: 0; }
   .levelnums { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
   .levelbar { height: 8px; border-radius: 0; background: var(--card-2); overflow: hidden; }
   .levelbar i { display: block; height: 100%; border-radius: 0; background: var(--lv-from, var(--accent)); }
   @media (prefers-color-scheme: light) { :root[data-theme="auto"] .levelbar i { background: var(--lv-to, var(--accent)); } }
-  :root[data-theme="light"] .levelbar i, :root[data-theme="neo"] .levelbar i, :root[data-theme="clay"] .levelbar i { background: var(--lv-to, var(--accent)); }
+  :root[data-theme="light"] .levelbar i, :root[data-theme="neo"] .levelbar i, :root[data-theme="clay"] .levelbar i, :root[data-theme="glass"] .levelbar i { background: var(--lv-to, var(--accent)); }
   .you-cols { margin-top: 20px; padding-top: 18px; border-top: 1px solid var(--line); gap: 20px 40px; }
   .mini-h { margin: 0 0 8px; color: var(--muted); font-size: 11px; font-weight: 700; letter-spacing: .07em; text-transform: uppercase; }
   .mini { list-style: none; margin: 0; padding: 0; }
@@ -560,6 +576,35 @@ const CSS = `
   :root[data-theme="clay"] .nav a[aria-current=page],
   :root[data-theme="clay"] .tab[aria-current=page],
   :root[data-theme="clay"] .seg a[aria-current=page] { border-radius: 16px; box-shadow: 4px 4px 10px rgba(90,80,130,.22), inset -2px -2px 5px rgba(90,80,130,.14), inset 2px 2px 5px rgba(255,255,255,.65); }
+  /* ---- glassmorphism overrides ---- */
+  :root[data-theme="glass"] .pagehead,
+  :root[data-theme="glass"] .card,
+  :root[data-theme="glass"] .kpi,
+  :root[data-theme="glass"] .secnav-in,
+  :root[data-theme="glass"] .auth { border: 1px solid var(--line); border-radius: var(--radius, 18px); box-shadow: var(--shadow); backdrop-filter: blur(16px) saturate(140%); -webkit-backdrop-filter: blur(16px) saturate(140%); }
+  :root[data-theme="glass"] .card .kpi { border: 1px solid var(--line); border-radius: 12px; background: var(--card-2); box-shadow: none; backdrop-filter: blur(16px) saturate(140%); -webkit-backdrop-filter: blur(16px) saturate(140%); }
+  :root[data-theme="glass"] .formgroup .savebar,
+  :root[data-theme="glass"] .flash { border: 1px solid var(--line); border-radius: 12px; background: var(--card-2); box-shadow: var(--shadow); backdrop-filter: blur(16px) saturate(140%); -webkit-backdrop-filter: blur(16px) saturate(140%); }
+  :root[data-theme="glass"] .chrome { background: var(--side); border: 1px solid var(--line); border-radius: var(--radius, 18px); box-shadow: var(--shadow); backdrop-filter: blur(16px) saturate(140%); -webkit-backdrop-filter: blur(16px) saturate(140%); }
+  :root[data-theme="glass"] .nav { background: transparent; border-radius: 12px; }
+  :root[data-theme="glass"] button,
+  :root[data-theme="glass"] .btn { border: 1px solid var(--line); border-radius: 12px; background: rgba(255,255,255,.1); box-shadow: 0 8px 20px rgba(8,12,35,.25); backdrop-filter: blur(16px) saturate(140%); -webkit-backdrop-filter: blur(16px) saturate(140%); }
+  :root[data-theme="glass"] button:not(.btn.ghost):not(.btn.danger),
+  :root[data-theme="glass"] .btn:not(.ghost):not(.danger) { background: linear-gradient(135deg, var(--accent), var(--accent-solid)); border-color: rgba(255,255,255,.28); }
+  :root[data-theme="glass"] .btn.ghost { background: rgba(255,255,255,.06); }
+  :root[data-theme="glass"] select,
+  :root[data-theme="glass"] input[type=text],
+  :root[data-theme="glass"] input[type=number] { border: 1px solid var(--line); border-radius: 12px; background: var(--field); box-shadow: inset 0 1px 0 rgba(255,255,255,.08); backdrop-filter: blur(16px) saturate(140%); -webkit-backdrop-filter: blur(16px) saturate(140%); }
+  :root[data-theme="glass"] .chip span,
+  :root[data-theme="glass"] .pill,
+  :root[data-theme="glass"] .badge { border: 1px solid var(--line); border-radius: 12px; background: rgba(255,255,255,.08); backdrop-filter: blur(16px) saturate(140%); -webkit-backdrop-filter: blur(16px) saturate(140%); }
+  :root[data-theme="glass"] .tabs,
+  :root[data-theme="glass"] .seg { border: 1px solid var(--line); border-radius: 12px; background: rgba(255,255,255,.06); backdrop-filter: blur(16px) saturate(140%); -webkit-backdrop-filter: blur(16px) saturate(140%); }
+  :root[data-theme="glass"] .tab,
+  :root[data-theme="glass"] .seg a { border-radius: 10px; }
+  :root[data-theme="glass"] .nav a[aria-current=page],
+  :root[data-theme="glass"] .tab[aria-current=page],
+  :root[data-theme="glass"] .seg a[aria-current=page] { border-radius: 10px; background: var(--accent-soft); box-shadow: inset 0 0 0 1px rgba(255,255,255,.16); }
 
   @media (min-width: 900px) {
     .hero { min-height: 140px; }
@@ -603,6 +648,8 @@ const CSS = `
     .side-deploy .pill { padding: 0 9px; border: 0; background: none; }
     .side-deploy .pill .t { display: none; }
     .main { margin-left: 0; padding-bottom: calc(var(--tab-h) + env(safe-area-inset-bottom)); }
+    body[data-layout="floating"] .chrome { top: 0; bottom: auto; left: 0; border-radius: 0; }
+    body[data-layout="floating"] .main { margin-left: 0; }
     .wrap { padding-bottom: 40px; }
     :root .sky { left: 0; }
     .secnav { top: calc(var(--top-h) + env(safe-area-inset-top) + 8px); }
@@ -761,7 +808,7 @@ const NAV: { id: PageId; href: string; label: string; icon: string }[] = [
 const LOGOUT_ICON = ICON('<path d="M8 3.5H5A1.5 1.5 0 0 0 3.5 5v10A1.5 1.5 0 0 0 5 16.5h3M12.5 13.5 16 10l-3.5-3.5M16 10H7.5"/>');
 
 function page(title: string, body: string, theme: Theme = 'auto'): string {
-  return `<!doctype html><html lang="en" data-theme="${escapeHtml(theme)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="color-scheme" content="dark light"><meta name="theme-color" content="#0e0e0e" media="(prefers-color-scheme: dark)"><meta name="theme-color" content="#f2f0ea" media="(prefers-color-scheme: light)"><link rel="icon" href="/bot-avatar"><title>${escapeHtml(title)}</title><style>${CSS}</style></head><body>${body}</body></html>`;
+  return `<!doctype html><html lang="en" data-theme="${escapeHtml(theme)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="color-scheme" content="dark light"><meta name="theme-color" content="#0e0e0e" media="(prefers-color-scheme: dark)"><meta name="theme-color" content="#f2f0ea" media="(prefers-color-scheme: light)"><link rel="icon" href="/bot-avatar"><title>${escapeHtml(title)}</title><style>${CSS}</style></head><body data-layout="${themeLayout(theme)}">${body}</body></html>`;
 }
 
 /** "5 min ago" style age of a timestamp. Pure. */
@@ -1702,7 +1749,9 @@ const textEl = (id: string, name: string, value: string, mono: boolean): string 
 const numberEl = (id: string, name: string, value: number, min: number, max: number): string =>
   `<input type="number" id="${escapeHtml(id)}" name="${escapeHtml(name)}" min="${min}" max="${max}" step="1" inputmode="numeric" value="${escapeHtml(String(value))}" aria-describedby="${escapeHtml(id)}-help">`;
 
-const THEME_LABELS: Record<Theme, string> = { auto: 'Follow system', dark: 'Dark', light: 'Light', neo: 'Neo-brutalism', clay: 'Claymorphism' };
+export const THEME_LABELS: Record<Theme, string> = { auto: 'Follow system', dark: 'Dark', light: 'Light', neo: 'Neo-brutalism', clay: 'Claymorphism', glass: 'Glassmorphism' };
+export type ThemeLayout = 'sidebar' | 'floating';
+export function themeLayout(theme: Theme): ThemeLayout { return theme === 'glass' ? 'floating' : 'sidebar'; }
 
 function generalForm(d: SettingsPageData): string {
   const s = d.settings;
@@ -1750,7 +1799,7 @@ function generalForm(d: SettingsPageData): string {
         ${row({ id: 'lockMinutes', label: 'Default /lock-in duration', help: 'Minutes (1–40320); used when /lock-in gets no time.', control: numberEl('lockMinutes', 'lockMinutes', s.lockInMinutes, 1, 40320) })}
       </div>
     </section>
-    <section class="card" id="appearance" aria-labelledby="h-appearance"><div class="card-head"><h2 id="h-appearance">Appearance</h2></div><p class="card-sub">Colour theme for the dashboard.</p>
+    <section class="card" id="appearance" aria-labelledby="h-appearance"><div class="card-head"><h2 id="h-appearance">Appearance</h2></div><p class="card-sub">Colour theme and shell layout for the dashboard.</p>
       <div class="rows">
         ${row({ id: 'theme', label: 'Theme', help: 'Applies to every dashboard page.', control: selectEl('theme', 'theme', themeOptions) })}
       </div>
