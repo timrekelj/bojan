@@ -6,7 +6,7 @@ import { steamLevelColors, totalXpForLevel } from '../src/levels.js';
 import { currentWeekBounds, lastWeekBounds } from '../src/stats.js';
 import { PUSHUP_FLAG_THRESHOLD } from '../src/challenges/form.js';
 import { ALL_STORES } from '../src/freegames/types.js';
-import { builderSection, challengeDetailPage, challengeMetaGrid, challengesPage, challengeTabs, chromeParts, CLOUDS_URL, dashboardPage, deployPill, emojiGlyph, emojiHref, emojiList, emojiSection, errorPage, faviconSvg, fmtAgo, channelLeaderboard, awardsGrid, healthPills, historyHref, historyPage, historyPeriodTable, leaderboard, levelBar, LIVE_SCRIPT, loginPage, monthAwardGroups, weekAwardGroups, logsPage, logsParts, medalFor, overviewHref, overviewParts, parseExpand, pickEmoji, settingsPage, toggleExpand, weekTabs, youSection, type ChallengeDetailData, type ChallengesPageData, type EmojiSectionData, type HistoryPageData, type OverviewData, type SettingsPageData } from '../src/web/views.js';
+import { builderSection, challengeDetailPage, challengeMetaGrid, challengesPage, challengeTabs, chromeParts, CLOUDS_URL, dashboardPage, deployPill, emojiGlyph, emojiHref, emojiList, emojiSection, errorPage, faviconSvg, fmtAgo, channelLeaderboard, awardsGrid, healthPills, historyHref, historyPage, historyPeriodTable, leaderboard, levelBar, LIVE_SCRIPT, loginPage, monthAwardGroups, weekAwardGroups, logsPage, logsParts, medalFor, overviewHref, overviewParts, parseExpand, pickEmoji, settingsPage, themeLayout, toggleExpand, weekTabs, youSection, type ChallengeDetailData, type ChallengesPageData, type EmojiSectionData, type HistoryPageData, type OverviewData, type SettingsPageData } from '../src/web/views.js';
 import { pagerHtml, rangeSummary, databaseHref, databaseParts, databasePage, formatDbValue, isSensitiveColumn } from '../src/web/views.js';
 import { deltaPercent, historyPeriod, historyPeriods } from '../src/history.js';
 import { bucketPoints, challengeDays, cumulativeSeries, dayIndex, intervalsToDaily, progressChartSvg } from '../src/challenges/series.js';
@@ -477,6 +477,22 @@ section("dashboard shell, settings page, favicon, deployment pill");
       dashboardPage({ ...ovData, theme: 'clay' }, T).includes('<html lang="en" data-theme="clay">'),
   );
   check(
+    'dashboardPage: glassmorphism tokens, overrides and per-theme layout',
+    ovHtml.includes(':root[data-theme="glass"]') &&
+      ovHtml.includes('--card: rgba(255,255,255,.09)') && ovHtml.includes('--accent: #7c9cff') &&
+      ovHtml.includes('--radius: 18px') && ovHtml.includes('--sky-dots: .5') &&
+      ovHtml.includes('/* ---- glassmorphism overrides ---- */') &&
+      ovHtml.includes(':root[data-theme="glass"] .card,') &&
+      ovHtml.includes(':root[data-theme="glass"] .chrome {') &&
+      ovHtml.includes(':root[data-theme="glass"] .nav a[aria-current=page],') &&
+      ovHtml.includes('backdrop-filter: blur(16px) saturate(140%)') &&
+      ovHtml.includes('body[data-layout="floating"] .chrome') &&
+      ovHtml.includes('<body data-layout="sidebar">') &&
+      !ovHtml.includes('<body data-layout="floating">') &&
+      themeLayout('glass') === 'floating' && themeLayout('clay') === 'sidebar' && themeLayout('auto') === 'sidebar' &&
+      dashboardPage({ ...ovData, theme: 'glass' }, T).includes('<body data-layout="floating">'),
+  );
+  check(
     'dashboardPage: grid12 with every live region as a direct child',
     ovHtml.includes('<div class="grid12">') &&
       ovHtml.includes('<div class="live kpis s12" id="live-kpis">') &&
@@ -591,15 +607,19 @@ section("dashboard shell, settings page, favicon, deployment pill");
   );
   const neoSettings = settingsPage({ ...setData, theme: 'neo' as const, settings: { ...setData.settings, theme: 'neo' as const } }, T);
   const claySettings = settingsPage({ ...setData, theme: 'clay' as const, settings: { ...setData.settings, theme: 'clay' as const } }, T);
+  const glassSettings = settingsPage({ ...setData, theme: 'glass' as const, settings: { ...setData.settings, theme: 'glass' as const } }, T);
   check(
-    'settingsPage: appearance card has the theme select, all five options and the saved choice',
+    'settingsPage: appearance card has the theme select, all six options and the saved choice',
     general.includes('<select id="theme" name="theme"') && general.includes('<label for="theme">Theme</label>') &&
-      ['auto', 'dark', 'light', 'neo', 'clay'].every((t) => general.includes(`<option value="${t}"`)) &&
-      ['Follow system', 'Dark', 'Light', 'Neo-brutalism', 'Claymorphism'].every((label) => general.includes(label)) &&
+      ['auto', 'dark', 'light', 'neo', 'clay', 'glass'].every((t) => general.includes(`<option value="${t}"`)) &&
+      ['Follow system', 'Dark', 'Light', 'Neo-brutalism', 'Claymorphism', 'Glassmorphism'].every((label) => general.includes(label)) &&
       general.includes('<option value="auto" selected>Follow system</option>') &&
       neoSettings.includes('<option value="neo" selected>Neo-brutalism</option>') &&
       claySettings.includes('<option value="clay" selected>Claymorphism</option>') &&
+      glassSettings.includes('<option value="glass" selected>Glassmorphism</option>') &&
       claySettings.includes('<html lang="en" data-theme="clay">') &&
+      glassSettings.includes('<html lang="en" data-theme="glass">') &&
+      glassSettings.includes('<body data-layout="floating">') &&
       neoSettings.includes('<html lang="en" data-theme="neo">') &&
       setHtmlV.includes('<html lang="en" data-theme="auto">') &&
       setHtmlV.includes('<a href="#appearance">Appearance</a>') && setHtmlV.includes(' id="appearance"'),
