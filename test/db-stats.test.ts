@@ -61,7 +61,7 @@ check('default settings', s.weeklyEnabled && s.weeklyDay === 1 && s.weeklyHour =
 check('default challenge channel', s.challengeChannelId === null);
 check('default challenge nudge settings', s.challengeNudgeEnabled && s.challengeNudgeIdleHours === 24 && s.challengeNudgeRepeatHours === 2 && s.challengeNudgeText === '');
 check('default lock-in minutes', s.lockInMinutes === 30);
-check('normalizeTheme: accepts known themes and falls back to auto', THEMES.join() === 'auto,dark,light,neo' && normalizeTheme('auto') === 'auto' && normalizeTheme('dark') === 'dark' && normalizeTheme('light') === 'light' && normalizeTheme('neo') === 'neo' && normalizeTheme('x') === 'auto' && normalizeTheme(null) === 'auto' && normalizeTheme(42) === 'auto');
+check('normalizeTheme: accepts known themes and falls back to auto', THEMES.join() === 'auto,dark,light,neo,clay' && normalizeTheme('auto') === 'auto' && normalizeTheme('dark') === 'dark' && normalizeTheme('light') === 'light' && normalizeTheme('neo') === 'neo' && normalizeTheme('clay') === 'clay' && normalizeTheme('x') === 'auto' && normalizeTheme(null) === 'auto' && normalizeTheme(42) === 'auto');
 check('default theme is auto and round-trips', s.theme === 'auto');
 db.saveSettings({ ...s, theme: 'neo' });
 check('theme round-trips through settings', db.getSettings(G).theme === 'neo');

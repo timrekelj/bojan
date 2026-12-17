@@ -83,6 +83,19 @@ const CSS = `
     --side-w: 232px; --top-h: 52px; --tab-h: 58px; --wrap-w: 1400px;
     --page: #ffd84d; --sky: #fff3c4; --sky-dots: 0; --sky-size: 2000px; --royal: #e01b12;
   }
+  :root[data-theme="clay"] {
+    color-scheme: light;
+    --bg: #e8e3f5; --side: #f4f1fb; --card: #ece7f8; --card-2: #ded8ef; --field: #e4dff3; --hover: rgba(44,40,64,.06);
+    --line: rgba(44,40,64,.12); --line-2: rgba(44,40,64,.2);
+    --text: #2c2840; --text-2: #46405f; --muted: #6b6484;
+    --accent: #8b5cf6; --accent-solid: #7c3aed; --accent-soft: rgba(139,92,246,.16); --link: #6d28d9;
+    --ok: #15803d; --warn: #b45309; --err: #c62828;
+    --ok-soft: rgba(22,128,60,.12); --warn-soft: rgba(180,83,9,.13); --err-soft: rgba(198,40,40,.11);
+    --shadow: 8px 8px 18px rgba(90,80,130,.25), inset -4px -4px 8px rgba(90,80,130,.14), inset 4px 4px 8px rgba(255,255,255,.75);
+    --side-w: 232px; --top-h: 52px; --tab-h: 58px; --wrap-w: 1400px;
+    --page: #e8e3f5; --sky: #ece7f8; --sky-dots: 0; --sky-size: 2000px; --royal: #7c3aed;
+    --radius: 22px;
+  }
   *, *::before, *::after { box-sizing: border-box; border-radius: 0; }
   html { -webkit-text-size-adjust: 100%; scroll-behavior: smooth; }
   body { margin: 0; background: var(--page); color: var(--text); font: 400 14px/1.5 'Helvetica Neue', Helvetica, Arial, sans-serif; -webkit-font-smoothing: antialiased; }
@@ -130,7 +143,7 @@ const CSS = `
   @media (prefers-color-scheme: light) {
     :root[data-theme="auto"] .sky { position: fixed; left: var(--side-w); height: 100vh; -webkit-mask: none; mask: none; }
   }
-  :root[data-theme="light"] .sky, :root[data-theme="neo"] .sky { position: fixed; left: var(--side-w); height: 100vh; -webkit-mask: none; mask: none; }
+  :root[data-theme="light"] .sky, :root[data-theme="neo"] .sky, :root[data-theme="clay"] .sky { position: fixed; left: var(--side-w); height: 100vh; -webkit-mask: none; mask: none; }
   @media (min-width: 2233px), (min-height: 1335px) { :root { --sky-size: 4000px; } }
   .hero { position: relative; display: flex; align-items: flex-end; min-height: 188px; }
   .hero-in { position: relative; width: 100%; max-width: var(--wrap-w); margin: 0 auto; padding: 64px 24px 20px; }
@@ -241,14 +254,14 @@ const CSS = `
   .levelbadge { display: block; width: 52px; height: 52px; overflow: visible; color: var(--lv-from); }
   .levelbadge text { font-weight: 700; font-variant-numeric: tabular-nums; }
   @media (prefers-color-scheme: light) { :root[data-theme="auto"] .levelbadge { color: var(--lv-to); } }
-  :root[data-theme="light"] .levelbadge, :root[data-theme="neo"] .levelbadge { color: var(--lv-to); }
+  :root[data-theme="light"] .levelbadge, :root[data-theme="neo"] .levelbadge, :root[data-theme="clay"] .levelbadge { color: var(--lv-to); }
   .levelcap { color: var(--muted); font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; }
   .levelmeter { display: grid; gap: 6px; min-width: 0; }
   .levelnums { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
   .levelbar { height: 8px; border-radius: 0; background: var(--card-2); overflow: hidden; }
   .levelbar i { display: block; height: 100%; border-radius: 0; background: var(--lv-from, var(--accent)); }
   @media (prefers-color-scheme: light) { :root[data-theme="auto"] .levelbar i { background: var(--lv-to, var(--accent)); } }
-  :root[data-theme="light"] .levelbar i, :root[data-theme="neo"] .levelbar i { background: var(--lv-to, var(--accent)); }
+  :root[data-theme="light"] .levelbar i, :root[data-theme="neo"] .levelbar i, :root[data-theme="clay"] .levelbar i { background: var(--lv-to, var(--accent)); }
   .you-cols { margin-top: 20px; padding-top: 18px; border-top: 1px solid var(--line); gap: 20px 40px; }
   .mini-h { margin: 0 0 8px; color: var(--muted); font-size: 11px; font-weight: 700; letter-spacing: .07em; text-transform: uppercase; }
   .mini { list-style: none; margin: 0; padding: 0; }
@@ -520,6 +533,33 @@ const CSS = `
   :root[data-theme="neo"] .nav a[aria-current=page],
   :root[data-theme="neo"] .tab[aria-current=page],
   :root[data-theme="neo"] .seg a[aria-current=page] { box-shadow: 3px 3px 0 #000; }
+
+  /* ---- claymorphism overrides ---- */
+  :root[data-theme="clay"] .pagehead,
+  :root[data-theme="clay"] .card,
+  :root[data-theme="clay"] .kpi,
+  :root[data-theme="clay"] .secnav-in,
+  :root[data-theme="clay"] .auth { border-color: transparent; border-radius: 22px; box-shadow: 8px 8px 18px rgba(90,80,130,.25), inset -4px -4px 8px rgba(90,80,130,.14), inset 4px 4px 8px rgba(255,255,255,.75); }
+  :root[data-theme="clay"] .card .kpi { border-color: transparent; border-radius: 18px; box-shadow: 4px 4px 12px rgba(90,80,130,.2), inset -3px -3px 6px rgba(90,80,130,.12), inset 3px 3px 6px rgba(255,255,255,.7); }
+  :root[data-theme="clay"] .formgroup .savebar,
+  :root[data-theme="clay"] .flash { border-color: transparent; border-radius: 18px; box-shadow: 8px 8px 18px rgba(90,80,130,.25), inset -4px -4px 8px rgba(90,80,130,.14), inset 4px 4px 8px rgba(255,255,255,.75); }
+  :root[data-theme="clay"] button,
+  :root[data-theme="clay"] .btn { border-color: transparent; border-radius: 18px; box-shadow: 6px 6px 14px rgba(90,80,130,.25), inset -3px -3px 6px rgba(90,80,130,.14), inset 3px 3px 6px rgba(255,255,255,.75); }
+  :root[data-theme="clay"] select,
+  :root[data-theme="clay"] input[type=text],
+  :root[data-theme="clay"] input[type=number] { border-color: transparent; border-radius: 16px; background: var(--field); box-shadow: inset 3px 3px 7px rgba(90,80,130,.2), inset -3px -3px 7px rgba(255,255,255,.75); }
+  :root[data-theme="clay"] .chip span { border-color: transparent; border-radius: 16px; box-shadow: 4px 4px 10px rgba(90,80,130,.22), inset -2px -2px 5px rgba(90,80,130,.12), inset 2px 2px 5px rgba(255,255,255,.7); }
+  :root[data-theme="clay"] .pill,
+  :root[data-theme="clay"] .badge { border-color: transparent; border-radius: 16px; box-shadow: 4px 4px 10px rgba(90,80,130,.22), inset -2px -2px 5px rgba(90,80,130,.12), inset 2px 2px 5px rgba(255,255,255,.7); }
+  :root[data-theme="clay"] .tabs,
+  :root[data-theme="clay"] .seg { border-color: transparent; border-radius: 18px; box-shadow: inset 3px 3px 7px rgba(90,80,130,.2), inset -3px -3px 7px rgba(255,255,255,.75); }
+  :root[data-theme="clay"] .tab,
+  :root[data-theme="clay"] .seg a { border-color: transparent; border-radius: 16px; }
+  :root[data-theme="clay"] .nav { border-radius: 18px; }
+  :root[data-theme="clay"] .chrome { border-color: transparent; box-shadow: 6px 0 18px rgba(90,80,130,.16), inset -3px 0 6px rgba(255,255,255,.6); }
+  :root[data-theme="clay"] .nav a[aria-current=page],
+  :root[data-theme="clay"] .tab[aria-current=page],
+  :root[data-theme="clay"] .seg a[aria-current=page] { border-radius: 16px; box-shadow: 4px 4px 10px rgba(90,80,130,.22), inset -2px -2px 5px rgba(90,80,130,.14), inset 2px 2px 5px rgba(255,255,255,.65); }
 
   @media (min-width: 900px) {
     .hero { min-height: 140px; }
@@ -1662,7 +1702,7 @@ const textEl = (id: string, name: string, value: string, mono: boolean): string 
 const numberEl = (id: string, name: string, value: number, min: number, max: number): string =>
   `<input type="number" id="${escapeHtml(id)}" name="${escapeHtml(name)}" min="${min}" max="${max}" step="1" inputmode="numeric" value="${escapeHtml(String(value))}" aria-describedby="${escapeHtml(id)}-help">`;
 
-const THEME_LABELS: Record<Theme, string> = { auto: 'Follow system', dark: 'Dark', light: 'Light', neo: 'Neo-brutalism' };
+const THEME_LABELS: Record<Theme, string> = { auto: 'Follow system', dark: 'Dark', light: 'Light', neo: 'Neo-brutalism', clay: 'Claymorphism' };
 
 function generalForm(d: SettingsPageData): string {
   const s = d.settings;

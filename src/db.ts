@@ -6,7 +6,7 @@ import { localParts, zonedToUtcMs } from './stats.js';
 import { ALL_STORES, type FreeSettings, type Store } from './freegames/types.js';
 import { isChallengeAggregation, isManualMetric, type ChallengeAggregation, type ChallengeMetric } from './challenges/types.js';
 
-export const THEMES = ['auto', 'dark', 'light', 'neo'] as const;
+export const THEMES = ['auto', 'dark', 'light', 'neo', 'clay'] as const;
 export type Theme = (typeof THEMES)[number];
 
 export function normalizeTheme(v: unknown): Theme {
