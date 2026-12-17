@@ -4,7 +4,7 @@ import { renderDailyChart } from '../src/chart.js';
 import { awardsText, buildWeeklyStatsMessage } from '../src/weekly.js';
 import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
-import { BotDatabase } from '../src/db.js';
+import { BotDatabase, THEMES, normalizeTheme } from '../src/db.js';
 import { buildActivityMessage, buildLeaderboardMessage } from '../src/cards.js';
 import { XP_BACKFILL_PER_MESSAGE } from '../src/levels.js';
 import { crowdPleasers, silentSpectators, daySeries, currentWeekBounds, lastWeekBounds, leaderboardLines } from '../src/stats.js';
@@ -61,6 +61,11 @@ check('default settings', s.weeklyEnabled && s.weeklyDay === 1 && s.weeklyHour =
 check('default challenge channel', s.challengeChannelId === null);
 check('default challenge nudge settings', s.challengeNudgeEnabled && s.challengeNudgeIdleHours === 24 && s.challengeNudgeRepeatHours === 2 && s.challengeNudgeText === '');
 check('default lock-in minutes', s.lockInMinutes === 30);
+check('normalizeTheme: accepts known themes and falls back to auto', THEMES.join() === 'auto,dark,light,neo' && normalizeTheme('auto') === 'auto' && normalizeTheme('dark') === 'dark' && normalizeTheme('light') === 'light' && normalizeTheme('neo') === 'neo' && normalizeTheme('x') === 'auto' && normalizeTheme(null) === 'auto' && normalizeTheme(42) === 'auto');
+check('default theme is auto and round-trips', s.theme === 'auto');
+db.saveSettings({ ...s, theme: 'neo' });
+check('theme round-trips through settings', db.getSettings(G).theme === 'neo');
+db.saveSettings({ ...db.getSettings(G), theme: 'auto' });
 db.saveSettings({ ...s, statsChannelId: 'chan9', weeklyDay: 5, weeklyHour: 18, timezone: 'Europe/Ljubljana', embedChannels: ['c1', 'c2'], challengeChannelId: 'ch9', challengeNudgeEnabled: false, challengeNudgeIdleHours: 12, challengeNudgeRepeatHours: 3, challengeNudgeText: 'Wake up {user}', lockInMinutes: 45 });
 const s2 = db.getSettings(G);
 check('settings roundtrip', s2.statsChannelId === 'chan9' && s2.weeklyDay === 5 && s2.weeklyHour === 18 && s2.timezone === 'Europe/Ljubljana' && s2.embedChannels.join() === 'c1,c2' && s2.challengeChannelId === 'ch9');
@@ -363,5 +368,20 @@ check('countMessages lone fromTs', db.countMessages(GB, 2000) === 2, `got ${db.c
 check('countMessages lone toTs', db.countMessages(GB, undefined, 2000) === 1, `got ${db.countMessages(GB, undefined, 2000)}`);
 check('countMessages both bounds', db.countMessages(GB, 1000, 3000) === 2, `got ${db.countMessages(GB, 1000, 3000)}`);
 check('countMessages no bounds', db.countMessages(GB) === 3, `got ${db.countMessages(GB)}`);
+
+section("theme migration");
+const oldThemePath = join(dir, 'old-theme.db');
+const oldThemeDb = new DatabaseSync(oldThemePath);
+oldThemeDb.exec(`CREATE TABLE settings (guild_id TEXT PRIMARY KEY, stats_channel_id TEXT, weekly_enabled INTEGER NOT NULL DEFAULT 1, weekly_day INTEGER NOT NULL DEFAULT 1, weekly_hour INTEGER NOT NULL DEFAULT 9, timezone TEXT NOT NULL DEFAULT 'UTC', embed_channels TEXT NOT NULL DEFAULT '[]', leveling_enabled INTEGER NOT NULL DEFAULT 1, levelup_channel_id TEXT, monthly_enabled INTEGER NOT NULL DEFAULT 1, challenge_channel_id TEXT, challenge_nudge_enabled INTEGER NOT NULL DEFAULT 1, challenge_nudge_idle_hours INTEGER NOT NULL DEFAULT 24, challenge_nudge_repeat_hours INTEGER NOT NULL DEFAULT 2, challenge_nudge_text TEXT NOT NULL DEFAULT '', lock_in_minutes INTEGER NOT NULL DEFAULT 30);
+INSERT INTO settings (guild_id) VALUES ('g1');`);
+oldThemeDb.close();
+const migratedThemeDb = new BotDatabase(oldThemePath);
+check('migration adds theme column; old settings rows default to auto', migratedThemeDb.getSettings('g1').theme === 'auto');
+migratedThemeDb.close();
+const themeCheckDb = new DatabaseSync(oldThemePath);
+const themeCol = (themeCheckDb.prepare('PRAGMA table_info(settings)').all() as { name: string }[]).some((c) => c.name === 'theme');
+const themeRow = themeCheckDb.prepare('SELECT theme FROM settings WHERE guild_id = ?').get('g1') as { theme: string };
+check('old DB settings table gains theme TEXT default auto', themeCol && themeRow.theme === 'auto');
+themeCheckDb.close();
 
 runChecks("db and stats");

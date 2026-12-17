@@ -7,6 +7,7 @@ import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { serve } from '@hono/node-server';
 import { ChannelType, PermissionFlagsBits, type Client, type ForumChannel, type SendableChannels } from 'discord.js';
 import type { BotDatabase, ChallengeFilter, ChallengeSort, DbMaintenanceAction, Settings, WebSessionRow } from '../db.js';
+import { normalizeTheme } from '../db.js';
 import { config } from '../config.js';
 import { currentWeekBounds, daySeries, lastWeekBounds, monthDaySeries, startOfDay, weekRangeLabel } from '../stats.js';
 import { deltaPercent, historyPeriod, historyPeriods, type HistoryKind } from '../history.js';
@@ -575,6 +576,7 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
       members,
       channelNames,
       xpByUser: db.getUserXpTotals(config.guildId),
+      theme: settings.theme,
       user: { id: session.userId, username: session.username, avatar: session.avatar },
     };
   };
@@ -689,7 +691,7 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
 
     return {
       kind, page, pages, pageSize: HISTORY_PAGE_SIZE, total, rows, selected, previous, next, current, deltas, busiestDay, topUsers, topChannels,
-      members, channelNames, days, heatmap, weekly, monthly, trend, timezone, user: { username: session.username, avatar: session.avatar }, deploy,
+      members, channelNames, days, heatmap, weekly, monthly, trend, timezone, theme: settings.theme, user: { username: session.username, avatar: session.avatar }, deploy,
     };
   };
 
@@ -700,6 +702,7 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
     const pageSize = parsePageSize(q.size);
     const pages = Math.max(1, Math.ceil(total / pageSize));
     const page = parsePage(q.page, pages);
+    const settings = db.getSettings(config.guildId);
     return {
       rows: db.recentLogs({ limit: pageSize, offset: (page - 1) * pageSize, level, tag }),
       tags: db.logTags(),
@@ -709,7 +712,8 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
       pages,
       pageSize,
       total,
-      timezone: db.getSettings(config.guildId).timezone,
+      timezone: settings.timezone,
+      theme: settings.theme,
       user: { username: session.username, avatar: session.avatar },
       deploy,
     };
@@ -734,6 +738,7 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
       pages,
       pageSize,
       total,
+      theme: db.getSettings(config.guildId).theme,
       user: { username: session.username, avatar: session.avatar },
       deploy,
     };
@@ -757,7 +762,8 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
       const name = guild?.members.cache.get(id)?.displayName ?? client.users.cache.get(id)?.displayName;
       if (name) members[id] = name;
     }
-    return { queuePositions: Object.fromEntries(sortQueue(db.listBuildJobsByStatus(['queued'])).map((j, i) => [j.id, i + 1])), jobs, totals, chatTotals, chats, page, pages, pageSize, chatPage, chatPages, chatPageSize, guildId: config.guildId, timezone: db.getSettings(config.guildId).timezone, members, user: { username: session.username, avatar: session.avatar }, deploy };
+    const settings = db.getSettings(config.guildId);
+    return { queuePositions: Object.fromEntries(sortQueue(db.listBuildJobsByStatus(['queued'])).map((j, i) => [j.id, i + 1])), jobs, totals, chatTotals, chats, page, pages, pageSize, chatPage, chatPages, chatPageSize, guildId: config.guildId, timezone: settings.timezone, theme: settings.theme, members, user: { username: session.username, avatar: session.avatar }, deploy };
   };
 
   const SESSION_ID_RE = /^ses_[A-Za-z0-9]+$/;
@@ -787,7 +793,8 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
         error = `Could not load the transcript from the agent server: ${reason}`;
       }
     }
-    return { sessionId: id, owner, entries, olderCursor, cursor, error, guildId: config.guildId, timezone: db.getSettings(config.guildId).timezone, members, user: { username: session.username, avatar: session.avatar }, deploy };
+    const settings = db.getSettings(config.guildId);
+    return { sessionId: id, owner, entries, olderCursor, cursor, error, guildId: config.guildId, timezone: settings.timezone, theme: settings.theme, members, user: { username: session.username, avatar: session.avatar }, deploy };
   };
 
   app.get('/dashboard', requireAdmin, async (c) => {
@@ -872,6 +879,7 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
       .listChallenges(config.guildId, { status, sort, limit: pageSize, offset: (page - 1) * pageSize, now })
       .map((challenge) => ({ challenge, status: challengeStatus(challenge, now), joined: db.challengeParticipantCount(challenge.id) }));
     const guild = client.guilds.cache.get(config.guildId);
+    const settings = db.getSettings(config.guildId);
     return {
       wizard: { step: 1, draft: emptyDraft(now), errors: [] },
       list,
@@ -885,8 +893,9 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
       ...challengeNames(),
       activityNames: db.activityNames(config.guildId, '', 100),
       canManageRoles: guild?.members.me?.permissions.has(PermissionFlagsBits.ManageRoles) ?? false,
-      timezone: db.getSettings(config.guildId).timezone,
-      challengeChannelId: db.getSettings(config.guildId).challengeChannelId,
+      timezone: settings.timezone,
+      theme: settings.theme,
+      challengeChannelId: settings.challengeChannelId,
       flash: challengeFlash(q),
       user: { username: session.username, avatar: session.avatar },
       deploy,
@@ -957,6 +966,7 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
       };
     }
     const guild = client.guilds.cache.get(config.guildId);
+    const settings = db.getSettings(config.guildId);
     return {
       challenge,
       status: challengeStatus(challenge, now),
@@ -968,7 +978,8 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
       charts,
       entries: { rows: entryRows, page: entryPage, pages: entryPages, pageSize, total: entryTotal, flaggedOnly },
       events: { rows: db.challengeEvents(challenge.id, pageSize, (eventPage - 1) * pageSize), page: eventPage, pages: eventPages, pageSize, total: eventTotal },
-      timezone: db.getSettings(config.guildId).timezone,
+      timezone: settings.timezone,
+      theme: settings.theme,
       roles: listRoles(),
       channelName: guild?.channels.cache.get(challenge.channelId)?.name ?? challenge.channelId,
       createdByName: guild?.members.cache.get(challenge.createdBy)?.displayName ?? challenge.createdBy,
@@ -988,8 +999,10 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
     const colorSettings = db.getColorSettings(config.guildId);
     const colorRoles = db.getColorRoles(config.guildId);
     const guild = client.guilds.cache.get(config.guildId);
+    const settings = db.getSettings(config.guildId);
     return {
-      settings: db.getSettings(config.guildId),
+      settings,
+      theme: settings.theme,
       channels: listChannels(),
       challengeChannels: listChallengeChannels(),
       user: { username: session.username, avatar: session.avatar },
@@ -1591,6 +1604,7 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
       challengeNudgeRepeatHours: 'challengeNudgeRepeatHours' in form ? num(form.challengeNudgeRepeatHours, current.challengeNudgeRepeatHours, 1, 24) : current.challengeNudgeRepeatHours,
       challengeNudgeText: 'challengeNudgeText' in form ? parseNudgeText(str(form.challengeNudgeText)) : current.challengeNudgeText,
       lockInMinutes: 'lockMinutes' in form ? clampLockMinutes(str(form.lockMinutes), current.lockInMinutes) : current.lockInMinutes,
+      theme: 'theme' in form ? normalizeTheme(form.theme) : current.theme,
     };
     db.saveSettings(next);
     console.log(`[web] settings updated by ${c.get('session').username}`);

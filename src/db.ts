@@ -6,6 +6,13 @@ import { localParts, zonedToUtcMs } from './stats.js';
 import { ALL_STORES, type FreeSettings, type Store } from './freegames/types.js';
 import { isChallengeAggregation, isManualMetric, type ChallengeAggregation, type ChallengeMetric } from './challenges/types.js';
 
+export const THEMES = ['auto', 'dark', 'light', 'neo'] as const;
+export type Theme = (typeof THEMES)[number];
+
+export function normalizeTheme(v: unknown): Theme {
+  return typeof v === 'string' && (THEMES as readonly string[]).includes(v) ? (v as Theme) : 'auto';
+}
+
 export interface Settings {
   guildId: string;
   statsChannelId: string | null;
@@ -27,6 +34,8 @@ export interface Settings {
   challengeNudgeText: string;
   /** Default duration of /lock-in when the command gets no explicit time. */
   lockInMinutes: number;
+  /** Dashboard colour theme. */
+  theme: Theme;
 }
 
 export interface MessageActivityRow {
@@ -274,7 +283,8 @@ CREATE TABLE IF NOT EXISTS settings (
   challenge_nudge_idle_hours INTEGER NOT NULL DEFAULT 24,
   challenge_nudge_repeat_hours INTEGER NOT NULL DEFAULT 2,
   challenge_nudge_text TEXT NOT NULL DEFAULT '',
-  lock_in_minutes INTEGER NOT NULL DEFAULT 30
+  lock_in_minutes INTEGER NOT NULL DEFAULT 30,
+  theme TEXT NOT NULL DEFAULT 'auto'
 );
 
 CREATE TABLE IF NOT EXISTS message_edits (
@@ -992,6 +1002,7 @@ const DEFAULT_SETTINGS: Omit<Settings, 'guildId'> = {
   challengeNudgeRepeatHours: 2,
   challengeNudgeText: '',
   lockInMinutes: 30,
+  theme: 'auto',
 };
 
 export interface DbTableStats {
@@ -1086,6 +1097,9 @@ export class BotDatabase {
     }
     if (!settingsCols.some((c) => c.name === 'lock_in_minutes')) {
       this.db.exec('ALTER TABLE settings ADD COLUMN lock_in_minutes INTEGER NOT NULL DEFAULT 30');
+    }
+    if (!settingsCols.some((c) => c.name === 'theme')) {
+      this.db.exec(`ALTER TABLE settings ADD COLUMN theme TEXT NOT NULL DEFAULT 'auto'`);
     }
     // Migration for messages recorded before word counts existed (old rows stay NULL).
     const messageCols = this.db.prepare('PRAGMA table_info(messages)').all() as { name: string }[];
@@ -1984,6 +1998,7 @@ export class BotDatabase {
           challenge_nudge_repeat_hours: number;
           challenge_nudge_text: string;
           lock_in_minutes: number;
+          theme: string;
         }
       | undefined;
     if (!row) return { guildId, ...DEFAULT_SETTINGS };
@@ -2004,13 +2019,14 @@ export class BotDatabase {
       challengeNudgeRepeatHours: row.challenge_nudge_repeat_hours,
       challengeNudgeText: row.challenge_nudge_text ?? '',
       lockInMinutes: row.lock_in_minutes ?? 30,
+      theme: normalizeTheme(row.theme),
     };
   }
 
   saveSettings(s: Settings): void {
     this.db
-      .prepare(`INSERT INTO settings (guild_id, stats_channel_id, weekly_enabled, weekly_day, weekly_hour, timezone, embed_channels, leveling_enabled, levelup_channel_id, monthly_enabled, challenge_channel_id, challenge_nudge_enabled, challenge_nudge_idle_hours, challenge_nudge_repeat_hours, challenge_nudge_text, lock_in_minutes)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      .prepare(`INSERT INTO settings (guild_id, stats_channel_id, weekly_enabled, weekly_day, weekly_hour, timezone, embed_channels, leveling_enabled, levelup_channel_id, monthly_enabled, challenge_channel_id, challenge_nudge_enabled, challenge_nudge_idle_hours, challenge_nudge_repeat_hours, challenge_nudge_text, lock_in_minutes, theme)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(guild_id) DO UPDATE SET
                   stats_channel_id = excluded.stats_channel_id,
                   weekly_enabled = excluded.weekly_enabled,
@@ -2026,7 +2042,8 @@ export class BotDatabase {
                   challenge_nudge_idle_hours = excluded.challenge_nudge_idle_hours,
                   challenge_nudge_repeat_hours = excluded.challenge_nudge_repeat_hours,
                   challenge_nudge_text = excluded.challenge_nudge_text,
-                  lock_in_minutes = excluded.lock_in_minutes`)
+                  lock_in_minutes = excluded.lock_in_minutes,
+                  theme = excluded.theme`)
       .run(
         s.guildId,
         s.statsChannelId,
@@ -2044,6 +2061,7 @@ export class BotDatabase {
         s.challengeNudgeRepeatHours,
         s.challengeNudgeText,
         s.lockInMinutes,
+        s.theme,
       );
   }
 
