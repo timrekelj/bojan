@@ -384,7 +384,7 @@ async function handleMessageXp(message: Message, db: BotDatabase, levelupChannel
   const guildId = message.guildId;
   if (!guildId) return;
   const award = awardMessageXp(db, guildId, message.author.id, Date.now(), timeZone);
-  if (!award.leveledUp || !levelupChannelId) return;
+  if (!award || !award.leveledUp || !levelupChannelId) return;
   await announceLevelUp(message.client, guildId, levelupChannelId, {
     userId: message.author.id,
     username: message.member?.displayName ?? message.author.displayName,

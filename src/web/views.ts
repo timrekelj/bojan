@@ -1779,9 +1779,9 @@ function generalForm(d: SettingsPageData): string {
     <section class="card" id="embeds" aria-labelledby="h-embedset"><div class="card-head"><h2 id="h-embedset">Link embeds</h2><span class="sub">${fmt(s.embedChannels.length)} of ${fmt(d.channels.length)} channels</span></div><p class="card-sub">Social links posted in the selected channels are converted to rich embeds.</p>
       <div class="rows">${d.channels.length === 0 ? '<div class="row block"><p class="muted">No text channels found.</p></div>' : chipRow('embedChannelsLbl', 'Channels', '', embedChips, d.channels.length > 40)}</div>
     </section>
-    <section class="card" id="leveling" aria-labelledby="h-leveling"><div class="card-head"><h2 id="h-leveling">Leveling</h2></div><p class="card-sub">Members earn a random 5–10 XP per message (no cooldown). Every reaction a message receives earns its author 10 XP, self-reactions excluded. Each level needs more XP than the last. On Saturdays and Sundays (guild time zone) everything doubles: 10–20 XP per message and 20 XP per reaction.</p>
+    <section class="card" id="leveling" aria-labelledby="h-leveling"><div class="card-head"><h2 id="h-leveling">Leveling</h2></div><p class="card-sub">Members earn a random 5–10 XP per message (60s cooldown per member). Every reaction a message receives earns its author 10 XP, self-reactions excluded. Voice time pays 10 XP per 10 minutes for the first hour, then +5 XP per 10 minutes every additional 30 minutes. Each level needs more XP than the last. On Saturdays and Sundays (guild time zone) everything doubles.</p>
       <div class="rows">
-        ${toggleRow('levelingEnabled', s.levelingEnabled, 'Award XP for messages and reactions', 'XP is stored permanently per member.')}
+        ${toggleRow('levelingEnabled', s.levelingEnabled, 'Award XP for messages, reactions and voice', 'XP is stored permanently per member.')}
         ${row({ id: 'levelupChannel', label: 'Level-up announcements', help: 'Where level-ups are posted (e.g. #bot-testing). Silent = track XP without announcing.', control: selectEl('levelupChannel', 'levelupChannel', `<option value="">— silent —</option>${chanOpts(s.levelupChannelId)}`) })}
       </div>
     </section>

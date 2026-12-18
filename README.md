@@ -27,15 +27,16 @@ database (`node:sqlite` — no native dependencies, requires Node >= 22.5).
   starts (counted from startup). `/stats` shows total time in voice, "in voice
   now" and the member's top voice channels.
 - **MEE6-style leveling** — every eligible (non-bot, non-webhook) message
-  earns a random 5–10 XP (no cooldown), and every reaction a message receives
-  also earns its author 10 XP (self-reactions excluded); the totals are
-  stored permanently in the `user_xp` table. Each level needs more XP
+  can earn a random 5–10 XP (60s cooldown per member), and every reaction a
+  message receives also earns its author 10 XP (self-reactions excluded); the
+  totals are stored permanently in the `user_xp` table. Each level needs more XP
   than the last (level 1 at 100 XP, 2 at 300, 3 at 600, …), and on a
   level-up the bot posts a Components V2 card (no ping) to the configured
   channel. On by default; the channel is picked in the **dashboard**
   (settings section) — until one is set, XP is tracked silently. Members in
-  voice also earn 10 XP for every 10 minutes there (AFK channel excluded, and
-  only while at least 2 non-bot members are in the channel).
+  voice earn 10 XP per 10 minutes for the first hour, then +5 XP per 10
+  minutes every additional 30 minutes (AFK channel excluded, and only while at
+  least 2 non-bot members are in the channel).
   XP is not retroactive by itself, but admins can run the one-time
   `/backfill xp` to grant 10 XP for every already-recorded message.
 - **Name-colour roles** — the roles are made by hand; in the dashboard you
