@@ -360,8 +360,9 @@ export function humansPerChannel(states: Iterable<{ channelId: string | null; bo
 }
 
 /**
- * Award voice XP once a minute: every still-open voice session gets 10 XP per
- * newly completed 10-minute block. Sessions in the AFK channel, of bots, or
+ * Award voice XP once a minute: every still-open voice session gets progressive
+ * XP per newly completed 10-minute block (10 XP for the first hour, then +5 XP
+ * every 30 minutes). Sessions in the AFK channel, of bots, or
  * that no longer match the live voice state are skipped, and nothing accrues
  * while leveling is disabled. XP only accrues while at least 2 non-bot members
  * (VOICE_XP_MIN_MEMBERS) are in the channel; solo blocks are skipped without XP.

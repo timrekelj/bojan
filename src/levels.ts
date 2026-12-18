@@ -8,6 +8,9 @@ import { NO_MENTIONS } from './discord.js';
 export const XP_MIN = 5;
 export const XP_MAX = 10;
 
+/** Minimum time between message XP awards for one member. */
+export const MESSAGE_XP_COOLDOWN_MS = 60_000;
+
 /** XP granted per already-recorded message by the one-time `/backfill xp`. */
 export const XP_BACKFILL_PER_MESSAGE = 10;
 
@@ -154,17 +157,19 @@ export interface XpAwardResult {
 }
 
 /**
- * Award a random 5–10 XP (10–20 on weekends) for one eligible message; there is
- * no cooldown, so every message earns. `timeZone` selects the guild-local
- * weekend; null disables the weekend bonus. XP is stored permanently in the
- * `user_xp` table.
+ * Award a random 5–10 XP (10–20 on weekends) for one eligible message. Each
+ * member can earn at most once per `MESSAGE_XP_COOLDOWN_MS` (per guild);
+ * returns null while still on cooldown. Reactions, voice and backfill never
+ * touch the message cooldown. `timeZone` selects the guild-local weekend; null
+ * disables the weekend bonus. XP is stored permanently in the `user_xp` table.
  */
-export function awardMessageXp(db: BotDatabase, guildId: string, userId: string, ts: number, timeZone: string | null = null): XpAwardResult {
+export function awardMessageXp(db: BotDatabase, guildId: string, userId: string, ts: number, timeZone: string | null = null): XpAwardResult | null {
   const row = db.getUserXp(guildId, userId);
+  if (row && row.lastMessageXpAt > 0 && ts - row.lastMessageXpAt < MESSAGE_XP_COOLDOWN_MS) return null;
   const before = levelFromXp(row?.xp ?? 0);
   const multiplier = timeZone ? weekendXpMultiplier(timeZone, ts) : 1;
   const xpGained = rollXp(Math.random, multiplier);
-  const xp = db.addUserXp(guildId, userId, xpGained, ts);
+  const xp = db.addMessageXp(guildId, userId, xpGained, ts);
   const newLevel = levelFromXp(xp);
   return { xpGained, xp, newLevel, leveledUp: newLevel > before };
 }
@@ -196,8 +201,14 @@ export function awardReactionXp(db: BotDatabase, guildId: string, userId: string
 
 /** Length of one voice XP block. */
 export const VOICE_XP_BLOCK_MS = 600_000;
-/** XP granted per completed voice block. */
+/** Base XP granted per completed voice block. */
 export const VOICE_XP_PER_BLOCK = 10;
+/** Extra XP added each time the voice XP tier rises. */
+export const VOICE_XP_STEP = 5;
+/** Blocks per extra voice XP tier above the base hours. */
+export const VOICE_XP_STEP_BLOCKS = 3;
+/** Voice blocks that keep the base XP rate (first hour). */
+export const VOICE_XP_BASE_BLOCKS = 6;
 /** XP awarded per reaction on a member's message. */
 export const REACTION_XP = 10;
 /** A channel needs at least this many non-bot members for voice XP to accrue. */
@@ -214,9 +225,28 @@ export function voiceXpBlocks(elapsedMs: number): number {
 }
 
 /**
- * Award 10 XP for every newly completed voice block of one open session.
- * Returns null when no block has completed since the last award, so the
- * ticker can call it freely; XP is stored permanently in `user_xp`.
+ * XP paid for one voice block (1-based index). Blocks 1–6 pay 10 XP, then
+ * every 3 blocks add 5 XP: 7–9 = 15, 10–12 = 20, 13–15 = 25, …
+ */
+export function voiceXpPerBlock(blockIndex: number): number {
+  if (blockIndex <= 0) return 0;
+  if (blockIndex <= VOICE_XP_BASE_BLOCKS) return VOICE_XP_PER_BLOCK;
+  const tiers = Math.ceil((blockIndex - VOICE_XP_BASE_BLOCKS) / VOICE_XP_STEP_BLOCKS);
+  return VOICE_XP_PER_BLOCK + VOICE_XP_STEP * tiers;
+}
+
+/** Total voice XP for blocks `fromBlock + 1` through `toBlock` inclusive. */
+export function voiceXpForBlocks(fromBlock: number, toBlock: number): number {
+  if (toBlock <= fromBlock) return 0;
+  let total = 0;
+  for (let b = Math.max(1, fromBlock + 1); b <= toBlock; b++) total += voiceXpPerBlock(b);
+  return total;
+}
+
+/**
+ * Award progressive XP for every newly completed voice block of one open
+ * session. Returns null when no block has completed since the last award, so
+ * the ticker can call it freely; XP is stored permanently in `user_xp`.
  * When `eligible` is false (too few non-bot members in the channel), completed
  * blocks are skipped without XP, so solo time is never banked.
  */
@@ -235,7 +265,7 @@ export function awardVoiceXp(
     db.skipVoiceXpBlocks(row.id, blocks);
     return null;
   }
-  const xpGained = delta * VOICE_XP_PER_BLOCK;
+  const xpGained = voiceXpForBlocks(row.awardedBlocks, blocks);
   const xp = db.awardVoiceXp(guildId, userId, row.id, blocks, xpGained, now);
   const newLevel = levelFromXp(xp);
   const leveledUp = newLevel > levelFromXp(xp - xpGained);

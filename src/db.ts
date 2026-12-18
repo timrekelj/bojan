@@ -89,6 +89,7 @@ export interface UserStats {
 export interface UserXp {
   xp: number;
   lastXpAt: number; // 0 = XP was never awarded
+  lastMessageXpAt: number; // 0 = message XP was never awarded (cooldown cursor)
 }
 
 export interface EmbedLogRow {
@@ -305,6 +306,7 @@ CREATE TABLE IF NOT EXISTS user_xp (
   user_id TEXT NOT NULL,
   xp INTEGER NOT NULL DEFAULT 0,
   last_xp_at INTEGER NOT NULL DEFAULT 0,
+  last_message_xp_at INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (guild_id, user_id)
 );
 
@@ -1076,6 +1078,10 @@ export class BotDatabase {
     }
     if (!settingsCols.some((c) => c.name === 'levelup_channel_id')) {
       this.db.exec('ALTER TABLE settings ADD COLUMN levelup_channel_id TEXT');
+    }
+    const userXpCols = this.db.prepare('PRAGMA table_info(user_xp)').all() as { name: string }[];
+    if (!userXpCols.some((c) => c.name === 'last_message_xp_at')) {
+      this.db.exec('ALTER TABLE user_xp ADD COLUMN last_message_xp_at INTEGER NOT NULL DEFAULT 0');
     }
     if (!settingsCols.some((c) => c.name === 'monthly_enabled')) {
       this.db.exec('ALTER TABLE settings ADD COLUMN monthly_enabled INTEGER NOT NULL DEFAULT 1');
@@ -1933,17 +1939,27 @@ export class BotDatabase {
   /** A member's permanent XP total; null when they have never earned XP. */
   getUserXp(guildId: string, userId: string): UserXp | null {
     const row = this.db
-      .prepare('SELECT xp, last_xp_at AS lastXpAt FROM user_xp WHERE guild_id = ? AND user_id = ?')
+      .prepare('SELECT xp, last_xp_at AS lastXpAt, last_message_xp_at AS lastMessageXpAt FROM user_xp WHERE guild_id = ? AND user_id = ?')
       .get(guildId, userId) as UserXp | undefined;
     return row ?? null;
   }
 
-  /** Add XP to a member (creating their row); returns the new total. */
+  /** Add XP to a member without touching the message cooldown (reactions). */
   addUserXp(guildId: string, userId: string, amount: number, ts: number): number {
     this.db
       .prepare(`INSERT INTO user_xp (guild_id, user_id, xp, last_xp_at) VALUES (?, ?, ?, ?)
                 ON CONFLICT(guild_id, user_id) DO UPDATE SET xp = xp + excluded.xp, last_xp_at = excluded.last_xp_at`)
       .run(guildId, userId, amount, ts);
+    const row = this.db.prepare('SELECT xp FROM user_xp WHERE guild_id = ? AND user_id = ?').get(guildId, userId) as { xp: number };
+    return row.xp;
+  }
+
+  /** Add message XP and record the cooldown timestamp; returns the new total. */
+  addMessageXp(guildId: string, userId: string, amount: number, ts: number): number {
+    this.db
+      .prepare(`INSERT INTO user_xp (guild_id, user_id, xp, last_xp_at, last_message_xp_at) VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(guild_id, user_id) DO UPDATE SET xp = xp + excluded.xp, last_xp_at = excluded.last_xp_at, last_message_xp_at = excluded.last_message_xp_at`)
+      .run(guildId, userId, amount, ts, ts);
     const row = this.db.prepare('SELECT xp FROM user_xp WHERE guild_id = ? AND user_id = ?').get(guildId, userId) as { xp: number };
     return row.xp;
   }

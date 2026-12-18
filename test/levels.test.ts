@@ -3,7 +3,7 @@ import { MessageFlags } from 'discord.js';
 import { humansPerChannel } from '../src/scheduler.js';
 import { join } from 'node:path';
 import { BotDatabase } from '../src/db.js';
-import { awardMessageXp, awardReactionXp, awardVoiceXp, buildLevelUpMessage, levelFromXp, levelProgress, levelTag, reactionXpTarget, STEAM_LEVEL_OUTLINES, STEAM_LEVEL_SHAPES, steamLevelColors, steamLevelOutline, steamLevelShape, levelUpText, REACTION_XP, rollXp, totalXpForLevel, voiceXpBlocks, voiceXpEligible, VOICE_XP_BLOCK_MS, weekendXpMultiplier } from '../src/levels.js';
+import { awardMessageXp, awardReactionXp, awardVoiceXp, buildLevelUpMessage, levelFromXp, levelProgress, levelTag, MESSAGE_XP_COOLDOWN_MS, reactionXpTarget, STEAM_LEVEL_OUTLINES, STEAM_LEVEL_SHAPES, steamLevelColors, steamLevelOutline, steamLevelShape, levelUpText, REACTION_XP, rollXp, totalXpForLevel, voiceXpBlocks, voiceXpEligible, voiceXpForBlocks, voiceXpPerBlock, VOICE_XP_BLOCK_MS, weekendXpMultiplier } from '../src/levels.js';
 import { levelBadge } from '../src/web/views.js';
 
 const now = Date.now();
@@ -95,22 +95,48 @@ check(
   levelBadge(1050),
 );
 const x1 = awardMessageXp(db, G, 'gamer', now);
-check('first message earns 5-10 xp', x1.xpGained >= 5 && x1.xpGained <= 10 && x1.xp === x1.xpGained && x1.newLevel === 0 && !x1.leveledUp, JSON.stringify(x1));
+check('first message earns 5-10 xp', x1 !== null && x1.xpGained >= 5 && x1.xpGained <= 10 && x1.xp === x1.xpGained && x1.newLevel === 0 && !x1.leveledUp, JSON.stringify(x1));
 check('no xp row for a stranger', db.getUserXp(G, 'stranger') === null);
-const x2 = awardMessageXp(db, G, 'gamer', now + 5_000);
-check('back-to-back messages both earn xp (no cooldown)', x2.xpGained >= 5 && x2.xpGained <= 10 && x2.xp === x1.xp + x2.xpGained && !x2.leveledUp, JSON.stringify({ x1, x2 }));
-const x3 = awardMessageXp(db, G, 'gamer', now + 6_000);
-check('xp accrues across messages', x3.xp === x2.xp + x3.xpGained && !x3.leveledUp, JSON.stringify({ x2, x3 }));
+const xEarly = awardMessageXp(db, G, 'gamer', now + MESSAGE_XP_COOLDOWN_MS - 1);
+check('message xp returns null inside the 60s cooldown', xEarly === null, JSON.stringify(xEarly));
+const x2 = awardMessageXp(db, G, 'gamer', now + MESSAGE_XP_COOLDOWN_MS);
+check('back-to-back messages earn xp again at exactly 60s', x2 !== null && x2.xpGained >= 5 && x2.xpGained <= 10 && x2.xp === x1!.xp + x2.xpGained && !x2.leveledUp, JSON.stringify({ x1, x2 }));
+const x3 = awardMessageXp(db, G, 'gamer', now + 2 * MESSAGE_XP_COOLDOWN_MS);
+check('xp accrues across messages', x3 !== null && x3.xp === x2!.xp + x3.xpGained && !x3.leveledUp, JSON.stringify({ x2, x3 }));
 // 95 xp is exactly one roll (5-10) short of level 1 (100 xp)
 db.addUserXp(G, 'speedrunner', 95, now);
 const up = awardMessageXp(db, G, 'speedrunner', now + 7_000);
-check('level-up detected at the crossing', up.leveledUp && up.newLevel === 1 && up.xp >= 100 && up.xp <= 105, JSON.stringify(up));
-const up2 = awardMessageXp(db, G, 'speedrunner', now + 8_000);
-check('no level-up without a crossing', !up2.leveledUp && up2.newLevel === 1, JSON.stringify(up2));
+check('level-up detected at the crossing', up !== null && up.leveledUp && up.newLevel === 1 && up.xp >= 100 && up.xp <= 105, JSON.stringify(up));
+const up2 = awardMessageXp(db, G, 'speedrunner', now + 67_000);
+check('no level-up without a crossing', up2 !== null && !up2.leveledUp && up2.newLevel === 1, JSON.stringify(up2));
+// message cooldown is per member: one user on cooldown does not block another
+const otherUser = awardMessageXp(db, G, 'otherMsgUser', now + 7_000);
+check('message cooldown is isolated per member', otherUser !== null && otherUser.xpGained >= 5, JSON.stringify(otherUser));
+// reactions and voice awards do not consume or reset the message cooldown
+const cdFirst = awardMessageXp(db, G, 'cooldownMixed', now);
+awardReactionXp(db, G, 'cooldownMixed', now + 20_000);
+db.recordVoiceState(G, 'cooldownMixed', 'vcCd', now - VOICE_XP_BLOCK_MS);
+const cdVoiceRow = db.openVoiceSessions(G).find((r) => r.userId === 'cooldownMixed');
+const cdVoice = cdVoiceRow ? awardVoiceXp(db, G, 'cooldownMixed', cdVoiceRow, now + 30_000) : null;
+const cdMid = awardMessageXp(db, G, 'cooldownMixed', now + 40_000);
+check(
+  'reaction and voice xp between messages do not reset the message cooldown',
+  cdFirst !== null && cdVoice !== null && cdVoice.xpGained === 10 && cdMid === null,
+  JSON.stringify({ cdFirst, cdVoice, cdMid }),
+);
+const cdAfter = awardMessageXp(db, G, 'cooldownMixed', now + 60_000);
+check('message xp resumes 60s after the last message award', cdAfter !== null && cdAfter.xp === (cdFirst?.xp ?? 0) + 10 + 10 + cdAfter.xpGained, JSON.stringify({ cdFirst, cdAfter }));
+// backfill grants XP without consuming the message cooldown
+const BF_G = `${G}-backfill`;
+db.recordMessage(BF_G, 'c1', 'bfUser', now, 'bfm1');
+db.backfillMessageXp(BF_G, now);
+check('backfill does not set the message cooldown', db.getUserXp(BF_G, 'bfUser')?.lastMessageXpAt === 0, JSON.stringify(db.getUserXp(BF_G, 'bfUser')));
+const bfMsg = awardMessageXp(db, BF_G, 'bfUser', now);
+check('backfilled member can still earn message xp right away', bfMsg !== null && bfMsg.xpGained >= 5, JSON.stringify(bfMsg));
 const xpTotals = db.getUserXpTotals(G);
 check(
   'xp totals map matches per-user rows',
-  xpTotals.gamer === db.getUserXp(G, 'gamer')?.xp && xpTotals.speedrunner === db.getUserXp(G, 'speedrunner')?.xp && xpTotals.stranger === undefined && Object.keys(xpTotals).length === 2,
+  xpTotals.gamer === db.getUserXp(G, 'gamer')?.xp && xpTotals.speedrunner === db.getUserXp(G, 'speedrunner')?.xp && xpTotals.cooldownMixed === db.getUserXp(G, 'cooldownMixed')?.xp && xpTotals.stranger === undefined && Object.keys(xpTotals).length === 4,
   JSON.stringify(xpTotals),
 );
 db.saveSettings({ ...db.getSettings(G), levelingEnabled: false, levelupChannelId: 'chan-lvl' });
@@ -157,7 +183,7 @@ const rMixed = awardReactionXp(db, G, 'mixed', now + 5_000);
 const mMixed = awardMessageXp(db, G, 'mixed', now + 5_001);
 check(
   'a react no longer blocks message xp',
-  rMixed.xpGained === 10 && mMixed.xpGained >= 5 && mMixed.xp === rMixed.xp + mMixed.xpGained,
+  rMixed.xpGained === 10 && mMixed !== null && mMixed.xpGained >= 5 && mMixed.xp === rMixed.xp + mMixed.xpGained,
   JSON.stringify({ rMixed, mMixed }),
 );
 section("weekend double XP (Sat/Sun in the guild time zone)");
@@ -171,11 +197,11 @@ check(
 );
 check('doubled xp roll spans 10-20', rollXp(() => 0, 2) === 10 && rollXp(() => 0.999, 2) === 20);
 const wSat = awardMessageXp(db, G, 'weekendMsg', SAT_TS, 'UTC');
-check('weekend message earns 10-20 xp', wSat.xpGained >= 10 && wSat.xpGained <= 20, JSON.stringify(wSat));
-const wSat2 = awardMessageXp(db, G, 'weekendMsg', SAT_TS + 5_000, 'UTC');
-check('back-to-back weekend messages both earn xp', wSat2.xpGained >= 10 && wSat2.xpGained <= 20 && wSat2.xp === wSat.xp + wSat2.xpGained, JSON.stringify({ wSat, wSat2 }));
+check('weekend message earns 10-20 xp', wSat !== null && wSat.xpGained >= 10 && wSat.xpGained <= 20, JSON.stringify(wSat));
+const wSat2 = awardMessageXp(db, G, 'weekendMsg', SAT_TS + 60_000, 'UTC');
+check('back-to-back weekend messages both earn xp after 60s', wSat2 !== null && wSat2.xpGained >= 10 && wSat2.xpGained <= 20 && wSat2.xp === (wSat?.xp ?? 0) + wSat2.xpGained, JSON.stringify({ wSat, wSat2 }));
 const wMon = awardMessageXp(db, G, 'weekdayMsg', MON_TS, 'UTC');
-check('weekday message still earns 5-10 xp', wMon.xpGained >= 5 && wMon.xpGained <= 10, JSON.stringify(wMon));
+check('weekday message still earns 5-10 xp', wMon !== null && wMon.xpGained >= 5 && wMon.xpGained <= 10, JSON.stringify(wMon));
 db.addUserXp(G, 'weekendReact', 3, SAT_TS);
 const wReact = awardReactionXp(db, G, 'weekendReact', SAT_TS, 'UTC');
 check('weekend reaction xp is doubled', wReact.xpGained === 20 && wReact.xp === 23, JSON.stringify(wReact));
@@ -186,8 +212,26 @@ const wReact3 = awardReactionXp(db, G, 'weekendReact3', SUN_TS, 'UTC');
 check('weekend reaction earns 20 xp regardless of level', wReact3.xpGained === 20, JSON.stringify(wReact3));
 
 
-section("voice XP (10 xp per 10 min in voice)");
+section("voice XP (progressive: 10 xp per 10 min, +5 xp each extra 30 min after the first hour)");
 check('voice xp blocks: partial blocks are dropped', voiceXpBlocks(0) === 0 && voiceXpBlocks(599_999) === 0 && voiceXpBlocks(VOICE_XP_BLOCK_MS) === 1 && voiceXpBlocks(1_800_000) === 3);
+check(
+  'voice xp per block tiers: 10 for blocks 1-6, then +5 every 3 blocks',
+  voiceXpPerBlock(0) === 0 &&
+    voiceXpPerBlock(1) === 10 &&
+    voiceXpPerBlock(6) === 10 &&
+    voiceXpPerBlock(7) === 15 &&
+    voiceXpPerBlock(9) === 15 &&
+    voiceXpPerBlock(10) === 20 &&
+    voiceXpPerBlock(12) === 20 &&
+    voiceXpPerBlock(13) === 25 &&
+    voiceXpPerBlock(15) === 25,
+  [0, 1, 6, 7, 9, 10, 12, 13, 15].map(voiceXpPerBlock).join(','),
+);
+check(
+  'voice xp for block ranges sums each tier',
+  voiceXpForBlocks(0, 6) === 60 && voiceXpForBlocks(6, 10) === 65 && voiceXpForBlocks(7, 7) === 0 && voiceXpForBlocks(5, 3) === 0,
+  `${voiceXpForBlocks(0, 6)} ${voiceXpForBlocks(6, 10)}`,
+);
 db.recordVoiceState(G, 'voiceGuy', 'vc1', now);
 const voiceOpen = db.openVoiceSessions(G).find((r) => r.userId === 'voiceGuy');
 check('voice session starts with no awarded blocks', voiceOpen !== undefined && voiceOpen.channelId === 'vc1' && voiceOpen.awardedBlocks === 0, JSON.stringify(voiceOpen));
@@ -235,5 +279,19 @@ const soloOpen3 = db.openVoiceSessions(G).find((r) => r.userId === 'voiceSolo');
 check('an eligible block is recorded once', soloOpen3 !== undefined && soloOpen3.awardedBlocks === 2 && awardVoiceXp(db, G, 'voiceSolo', soloOpen3, now + 1_200_000) === null);
 db.recordVoiceState(G, 'voiceGuy', null, now + 2_000_000);
 check('closed voice session drops out of the ticker', !db.openVoiceSessions(G).some((r) => r.userId === 'voiceGuy'));
+// progressive voice XP across the first hour and the next tier
+const HOUR_MS = 6 * VOICE_XP_BLOCK_MS;
+db.recordVoiceState(G, 'voiceTier', 'vc1', now);
+const tierRow = db.openVoiceSessions(G).find((r) => r.userId === 'voiceTier');
+const tierHour = tierRow ? awardVoiceXp(db, G, 'voiceTier', tierRow, now + HOUR_MS) : null;
+check('first 6 voice blocks pay 60 xp', tierHour !== null && tierHour.xpGained === 60 && tierHour.xp === 60, JSON.stringify(tierHour));
+const tierRow2 = db.openVoiceSessions(G).find((r) => r.userId === 'voiceTier');
+const tierNext = tierRow2 ? awardVoiceXp(db, G, 'voiceTier', tierRow2, now + HOUR_MS + VOICE_XP_BLOCK_MS) : null;
+check('block 7 pays 15 xp', tierNext !== null && tierNext.xpGained === 15 && tierNext.xp === 75, JSON.stringify(tierNext));
+// one late catch-up spanning a tier boundary sums both tiers: blocks 1..10 = 60 + 15 + 15 + 15 + 20 = 125
+db.recordVoiceState(G, 'voiceCatchup', 'vc1', now);
+const catchupRow = db.openVoiceSessions(G).find((r) => r.userId === 'voiceCatchup');
+const catchup = catchupRow ? awardVoiceXp(db, G, 'voiceCatchup', catchupRow, now + 10 * VOICE_XP_BLOCK_MS) : null;
+check('late catch-up spanning tiers sums progressive xp', catchup !== null && catchup.xpGained === 125 && catchup.xp === 125, JSON.stringify(catchup));
 
 runChecks("levels and XP");
