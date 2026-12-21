@@ -266,7 +266,9 @@ section("weekly voice section, monthly recap messages, monthly scheduling");
     const emptyWeek = gatherWeeklyData(guildStub, gdb, settings, { start: Date.UTC(2026, 5, 1), end: Date.UTC(2026, 5, 8), key: '2026-06-01' }, now);
     check(
       'gatherWeeklyData: a week with no data renders without throwing',
-      emptyWeek.weekTotal === 0 && emptyWeek.weekReactions === 0 && emptyWeek.activeMembers === 0 && (emptyWeek.topVoice ?? []).length === 0 && emptyWeek.topMessagers.length === 0,
+      emptyWeek.weekTotal === 0 && emptyWeek.weekReactions === 0 && emptyWeek.activeMembers === 0 && (emptyWeek.topVoice ?? []).length === 0 && emptyWeek.topMessagers.length === 0 &&
+        emptyWeek.prevMessagesByUser === undefined && !/[🟢🔴⚪]/u.test(textsOf(buildWeeklyStatsMessage(emptyWeek).components).join('\n')),
+      JSON.stringify({ pm: emptyWeek.prevMessagesByUser, t: textsOf(buildWeeklyStatsMessage(emptyWeek).components) }),
     );
 
     // gatherWeeklyData: previous-week counts stay separate and all messagers are returned.
@@ -299,6 +301,16 @@ section("weekly voice section, monthly recap messages, monthly scheduling");
     check(
       'gatherWeeklyData output renders previous-week comparison and all authors',
       wgTexts.includes('-# vs previous week') && wgTexts.includes('<@author6>') && wgTexts.includes('\u001b[32m+4\u001b[0m'),
+    );
+    check(
+      'gatherWeeklyData: prevMessagesByUser has only previous-week authors',
+      JSON.stringify(wgData.prevMessagesByUser) === JSON.stringify({ prev1: 2, prev2: 1 }),
+      JSON.stringify(wgData.prevMessagesByUser),
+    );
+    check(
+      'weekly message shows per-user week-over-week delta',
+      wgTexts.includes('<@author0> — **1** (14.3%) · 🟢 +1') && !/(prev1|prev2)/.test(wgTexts),
+      JSON.stringify(wgTexts.split('\n').filter((l) => l.includes('author0') || l.includes('prev'))),
     );
   }
 }

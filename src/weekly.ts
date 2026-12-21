@@ -36,6 +36,8 @@ export interface WeeklyStatsData {
   prevActiveMembers?: number;
   /** Total XP per member, for level tags on the top-messager lines. */
   xpByUser?: Record<string, number>;
+  /** Previous week's message counts per member, for week-over-week deltas. */
+  prevMessagesByUser?: Record<string, number>;
   topChannels: ChannelRow[];
   topGiven: ReactionCountRow[];
   topReceived: ReactionCountRow[];
@@ -82,10 +84,16 @@ export function previousWeekComparison(data: WeeklyStatsData): string | null {
  * Top-messagers section trimmed to fit `budget` chars (heading never trimmed). Shrinks from the
  * end and ends with `-# +N more` when rows are left out.
  */
-export function messagerSection(rows: UserRow[], total: number, xpByUser: Record<string, number> | undefined, budget: number): string {
+export function messagerSection(
+  rows: UserRow[],
+  total: number,
+  xpByUser: Record<string, number> | undefined,
+  budget: number,
+  prevByUser?: Record<string, number>,
+): string {
   const heading = '### 🏆 Top messagers';
-  if (rows.length === 0) return [heading, ...leaderboardLines(rows, total, xpByUser)].join('\n');
-  const lines = leaderboardLines(rows, total, xpByUser);
+  if (rows.length === 0) return [heading, ...leaderboardLines(rows, total, xpByUser, prevByUser)].join('\n');
+  const lines = leaderboardLines(rows, total, xpByUser, prevByUser);
   let acc = heading.length;
   let best = -1;
   for (let k = 0; k <= lines.length; k++) {
@@ -176,7 +184,13 @@ export function buildWeeklyStatsMessage(data: WeeklyStatsData) {
   const perDayText = '### 📈 Messages per day';
 
   const fixedTotal = [headerText, comparison ?? '', channelsText, reactionsText, voiceText, awards, perDayText].reduce((n, t) => n + t.length, 0);
-  const messagersText = messagerSection(data.allMessagers ?? data.topMessagers, data.weekTotal, data.xpByUser, WEEKLY_TEXT_BUDGET - fixedTotal);
+  const messagersText = messagerSection(
+    data.allMessagers ?? data.topMessagers,
+    data.weekTotal,
+    data.xpByUser,
+    WEEKLY_TEXT_BUDGET - fixedTotal,
+    data.prevMessagesByUser,
+  );
 
   container
     .addSeparatorComponents(divider())

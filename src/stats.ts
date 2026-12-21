@@ -290,14 +290,27 @@ export function daySeries(week: WeekBounds, timeZone: string): { key: string; la
   return out;
 }
 
+/** Coloured emoji delta for a member's messages vs the previous week. */
+export function messageDelta(cur: number, prev: number): string {
+  if (cur > prev) return `🟢 +${fmt(cur - prev)}`;
+  if (cur < prev) return `🔴 -${fmt(prev - cur)}`;
+  return '⚪ ±0';
+}
+
 /** Leaderboard lines, e.g. "**1.** <@123> — **1,234** (35.5%) · lvl 12 · 450/700". */
-export function leaderboardLines(rows: UserRow[], total: number, xpByUser?: Record<string, number>): string[] {
+export function leaderboardLines(
+  rows: UserRow[],
+  total: number,
+  xpByUser?: Record<string, number>,
+  prevByUser?: Record<string, number>,
+): string[] {
   if (rows.length === 0) return ['No messages recorded yet.'];
   const medals = ['🥇', '🥈', '🥉'];
   return rows.map((r, i) => {
     const medal = medals[i] ?? `**${i + 1}.**`;
     const share = total > 0 ? ` (${((r.messages / total) * 100).toFixed(1)}%)` : '';
     const tag = levelTag(xpByUser?.[r.userId] ?? null);
-    return `${medal} <@${r.userId}> — **${fmt(r.messages)}**${share}${tag ? ` · ${tag}` : ''}`;
+    const delta = prevByUser ? ` · ${messageDelta(r.messages, prevByUser[r.userId] ?? 0)}` : '';
+    return `${medal} <@${r.userId}> — **${fmt(r.messages)}**${share}${tag ? ` · ${tag}` : ''}${delta}`;
   });
 }

@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { BotDatabase, THEMES, normalizeTheme } from '../src/db.js';
 import { buildActivityMessage, buildLeaderboardMessage } from '../src/cards.js';
 import { XP_BACKFILL_PER_MESSAGE } from '../src/levels.js';
-import { crowdPleasers, silentSpectators, daySeries, currentWeekBounds, lastWeekBounds, leaderboardLines } from '../src/stats.js';
+import { crowdPleasers, silentSpectators, daySeries, currentWeekBounds, lastWeekBounds, leaderboardLines, messageDelta } from '../src/stats.js';
 import { leaderboard } from '../src/web/views.js';
 
 // Fixed reference time: Wednesday 2026-11-18 12:00 UTC. Everything week-relative below is
@@ -264,6 +264,37 @@ const weeklyTexts = (components: { toJSON(): unknown }[]): string[] => {
   );
   const unit = messagerSection(huge, 80_000, undefined, 600);
   check('messagerSection respects budget and keeps heading', unit.length <= 600 && unit.startsWith('### 🏆 Top messagers') && /-# \+\d+ more/.test(unit), `${unit.length} chars`);
+
+  // per-user week-over-week delta
+  check(
+    'messageDelta: green up, red down, grey zero, formatted numbers',
+    messageDelta(420, 0) === '🟢 +420' && messageDelta(2234, 1000) === '🟢 +1,234' && messageDelta(5, 425) === '🔴 -420' && messageDelta(7, 7) === '⚪ ±0',
+    JSON.stringify([messageDelta(420, 0), messageDelta(2234, 1000), messageDelta(5, 425), messageDelta(7, 7)]),
+  );
+  const deltaRows = [{ userId: 'up', messages: 10 }, { userId: 'down', messages: 2 }, { userId: 'same', messages: 3 }, { userId: 'new', messages: 4 }];
+  const withDeltas = leaderboardLines(deltaRows, 19, undefined, { up: 4, down: 5, same: 3 });
+  check(
+    'leaderboardLines with prev map appends per-user deltas (missing user counts as 0)',
+    withDeltas[0]!.endsWith(' · 🟢 +6') && withDeltas[1]!.endsWith(' · 🔴 -3') && withDeltas[2]!.endsWith(' · ⚪ ±0') && withDeltas[3]!.endsWith(' · 🟢 +4') &&
+      withDeltas.every((l) => l.includes(' · ')),
+    JSON.stringify(withDeltas),
+  );
+  check(
+    'leaderboardLines without prev map adds no deltas',
+    leaderboardLines(deltaRows, 19).every((l) => !/[🟢🔴⚪]/u.test(l)) && leaderboardLines(deltaRows, 19, { up: 650 })[0]!.endsWith('lvl 3 · 50/400'),
+    JSON.stringify(leaderboardLines(deltaRows, 19)),
+  );
+  const unitDeltas = messagerSection(huge, 80_000, undefined, 600, Object.fromEntries(huge.map((r) => [r.userId, r.messages - 1])));
+  check(
+    'messagerSection respects budget with deltas and keeps heading',
+    unitDeltas.length <= 600 && unitDeltas.startsWith('### 🏆 Top messagers') && /-# \+\d+ more/.test(unitDeltas) && unitDeltas.includes('🟢 +1'),
+    `${unitDeltas.length} chars`,
+  );
+  const deltaWeekly = weeklyTexts(buildWeeklyStatsMessage({ ...base, allMessagers: [{ userId: 'w1', messages: 10 }, { userId: 'w2', messages: 2 }], prevMessagesByUser: { w1: 4, w2: 5 } }).components);
+  const deltaMsg = deltaWeekly.find((t) => t.startsWith('### 🏆 Top messagers'))!;
+  check('weekly message renders per-user deltas from prevMessagesByUser', deltaMsg.includes('<@w1> — **10** (50.0%) · 🟢 +6') && deltaMsg.includes('<@w2> — **2** (10.0%) · 🔴 -3'), deltaMsg);
+  const noDeltaMsg = weeklyTexts(buildWeeklyStatsMessage({ ...base, allMessagers: [{ userId: 'w1', messages: 10 }] }).components).find((t) => t.startsWith('### 🏆 Top messagers'))!;
+  check('weekly message without prevMessagesByUser has no deltas', !/[🟢🔴⚪]/u.test(noDeltaMsg), noDeltaMsg);
 }
 
 // Weekly awards

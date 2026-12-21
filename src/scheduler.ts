@@ -59,6 +59,7 @@ export function gatherWeeklyData(
   const messageRows = db.messageActivity(g, week.start, week.end);
   const all = db.usersInRange(g, week.start, week.end);
   const prev = previousWeekBounds(week);
+  const prevTotal = db.countMessages(g, prev.start, prev.end);
   return {
     week,
     timeZone: tz,
@@ -68,9 +69,10 @@ export function gatherWeeklyData(
     total: db.countMessages(g),
     topMessagers: all.slice(0, 5),
     allMessagers: all,
-    prevWeekTotal: db.countMessages(g, prev.start, prev.end),
+    prevWeekTotal: prevTotal,
     prevWeekReactions: db.countReactions(g, prev.start, prev.end),
     prevActiveMembers: db.countActiveMembers(g, prev.start, prev.end),
+    prevMessagesByUser: prevTotal > 0 ? Object.fromEntries(db.usersInRange(g, prev.start, prev.end).map((r) => [r.userId, r.messages])) : undefined,
     xpByUser: db.getUserXpTotals(g),
     topChannels: db.topChannels(g, week.start, week.end, 5),
     topGiven: db.topReactionsGiven(g, 3, week.start, week.end),
