@@ -337,6 +337,15 @@ export function overallRankProgress(
     .map((p, i) => ({ userId: p.userId, share: p.share, rank: i + 1 }));
 }
 
+/** The single challenge winner: rank 1 overall with progress above 0, else null. */
+export function challengeTopWinner(
+  participants: readonly { userId: string; joinedAt: number }[],
+  goals: readonly (GoalLike & { id: number })[],
+  totalsByGoal: Readonly<Record<number, Record<string, number> | undefined>>,
+): OverallProgressRow | null {
+  return overallRankProgress(participants, goals, totalsByGoal).find((r) => r.share > 0) ?? null;
+}
+
 export interface ParsedGoal {
   metric: ChallengeMetric;
   activityName: string;

@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { BotDatabase, type ActivityInput } from '../src/db.js';
 import { buildChallengeCard } from '../src/challenges/cards.js';
 import { challengeGoalProgress, challengeGoalTotals, createAndPostChallenge, isForumChannelType } from '../src/challenges/actions.js';
-import { CHALLENGE_EVENT_LABELS, challengeButtonId, challengeEventText, challengeLogId, challengeStatus, challengeWindow, dayEndMs, entryChangeError, goalScoringError, mergeProgressEdits, MAX_PROGRESS_VALUE, parseProgressValue, personalBestLine, rewardRoleError, ROLE_TOO_HIGH, roleAssignable, dayStartMs, defaultEndDate, emptyDraft, formatChallengeTarget, formatChallengeValue, goalRemaining, goalShare, goalTargetValue, MAX_SET_VALUE, overallRankProgress, parseChallengeButtonId, parseChallengeLogId, parseEntryEdits, parseEntryValue, parseGoal, parseWizardStep, rankProgress, shouldFlagEntry } from '../src/challenges/form.js';
+import { CHALLENGE_EVENT_LABELS, challengeButtonId, challengeEventText, challengeLogId, challengeStatus, challengeWindow, dayEndMs, entryChangeError, goalScoringError, mergeProgressEdits, MAX_PROGRESS_VALUE, parseProgressValue, personalBestLine, rewardRoleError, ROLE_TOO_HIGH, roleAssignable, dayStartMs, defaultEndDate, emptyDraft, formatChallengeTarget, formatChallengeValue, goalRemaining, goalShare, goalTargetValue, MAX_SET_VALUE, overallRankProgress, challengeTopWinner, parseChallengeButtonId, parseChallengeLogId, parseEntryEdits, parseEntryValue, parseGoal, parseWizardStep, rankProgress, shouldFlagEntry } from '../src/challenges/form.js';
 import { CHALLENGE_AGGREGATIONS, aggregationLabel, CHALLENGE_METRICS, goalName, isChallengeAggregation, isManualMetric, isTimeMetric, metricLabel, metricTargetUnit } from '../src/challenges/types.js';
 import { DEFAULT_NUDGE_TEXT, HOUR_MS, nextNudge, parseNudgeSettings, parseNudgeText, parseSnapshot, renderNudgeText, snapshotMoved } from '../src/challenges/nudge.js';
 import { leaderboard } from '../src/web/views.js';
@@ -226,6 +226,24 @@ section("challenges");
     'overallRankProgress: a targetless goal ranks against its leader',
     relative.map((r) => `${r.rank}:${r.userId}`).join() === '1:a,2:b,3:c' && relative[0]?.share === 1 && Math.abs((relative[1]?.share ?? 0) - 1 / 3) < 1e-9 && relative[2]?.share === 0,
   );
+  const winGoals = [{ id: 2, metric: 'pushups' as const, target: 100 }];
+  const winner = challengeTopWinner(
+    [{ userId: 'a', joinedAt: 2 }, { userId: 'b', joinedAt: 1 }, { userId: 'c', joinedAt: 3 }],
+    winGoals,
+    { 2: { a: 100, b: 0, c: 50 } },
+  );
+  check('challengeTopWinner: returns rank 1 when it has progress above 0', winner?.userId === 'a' && winner?.rank === 1 && winner?.share === 1, JSON.stringify(winner));
+  check(
+    'challengeTopWinner: null when all shares are 0 or there are no participants',
+    challengeTopWinner([{ userId: 'a', joinedAt: 1 }], winGoals, { 2: { a: 0 } }) === null &&
+      challengeTopWinner([], winGoals, { 2: {} }) === null,
+  );
+  const tiedWinner = challengeTopWinner(
+    [{ userId: 'late', joinedAt: 2 }, { userId: 'early', joinedAt: 1 }],
+    winGoals,
+    { 2: { late: 50, early: 50 } },
+  );
+  check('challengeTopWinner: tie on share goes to the earlier joiner', tiedWinner?.userId === 'early', JSON.stringify(tiedWinner));
   const customGoal = parseGoal({ metric: 'custom', label: 'Squats' });
   check(
     'parseGoal: metric, custom label and optional target validation',
