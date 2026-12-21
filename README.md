@@ -285,7 +285,7 @@ read-only, `feature-build` can edit and run shell, all hidden from the normal ag
 `docker-compose.yml`, built from `docker/opencode/`. It publishes no ports; the bot reaches it at
 `http://opencode:4096` on the compose network.
 
-Enable chat and feature requests separately, pick the models (chat `opencode-go/glm-5.3-flash`, build `opencode-go/glm-5.3`)
+Enable chat and feature requests separately, pick the models (defaults are the free OpenCode Zen models: chat `opencode/mimo-v2.6-flash-free`, build and plan `opencode/deepseek-v4.1-flash-free`; no API key needed)
 and check agent-server status and OpenCode Go plan usage in the dashboard's **AI assistant** section. The
 **Chat steps** / **Plan steps** / **Build steps** fields there cap how many agent iterations (tool calls and model
 turns) one chat turn, plan turn or build turn may use (defaults 60 / 120 / 300, up to 1000; 0 = unlimited). The bot
@@ -299,7 +299,7 @@ Setup:
 
 1. Add these variables to `.env` (Dokploy: the Environment tab); see `.env.example`. Compose passes only these to the
    agent container.
-   - `OPENCODE_API_KEY`: your [OpenCode Go](https://opencode.ai/docs/console/go/) API key (model `opencode-go/glm-5.3`).
+   - `OPENCODE_API_KEY` (optional): an [OpenCode Go](https://opencode.ai/docs/console/go/) API key, only needed if you set an `opencode-go/*` model in the dashboard. The default free models need no key. The Go usage limit gate applies only to `opencode-go/*` models.
    - `OPENCODE_PASSWORD`: a long random shared secret (`openssl rand -hex 32`), shared by the bot and the agent.
      Clients use HTTP Basic auth with user `opencode`. If empty, the agent container idles and self-building is off.
    - `GH_TOKEN`: a fine-grained personal access token limited to this repository, with Contents: Read and write

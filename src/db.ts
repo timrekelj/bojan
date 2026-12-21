@@ -631,8 +631,8 @@ export interface BuilderSettings {
   buildSteps: number;
 }
 
-export const DEFAULT_BUILDER_MODEL = 'opencode-go/glm-5.3';
-export const DEFAULT_CHAT_MODEL = 'opencode-go/glm-5.3-flash';
+export const DEFAULT_BUILDER_MODEL = 'opencode/deepseek-v4.1-flash-free';
+export const DEFAULT_CHAT_MODEL = 'opencode/mimo-v2.6-flash-free';
 export const DEFAULT_MAX_PARALLEL_BUILDS = 1;
 export const MAX_PARALLEL_BUILDS_LIMIT = 5;
 export const DEFAULT_LIMIT_THRESHOLD = 95;
@@ -1123,6 +1123,18 @@ export class BotDatabase {
     const voiceCols = this.db.prepare('PRAGMA table_info(voice_sessions)').all() as { name: string }[];
     if (!voiceCols.some((c) => c.name === 'awarded_blocks')) {
       this.db.exec('ALTER TABLE voice_sessions ADD COLUMN awarded_blocks INTEGER NOT NULL DEFAULT 0');
+    }
+    // One-time move off the old OpenCode Go defaults to the free OpenCode Zen models; custom values stay.
+    if (this.getState('migrated:free-models') !== '1') {
+      if (this.getState('builder:model') === 'opencode-go/glm-5.3') {
+        this.setState('builder:model', DEFAULT_BUILDER_MODEL);
+        console.log(`[db] builder model opencode-go/glm-5.3 -> ${DEFAULT_BUILDER_MODEL}`);
+      }
+      if (this.getState('chat:model') === 'opencode-go/glm-5.3-flash') {
+        this.setState('chat:model', DEFAULT_CHAT_MODEL);
+        console.log(`[db] chat model opencode-go/glm-5.3-flash -> ${DEFAULT_CHAT_MODEL}`);
+      }
+      this.setState('migrated:free-models', '1');
     }
     // Migration for build_jobs created before the model column existed.
     const jobCols = this.db.prepare('PRAGMA table_info(build_jobs)').all() as { name: string }[];

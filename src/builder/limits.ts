@@ -2,6 +2,11 @@
 // Pure helpers plus a tiny cached gate; no config/db imports so smoke tests can drive it.
 import { fmtDate, fmtDuration } from '../stats.js';
 
+/** True only for OpenCode Go models ("opencode-go/..."); other providers have no Go quota to gate on. */
+export function usesGoQuota(modelRef: string | null | undefined): boolean {
+  return typeof modelRef === 'string' && modelRef.trim().startsWith('opencode-go/');
+}
+
 export type LimitKind = 'rolling' | 'weekly' | 'monthly';
 
 /** One meter as returned by OpenCode (`experimental.usage.limits().go`); `percent` is 0-100. */

@@ -2,7 +2,7 @@
 description: Implements an approved feature plan, pushes a branch, opens a PR (the bot merges it)
 mode: primary
 hidden: true
-model: opencode-go/glm-5.3
+model: opencode/deepseek-v4.1-flash-free
 steps: 120
 permissions:
   - action: "*"

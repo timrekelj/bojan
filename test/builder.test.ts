@@ -12,7 +12,7 @@ import { extractReply, isAuthError, lastConversationIsAssistant } from '../src/b
 import { addUsage, estimateCostUsd, goPriceFor, parseGoPrices } from '../src/builder/pricing.js';
 import { parseBuilderForm, parseChatLanguages, parseLimitThreshold, parseSteps } from '../src/builder/form.js';
 import { withSteps } from '../src/builder/agents.js';
-import { blockingLimit, formatLimitDenial, LimitGate } from '../src/builder/limits.js';
+import { blockingLimit, formatLimitDenial, LimitGate, usesGoQuota } from '../src/builder/limits.js';
 import { BUILD_RESUME_PROMPT, canCancel, retryAction, isTransientAgentError, buildPrompt, CONFLICT_SETTLE_MS, MISSING_CI_MS, FOLLOW_UP_HEADER, followUpPrompt, formatPlannerMessage, shouldHoldPlanReply, buildingActivity, reactionChannelFor, ciAction, ciFixPrompt, conflictAction, conflictFixPrompt, fixPrompt, decideRecovery, freeSlots, pickJobsToStart, planChanged, queuePosition, sortQueue } from '../src/builder/queue.js';
 import { buildAnnouncement, buildCommandRefusal, buildSlotRefusal } from '../src/builder/command.js';
 import { chatThreadNameFor, chunkMessage, BUILD_COMMAND_RULE, formatChatMessage, formatInitialPrompt, formatJobStatus, formatThreadContext, sinceLastBotMessage, formatTranscript, languageDirective, parseChatReply, pickReplyTarget, replaceBotMention, formatUsageLine, formatSystemStatus, formatBuildNote, withLanguageRule, withBuildCommandRule, withNotes, selectImages } from '../src/builder/chat-parse.js';
@@ -107,11 +107,31 @@ section("self-building (builder)");
 
   // DB: build_jobs + settings
   const bdb = new BotDatabase(join(tempDir('bojan-builder-'), 'b.db'));
-  check('builder settings defaults', !bdb.getBuilderSettings().enabled && bdb.getBuilderSettings().model === 'opencode-go/glm-5.3' && !bdb.getBuilderSettings().chatEnabled && bdb.getBuilderSettings().chatModel === 'opencode-go/glm-5.3-flash' && bdb.getBuilderSettings().chatLanguages.length === 0);
+  check('builder settings defaults', !bdb.getBuilderSettings().enabled && bdb.getBuilderSettings().model === 'opencode/deepseek-v4.1-flash-free' && !bdb.getBuilderSettings().chatEnabled && bdb.getBuilderSettings().chatModel === 'opencode/mimo-v2.6-flash-free' && bdb.getBuilderSettings().chatLanguages.length === 0);
   bdb.setBuilderSettings({ enabled: true, model: ' prov/model ', chatEnabled: true, chatModel: ' p/chat ', chatLanguages: ['Slovenian', 'English'], maxParallelBuilds: 3, limitThreshold: 95, chatSteps: 0, planSteps: 250, buildSteps: 1200 });
   check('builder settings roundtrip', bdb.getBuilderSettings().enabled && bdb.getBuilderSettings().model === 'prov/model' && bdb.getBuilderSettings().chatEnabled && bdb.getBuilderSettings().chatModel === 'p/chat' && JSON.stringify(bdb.getBuilderSettings().chatLanguages) === JSON.stringify(['Slovenian', 'English']));
   bdb.setBuilderSettings({ enabled: false, model: '', chatEnabled: false, chatModel: '', chatLanguages: [], maxParallelBuilds: 99, limitThreshold: 95, chatSteps: 60, planSteps: 120, buildSteps: 300 });
-  check('builder settings: empty models fall back to defaults', !bdb.getBuilderSettings().enabled && bdb.getBuilderSettings().model === 'opencode-go/glm-5.3' && bdb.getBuilderSettings().chatModel === 'opencode-go/glm-5.3-flash' && bdb.getBuilderSettings().chatLanguages.length === 0);
+  check('builder settings: empty models fall back to defaults', !bdb.getBuilderSettings().enabled && bdb.getBuilderSettings().model === 'opencode/deepseek-v4.1-flash-free' && bdb.getBuilderSettings().chatModel === 'opencode/mimo-v2.6-flash-free' && bdb.getBuilderSettings().chatLanguages.length === 0);
+  check('usesGoQuota: only opencode-go/*', usesGoQuota('opencode-go/glm-5.3') && !usesGoQuota('opencode/big-pickle') && !usesGoQuota('anthropic/opencode-go/x') && !usesGoQuota('') && !usesGoQuota(null) && !usesGoQuota(undefined));
+  {
+    const path = join(tempDir('bojan-mig-'), 'm.db');
+    const d1 = new BotDatabase(path);
+    d1.setState('builder:model', 'opencode-go/glm-5.3');
+    d1.setState('chat:model', 'opencode-go/glm-5.3-flash');
+    d1.setState('migrated:free-models', '0');
+    const d2 = new BotDatabase(path);
+    check('migration: old Go defaults rewritten', d2.getBuilderSettings().model === 'opencode/deepseek-v4.1-flash-free' && d2.getBuilderSettings().chatModel === 'opencode/mimo-v2.6-flash-free');
+    d2.setState('builder:model', 'opencode-go/glm-5.3');
+    const d3 = new BotDatabase(path);
+    check('migration: runs once', d3.getBuilderSettings().model === 'opencode-go/glm-5.3');
+    const path2 = join(tempDir('bojan-mig-'), 'm2.db');
+    const e1 = new BotDatabase(path2);
+    e1.setState('builder:model', 'opencode-go/kimi');
+    e1.setState('chat:model', 'x/custom');
+    e1.setState('migrated:free-models', '0');
+    const e2 = new BotDatabase(path2);
+    check('migration: custom values kept', e2.getBuilderSettings().model === 'opencode-go/kimi' && e2.getBuilderSettings().chatModel === 'x/custom');
+  }
   bdb.setState('chat:languages', 'not json');
   check('chat languages: invalid state means no constraint', bdb.getBuilderSettings().chatLanguages.length === 0);
   bdb.setState('chat:languages', '["ok", 7, " "]');
@@ -207,7 +227,7 @@ section("self-building (builder)");
   check('parseBuilderForm: valid', JSON.stringify(parseBuilderForm({ enabled: '1', model: ' p/m ', chatEnabled: '1', chatModel: 'q/c' }, cur)) === JSON.stringify({ settings: { enabled: true, model: 'p/m', chatEnabled: true, chatModel: 'q/c', chatLanguages: [], maxParallelBuilds: 1, limitThreshold: 95, chatSteps: 60, planSteps: 120, buildSteps: 300 }, modelError: null }));
   check('parseBuilderForm: invalid model keeps current + error', (() => { const r = parseBuilderForm({ model: 'nomodel' }, { ...cur, enabled: true, model: 'x/y' }); return !r.settings.enabled && r.settings.model === 'x/y' && r.modelError !== null; })());
   check('parseBuilderForm: invalid chat model keeps current + error', (() => { const r = parseBuilderForm({ chatEnabled: '1', chatModel: 'bad model/x' }, { ...cur, chatModel: 'x/chat' }); return r.settings.chatEnabled && r.settings.chatModel === 'x/chat' && r.modelError !== null && r.modelError.startsWith('Chat model'); })());
-  check('parseBuilderForm: empty -> defaults', (() => { const r = parseBuilderForm({ enabled: '1', model: '', chatModel: '' }, { ...cur, model: 'x/y', chatModel: 'x/z' }); return r.settings.model === 'opencode-go/glm-5.3' && r.settings.chatModel === 'opencode-go/glm-5.3-flash' && !r.settings.chatEnabled; })());
+  check('parseBuilderForm: empty -> defaults', (() => { const r = parseBuilderForm({ enabled: '1', model: '', chatModel: '' }, { ...cur, model: 'x/y', chatModel: 'x/z' }); return r.settings.model === 'opencode/deepseek-v4.1-flash-free' && r.settings.chatModel === 'opencode/mimo-v2.6-flash-free' && !r.settings.chatEnabled; })());
   check('parseChatLanguages: trims, dedupes case-insensitively, drops empties', JSON.stringify(parseChatLanguages(' Slovenian ,english,, SLOVENIAN , English ')) === JSON.stringify(['Slovenian', 'english']) && JSON.stringify(parseChatLanguages(['a', 'b, a'])) === JSON.stringify(['a', 'b']));
   check('parseChatLanguages: missing/garbage -> none; whitespace flattened; clipped at 30', parseChatLanguages(undefined).length === 0 && parseChatLanguages(7).length === 0 && parseChatLanguages('  neo   latin  ').join('|') === 'neo latin' && parseChatLanguages('x'.repeat(50))[0]!.length === 30);
   check('parseChatLanguages: capped at 8 entries', parseChatLanguages(Array.from({ length: 12 }, (_, i) => `l${i}`).join(',')).length === 8 && parseChatLanguages(Array.from({ length: 12 }, (_, i) => `l${i}`)).length === 8);

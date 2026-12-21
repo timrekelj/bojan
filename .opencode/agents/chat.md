@@ -2,7 +2,7 @@
 description: General Discord chat assistant for the bojan server (web search, read-only code access)
 mode: primary
 hidden: true
-model: opencode-go/glm-5.3-flash
+model: opencode/mimo-v2.6-flash-free
 steps: 30
 permissions:
   - action: "*"

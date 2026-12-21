@@ -91,6 +91,25 @@ const settle = async (f: Fixture, until: () => boolean): Promise<void> => {
   for (let i = 0; i < 100 && !until(); i++) await new Promise((r) => setTimeout(r, 10));
 };
 
+describe('builder runner: Go quota gate', () => {
+  test('only opencode-go models are gated; others never read limits', async () => {
+    const db = new BotDatabase(join(tempDir('bojan-gate-'), 'test.db'));
+    let calls = 0;
+    const full = { rolling: { percent: 100, limited: true, resetsAt: Date.now() + 3_600_000 } };
+    const agent = { limitMeters: async () => (calls++, full) } as unknown as AgentApi;
+    const client = { isReady: () => true, once: () => undefined, on: () => undefined } as unknown as Client;
+    const runner = new BuilderRunner(client, db, { agent });
+    assert.equal(await runner.limitDenial('chat'), null);
+    assert.equal(await runner.limitDenial('build'), null);
+    assert.equal(calls, 0);
+    const s = db.getBuilderSettings();
+    db.setBuilderSettings({ ...s, model: 'opencode-go/glm-5.3' });
+    assert.notEqual(await runner.limitDenial('build'), null);
+    assert.equal(await runner.limitDenial('chat'), null);
+    assert.equal(calls, 1);
+  });
+});
+
 // ---- runner ------------------------------------------------------------------------
 
 describe('builder runner: bot-owned PR merge', () => {

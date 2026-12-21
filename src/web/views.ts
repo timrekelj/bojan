@@ -2375,14 +2375,14 @@ export function builderSection(d: Pick<SettingsPageData, 'builder' | 'settings'>
       <h3 class="group-h">Chat</h3>
       <div class="rows">
         ${toggleRow('chatEnabled', b.settings.chatEnabled, 'Chat with members when the bot is mentioned', 'A mention opens a thread where an OpenCode agent answers (with web search) and follows the conversation.')}
-        ${row({ id: 'chatModel', label: 'Chat model', help: 'provider/model, e.g. opencode-go/glm-5.3-flash. Applies to new chats.', control: textEl('chatModel', 'chatModel', b.settings.chatModel, true) })}
+        ${row({ id: 'chatModel', label: 'Chat model', help: 'provider/model, e.g. opencode/mimo-v2.6-flash-free. Applies to new chats.', control: textEl('chatModel', 'chatModel', b.settings.chatModel, true) })}
         ${row({ id: 'chatLanguages', label: 'Chat languages', help: 'Comma-separated language names, e.g. Slovenian, English. The assistant replies only in these; empty means any language.', control: textEl('chatLanguages', 'chatLanguages', b.settings.chatLanguages.join(', '), false) })}
         ${row({ id: 'chatSteps', label: 'Chat steps', help: 'Agent iterations per turn, 0 = unlimited. Up to 1000; applies to new chats.', control: numberEl('chatSteps', 'chatSteps', b.settings.chatSteps, 0, 1000) })}
       </div>
       <h3 class="group-h">Feature requests</h3>
       <div class="rows">
         ${toggleRow('enabled', b.settings.enabled, 'Let admins turn chats into feature requests', 'When an admin asks for a change to the bot, an OpenCode agent plans it, then opens a pull request.')}
-        ${row({ id: 'builderModel', label: 'Build model', help: 'provider/model, e.g. opencode-go/glm-5.3. Applies to new requests.', control: textEl('builderModel', 'model', b.settings.model, true) })}
+        ${row({ id: 'builderModel', label: 'Build model', help: 'provider/model, e.g. opencode/deepseek-v4.1-flash-free. Applies to new requests.', control: textEl('builderModel', 'model', b.settings.model, true) })}
         ${row({ id: 'maxParallelBuilds', label: 'Parallel builds', help: '1–5. Requests can be planned in parallel; approved ones wait in a queue until fewer than this many are building. More than 1 risks merge conflicts between PRs (each conflicted PR gets one automatic fix attempt).', control: numberEl('maxParallelBuilds', 'maxParallelBuilds', b.settings.maxParallelBuilds, 1, 5) })}
         ${row({ id: 'limitThreshold', label: 'Refuse AI requests at (% of Go limit)', help: '50–100, default 95. While any OpenCode Go limit (5h, weekly, monthly) is at or above this percentage, chat messages, feature requests and new builds are refused with the reset time. 100 only refuses a fully exhausted limit.', control: numberEl('limitThreshold', 'limitThreshold', b.settings.limitThreshold, 50, 100) })}
         ${row({ id: 'planSteps', label: 'Plan steps', help: 'Agent iterations per planning turn, 0 = unlimited. Up to 1000; applies to new requests.', control: numberEl('planSteps', 'planSteps', b.settings.planSteps, 0, 1000) })}

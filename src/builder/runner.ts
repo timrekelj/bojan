@@ -24,7 +24,7 @@ import {
   type BuilderMessage,
 } from './cards.js';
 import { ChatRunner } from './chat.js';
-import { LimitGate, type GoLimits } from './limits.js';
+import { LimitGate, usesGoQuota, type GoLimits } from './limits.js';
 import { addUsage, sessionUsageWithEstimate, type TokenUsage } from './pricing.js';
 import { NO_MENTIONS, withReply } from '../discord.js';
 import { AGENT_FILES } from './agents.js';
@@ -134,8 +134,13 @@ export class BuilderRunner {
     return this.agent;
   }
 
-  /** Refusal text when an OpenCode Go limit blocks model calls; null when a request may run. */
-  limitDenial(): Promise<string | null> {
+  /**
+   * Refusal text when an OpenCode Go limit blocks model calls; null when a request may run.
+   * Only `opencode-go/` models are gated: `chat` uses the chat model, `build` the plan/build model.
+   */
+  async limitDenial(purpose: 'chat' | 'build' = 'build'): Promise<string | null> {
+    const settings = this.db.getBuilderSettings();
+    if (!usesGoQuota(purpose === 'chat' ? settings.chatModel : settings.model)) return null;
     return this.limitGate.check(this.getAgent(), this.db.getBuilderSettings().limitThreshold, this.db.getSettings(config.guildId).timezone);
   }
 

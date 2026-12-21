@@ -2,7 +2,7 @@
 description: Plans a feature request from Discord (read-only), asks blocking questions, never approves (the plan card button does)
 mode: primary
 hidden: true
-model: opencode-go/glm-5.3
+model: opencode/deepseek-v4.1-flash-free
 steps: 40
 permissions:
   - action: "*"

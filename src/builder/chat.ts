@@ -120,7 +120,7 @@ export class ChatRunner {
   /** Refusal text when an OpenCode Go limit blocks model calls; null when a turn may run. */
   private async limitDenial(): Promise<string | null> {
     try {
-      return await this.builder.limitDenial();
+      return await this.builder.limitDenial('chat');
     } catch (err) {
       console.warn(`[chat] guild=${config.guildId} could not check OpenCode Go limits:`, err instanceof Error ? err.message : err);
       return null;
