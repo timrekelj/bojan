@@ -1,7 +1,7 @@
 import { check, section, runChecks, tempDir, G, H, D } from './helpers.js';
 import { MessageFlags } from 'discord.js';
 import { renderDailyChart } from '../src/chart.js';
-import { awardsText, buildWeeklyStatsMessage } from '../src/weekly.js';
+import { awardsText, buildWeeklyStatsMessage, deltaAnsi, messagerSection, previousWeekComparison, WEEKLY_TEXT_BUDGET } from '../src/weekly.js';
 import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import { BotDatabase, THEMES, normalizeTheme } from '../src/db.js';
@@ -196,6 +196,75 @@ const weeklyLvl = buildWeeklyStatsMessage({
   topChannels: [], topGiven: [], topReceived: [], perDay: [],
 });
 check('weekly shows level tags', JSON.stringify(weeklyLvl.components.map((c) => c.toJSON())).includes('lvl 3 · 50/400'));
+
+section("weekly previous-week comparison and all messagers");
+const weeklyTexts = (components: { toJSON(): unknown }[]): string[] => {
+  const out: string[] = [];
+  const walk = (x: unknown): void => {
+    if (Array.isArray(x)) x.forEach(walk);
+    else if (x && typeof x === 'object') {
+      const o = x as Record<string, unknown>;
+      if (o.type === 10 && typeof o.content === 'string') out.push(o.content);
+      Object.values(o).forEach(walk);
+    }
+  };
+  walk(components.map((c) => c.toJSON()));
+  return out;
+};
+{
+  check(
+    'deltaAnsi: green up, red down, grey zero, formatted numbers',
+    deltaAnsi(20, 10) === '\u001b[32m+10\u001b[0m' && deltaAnsi(5, 15) === '\u001b[31m-10\u001b[0m' &&
+      deltaAnsi(7, 7) === '\u001b[90m±0\u001b[0m' && deltaAnsi(2234, 1000) === '\u001b[32m+1,234\u001b[0m',
+    JSON.stringify([deltaAnsi(20, 10), deltaAnsi(5, 15), deltaAnsi(7, 7), deltaAnsi(2234, 1000)]),
+  );
+  const base = {
+    week: lwk, timeZone: 'UTC', weekTotal: 20, weekReactions: 8, activeMembers: 6, total: 100,
+    topMessagers: [{ userId: 'a', messages: 20 }], topChannels: [], topGiven: [], topReceived: [], perDay: [],
+  };
+  check(
+    'previousWeekComparison: null without previous data or when previous week was empty',
+    previousWeekComparison(base) === null &&
+      previousWeekComparison({ ...base, prevWeekTotal: 0, prevWeekReactions: 0, prevActiveMembers: 0 }) === null &&
+      previousWeekComparison({ ...base, prevWeekTotal: 10 }) === null,
+  );
+  const cmp = previousWeekComparison({ ...base, prevWeekTotal: 10, prevWeekReactions: 10, prevActiveMembers: 6 });
+  check(
+    'previousWeekComparison: colored deltas in an ansi block',
+    cmp !== null && cmp.includes('-# vs previous week') && cmp.includes('```ansi') &&
+      cmp.includes(`Messages        \u001b[32m+10\u001b[0m`) && cmp.includes(`Reactions       \u001b[31m-2\u001b[0m`) &&
+      cmp.includes(`Active members  \u001b[90m±0\u001b[0m`),
+    JSON.stringify(cmp),
+  );
+  const withCmp = weeklyTexts(buildWeeklyStatsMessage({ ...base, prevWeekTotal: 10, prevWeekReactions: 10, prevActiveMembers: 6 }).components);
+  check(
+    'weekly message puts the comparison as a TextDisplay right under the header',
+    withCmp[0]!.startsWith('## 📊 Weekly stats') && withCmp[1]!.startsWith('-# vs previous week') && withCmp[2]!.startsWith('### 🏆 Top messagers'),
+    JSON.stringify(withCmp.slice(0, 3)),
+  );
+  const many = ['u1', 'u2', 'u3', 'u4', 'u5', 'u6', 'u7'].map((userId, i) => ({ userId, messages: 7 - i }));
+  const allTexts = weeklyTexts(buildWeeklyStatsMessage({ ...base, topMessagers: many.slice(0, 5), allMessagers: many, weekTotal: 28 }).components);
+  const msgText = allTexts.find((t) => t.startsWith('### 🏆 Top messagers'))!;
+  check(
+    'weekly message with allMessagers lists every author, not just top 5',
+    ['<@u1>', '<@u2>', '<@u3>', '<@u4>', '<@u5>', '<@u6>', '<@u7>'].every((u) => msgText.includes(u)) && !msgText.includes('more'),
+    msgText,
+  );
+  const fallbackTexts = weeklyTexts(buildWeeklyStatsMessage({ ...base, topMessagers: [{ userId: 'only', messages: 1 }] }).components);
+  check('weekly message falls back to topMessagers', fallbackTexts.some((t) => t.includes('<@only>')));
+  const longId = (c: string): string => c.repeat(200);
+  const huge = Array.from({ length: 80 }, (_, i) => ({ userId: longId(String.fromCharCode(65 + (i % 26))) + i, messages: 1000 - i }));
+  const hugeTexts = weeklyTexts(buildWeeklyStatsMessage({ ...base, allMessagers: huge, weekTotal: 80000 }).components);
+  const hugeMsg = hugeTexts.find((t) => t.startsWith('### 🏆 Top messagers'))!;
+  check(
+    'weekly message stays within the text budget and trims messagers with +N more',
+    hugeTexts.reduce((n, t) => n + t.length, 0) <= WEEKLY_TEXT_BUDGET && hugeMsg.startsWith('### 🏆 Top messagers\n') &&
+      /-# \+\d+ more/.test(hugeMsg) && hugeMsg.length <= WEEKLY_TEXT_BUDGET && !hugeMsg.includes(huge[huge.length - 1]!.userId),
+    `${hugeTexts.reduce((n, t) => n + t.length, 0)} chars, last line ${hugeMsg.split('\n').at(-1)}`,
+  );
+  const unit = messagerSection(huge, 80_000, undefined, 600);
+  check('messagerSection respects budget and keeps heading', unit.length <= 600 && unit.startsWith('### 🏆 Top messagers') && /-# \+\d+ more/.test(unit), `${unit.length} chars`);
+}
 
 // Weekly awards
 {

@@ -1,6 +1,6 @@
 import { PermissionFlagsBits, type Client, type Guild, type PermissionsBitField, type TextChannel } from 'discord.js';
 import type { BotDatabase, Settings } from './db.js';
-import { crowdPleasers, currentMonthBounds, currentWeekBounds, isMonthlyDue, lastMonthBounds, lastWeekBounds, silentSpectators, zonedToUtcMs, type MonthBounds, type WeekBounds } from './stats.js';
+import { crowdPleasers, currentMonthBounds, currentWeekBounds, isMonthlyDue, lastMonthBounds, lastWeekBounds, previousWeekBounds, silentSpectators, zonedToUtcMs, type MonthBounds, type WeekBounds } from './stats.js';
 import { buildWeeklyStatsMessage, type WeeklyStatsData } from './weekly.js';
 import { buildMonthlyAwardsMessage, buildMonthlyRecapMessage, type MonthlyRecapData } from './monthly.js';
 import { activityHeatmap, CONVO_GAP_MS, conversationStarters, earlyBirds, influencers, longestStreaks, nightOwls, novelists, oneWorders, photographers, TYPO_MIN_MESSAGES, typoKings, voiceBuddies, voiceTotalMs, voiceTotals } from './recap.js';
@@ -57,6 +57,8 @@ export function gatherWeeklyData(
   const tz = settings.timezone;
   const awardRows = db.reactionMessageStats(g, week.start, week.end);
   const messageRows = db.messageActivity(g, week.start, week.end);
+  const all = db.usersInRange(g, week.start, week.end);
+  const prev = previousWeekBounds(week);
   return {
     week,
     timeZone: tz,
@@ -64,7 +66,11 @@ export function gatherWeeklyData(
     weekReactions: db.countReactions(g, week.start, week.end),
     activeMembers: db.countActiveMembers(g, week.start, week.end),
     total: db.countMessages(g),
-    topMessagers: db.topUsers(g, 5, week.start, week.end),
+    topMessagers: all.slice(0, 5),
+    allMessagers: all,
+    prevWeekTotal: db.countMessages(g, prev.start, prev.end),
+    prevWeekReactions: db.countReactions(g, prev.start, prev.end),
+    prevActiveMembers: db.countActiveMembers(g, prev.start, prev.end),
     xpByUser: db.getUserXpTotals(g),
     topChannels: db.topChannels(g, week.start, week.end, 5),
     topGiven: db.topReactionsGiven(g, 3, week.start, week.end),
