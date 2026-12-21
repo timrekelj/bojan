@@ -3,7 +3,7 @@ import { MessageFlags } from 'discord.js';
 import { humansPerChannel } from '../src/scheduler.js';
 import { join } from 'node:path';
 import { BotDatabase } from '../src/db.js';
-import { awardMessageXp, awardReactionXp, awardVoiceXp, buildLevelUpMessage, levelFromXp, levelProgress, levelTag, MESSAGE_XP_COOLDOWN_MS, reactionXpTarget, STEAM_LEVEL_OUTLINES, STEAM_LEVEL_SHAPES, steamLevelColors, steamLevelOutline, steamLevelShape, levelUpText, REACTION_XP, rollXp, totalXpForLevel, voiceXpBlocks, voiceXpEligible, voiceXpForBlocks, voiceXpPerBlock, VOICE_XP_BLOCK_MS, weekendXpMultiplier } from '../src/levels.js';
+import { awardMessageXp, awardReactionXp, awardChallengeXp, awardVoiceXp, buildLevelUpMessage, CHALLENGE_WINNER_XP, levelFromXp, levelProgress, levelTag, MESSAGE_XP_COOLDOWN_MS, reactionXpTarget, STEAM_LEVEL_OUTLINES, STEAM_LEVEL_SHAPES, steamLevelColors, steamLevelOutline, steamLevelShape, levelUpText, REACTION_XP, rollXp, totalXpForLevel, voiceXpBlocks, voiceXpEligible, voiceXpForBlocks, voiceXpPerBlock, VOICE_XP_BLOCK_MS, weekendXpMultiplier } from '../src/levels.js';
 import { levelBadge } from '../src/web/views.js';
 
 const now = Date.now();
@@ -293,5 +293,27 @@ db.recordVoiceState(G, 'voiceCatchup', 'vc1', now);
 const catchupRow = db.openVoiceSessions(G).find((r) => r.userId === 'voiceCatchup');
 const catchup = catchupRow ? awardVoiceXp(db, G, 'voiceCatchup', catchupRow, now + 10 * VOICE_XP_BLOCK_MS) : null;
 check('late catch-up spanning tiers sums progressive xp', catchup !== null && catchup.xpGained === 125 && catchup.xp === 125, JSON.stringify(catchup));
+
+section("challenge winner XP bonus");
+check('challenge winner bonus is 100 XP', CHALLENGE_WINNER_XP === 100);
+const ciNew = awardChallengeXp(db, G, 'challengeNew', now + 10_000);
+check('new member gets 100 XP from the challenge bonus', ciNew.xpGained === 100 && ciNew.xp === 100 && ciNew.newLevel === 1 && ciNew.leveledUp, JSON.stringify(ciNew));
+db.addMessageXp(G, 'challengeExisting', 40, now + 11_000);
+const ciExisting = awardChallengeXp(db, G, 'challengeExisting', now + 20_000);
+check(
+  'existing XP grows by 100 and the message cooldown stays untouched',
+  ciExisting.xpGained === 100 && ciExisting.xp === 140 && ciExisting.newLevel === 1 && ciExisting.leveledUp &&
+    db.getUserXp(G, 'challengeExisting')?.lastMessageXpAt === now + 11_000,
+  JSON.stringify({ ciExisting, row: db.getUserXp(G, 'challengeExisting') }),
+);
+db.addUserXp(G, 'challengeStar', 0, now);
+const ciFirst = awardChallengeXp(db, G, 'challengeStar', now + 21_000);
+const ciSecond = awardChallengeXp(db, G, 'challengeStar', now + 22_000);
+check(
+  'two wins add 200 XP, crossing level 1 on the first',
+  ciFirst.xp === 100 && ciFirst.leveledUp && ciFirst.newLevel === 1 && ciSecond.xp === 200 && !ciSecond.leveledUp && ciSecond.newLevel === 1 &&
+    db.getUserXp(G, 'challengeStar')?.lastMessageXpAt === 0,
+  JSON.stringify({ ciFirst, ciSecond }),
+);
 
 runChecks("levels and XP");

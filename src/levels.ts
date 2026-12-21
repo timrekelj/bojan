@@ -199,6 +199,22 @@ export function awardReactionXp(db: BotDatabase, guildId: string, userId: string
   return { xpGained, xp, newLevel, leveledUp: newLevel > before };
 }
 
+/** Flat XP bonus for the winner of a challenge. */
+export const CHALLENGE_WINNER_XP = 100;
+
+/**
+ * Award the flat `CHALLENGE_WINNER_XP` bonus to a challenge winner. No
+ * weekend multiplier or message cooldown; XP is stored permanently in the
+ * `user_xp` table.
+ */
+export function awardChallengeXp(db: BotDatabase, guildId: string, userId: string, ts: number): XpAwardResult {
+  const row = db.getUserXp(guildId, userId);
+  const before = levelFromXp(row?.xp ?? 0);
+  const xp = db.addUserXp(guildId, userId, CHALLENGE_WINNER_XP, ts);
+  const newLevel = levelFromXp(xp);
+  return { xpGained: CHALLENGE_WINNER_XP, xp, newLevel, leveledUp: newLevel > before };
+}
+
 /** Length of one voice XP block. */
 export const VOICE_XP_BLOCK_MS = 600_000;
 /** Base XP granted per completed voice block. */

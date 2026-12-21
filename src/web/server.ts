@@ -859,7 +859,7 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
   const challengeFlash = (q: Record<string, string | undefined>): ChallengesPageData['flash'] => {
     if (q.challengeCreated) return { kind: 'saved', message: `Challenge "${q.challengeCreated.slice(0, 100)}" created and posted.` };
     if (q.challengeError) return { kind: 'error', message: q.challengeError.slice(0, 300) };
-    if (q.challengeEnded && /^\d+$/.test(q.challengeEnded)) return { kind: 'saved', message: `Challenge #${q.challengeEnded} ended; the top 3 by overall goal share got the reward role.` };
+    if (q.challengeEnded && /^\d+$/.test(q.challengeEnded)) return { kind: 'saved', message: `Challenge #${q.challengeEnded} ended; the top 3 by overall goal share got the reward role and the winner got +100 XP.` };
     if (q.challengeDeleted && /^\d+$/.test(q.challengeDeleted)) return { kind: 'saved', message: `Challenge #${q.challengeDeleted} deleted.` };
     if (q.challengeUpdated) return { kind: 'saved', message: q.challengeUpdated.slice(0, 200) };
     return null;

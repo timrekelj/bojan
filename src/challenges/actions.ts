@@ -9,6 +9,8 @@ import {
   type ButtonInteraction,
   type Client,
   type ForumChannel,
+  type Guild,
+  type Role,
   type ModalSubmitInteraction,
   type SendableChannels,
 } from 'discord.js';
@@ -22,6 +24,7 @@ import { DEFAULT_NUDGE_TEXT, HOUR_MS, NUDGE_DEFAULTS, nextNudge, parseNudgeSetti
   mergeProgressEdits,
   MAX_SET_VALUE,
   overallRankProgress,
+  challengeTopWinner,
   parseChallengeButtonId,
   parseChallengeLogId,
   parseEntryValue,
@@ -30,6 +33,7 @@ import { DEFAULT_NUDGE_TEXT, HOUR_MS, NUDGE_DEFAULTS, nextNudge, parseNudgeSetti
   shouldFlagEntry,
 } from './form.js';
 import { goalName, isManualMetric, type ChallengeAggregation, type ChallengeMetric } from './types.js';
+import { awardChallengeXp } from '../levels.js';
 
 export interface NewChallengeInput {
   guildId: string;
@@ -52,7 +56,7 @@ export interface NewChallengeInput {
   createdByName: string;
 }
 
-/** Retention: the reward role is granted permanently to the top 3 with progress > 0. */
+/** Retention: the reward role is granted permanently to the top 3 with progress > 0; rank 1 also gets +100 XP. */
 const REWARD_POSITIONS = 3;
 
 /** Computed progress of one goal with stored admin overrides merged in, in storage units. */
@@ -229,37 +233,57 @@ export async function checkChallengeNudges(client: Client, db: BotDatabase, chal
 
 /**
  * End a challenge: mark it ended, grant the reward role to the top 3 by the
- * mean goal share (progress > 0) and refresh the card without buttons.
+ * mean goal share (progress > 0), award the winner +100 XP and refresh the
+ * card without buttons.
  * Idempotent (a second call, or a race with the ticker, does nothing).
  */
 export async function finalizeChallenge(client: Client, db: BotDatabase, challenge: Challenge, now = Date.now(), actor: { id: string; name: string } | null = null): Promise<Challenge | null> {
   if (!db.endChallenge(challenge.id, now)) return null;
   db.clearChallengeNudges(challenge.id);
   const ended: Challenge = { ...challenge, status: 'ended', endedAt: challenge.endedAt ?? now };
-  const names = new Map(db.challengeParticipants(challenge.id).map((p) => [p.userId, p.displayName]));
+  const participants = db.challengeParticipants(challenge.id);
+  const names = new Map(participants.map((p) => [p.userId, p.displayName]));
   const { goals, totalsByGoal } = challengeGoalTotals(db, challenge, now);
+  const rows = overallRankProgress(participants, goals, totalsByGoal)
+    .filter((r) => r.share > 0)
+    .slice(0, REWARD_POSITIONS);
+  const topWinner = challengeTopWinner(participants, goals, totalsByGoal);
+  let guild: Guild | null = null;
+  let role: Role | null = null;
   let rewarded = 0;
   if (challenge.rewardRoleId) {
-    const guild = client.guilds.cache.get(challenge.guildId) ?? (await client.guilds.fetch(challenge.guildId).catch(() => null));
-    const role = guild ? guild.roles.cache.get(challenge.rewardRoleId) ?? (await guild.roles.fetch(challenge.rewardRoleId).catch(() => null)) : null;
+    guild = client.guilds.cache.get(challenge.guildId) ?? (await client.guilds.fetch(challenge.guildId).catch(() => null));
+    role = guild ? guild.roles.cache.get(challenge.rewardRoleId) ?? (await guild.roles.fetch(challenge.rewardRoleId).catch(() => null)) : null;
+    if (!guild || !role) console.warn(`[challenges] guild ${challenge.guildId}: reward role ${challenge.rewardRoleId} of challenge #${challenge.id} is gone`);
+  }
+  for (const row of rows) {
+    let gotRole = false;
+    const isWinner = topWinner !== null && row.userId === topWinner.userId;
     if (guild && role) {
-      const rows = overallRankProgress(db.challengeParticipants(challenge.id), goals, totalsByGoal)
-        .filter((r) => r.share > 0)
-        .slice(0, REWARD_POSITIONS);
-      for (const row of rows) {
-        const member = await guild.members.fetch(row.userId).catch(() => null);
-        if (!member) continue;
+      const member = await guild.members.fetch(row.userId).catch(() => null);
+      if (member) {
         try {
           await member.roles.add(role, `Challenge #${challenge.id} top ${REWARD_POSITIONS}`);
-          rewarded++;
-          db.addChallengeEvent({ challengeId: challenge.id, ts: now, kind: 'reward', actorId: row.userId, actorName: names.get(row.userId) ?? null, detail: `rank ${row.rank}` });
+          gotRole = true;
         } catch (err) {
           const reason = err instanceof Error ? err.message : String(err);
           console.warn(`[challenges] guild ${challenge.guildId}: could not give role ${role.id} to ${row.userId}: ${reason}`);
         }
       }
-    } else {
-      console.warn(`[challenges] guild ${challenge.guildId}: reward role ${challenge.rewardRoleId} of challenge #${challenge.id} is gone`);
+    }
+    let gotXp = false;
+    if (isWinner) {
+      try {
+        awardChallengeXp(db, challenge.guildId, row.userId, now);
+        gotXp = true;
+      } catch (err) {
+        const reason = err instanceof Error ? err.message : String(err);
+        console.warn(`[challenges] guild ${challenge.guildId}: could not award challenge XP to ${row.userId}: ${reason}`);
+      }
+    }
+    if (gotRole || gotXp) {
+      rewarded++;
+      db.addChallengeEvent({ challengeId: challenge.id, ts: now, kind: 'reward', actorId: row.userId, actorName: names.get(row.userId) ?? null, detail: `rank ${row.rank}${gotXp ? ' · +100 XP' : ''}` });
     }
   }
   db.addChallengeEvent({

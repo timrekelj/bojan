@@ -1932,7 +1932,7 @@ export function challengeWizard(d: Pick<ChallengesPageData, 'wizard' | 'channels
         ${row({ id: 'challengeStart', label: 'Start date', help: 'YYYY-MM-DD, empty = starts when created. UTC day.', control: dateEl('challengeStart', 'startDate', w.draft.startDate) })}
         ${row({ id: 'challengeEnd', label: 'End date', help: 'The whole UTC day counts. Must be in the future.', control: dateEl('challengeEnd', 'endDate', w.draft.endDate) })}
         <div class="row block"><div class="row-l"><span class="lbl">Posting</span><span class="help">Posted in the challenge channel from Settings.</span></div></div>
-        ${row({ id: 'challengeRole', label: 'Reward role', help: 'Granted permanently to the top 3 with progress above 0 when the challenge ends.', control: selectEl('challengeRole', 'rewardRoleId', `<option value="">— no reward —</option>${roleOptions}`) })}
+        ${row({ id: 'challengeRole', label: 'Reward role', help: 'Granted permanently to the top 3 with progress above 0 when the challenge ends. Rank 1 also gets +100 XP.', control: selectEl('challengeRole', 'rewardRoleId', `<option value="">— no reward —</option>${roleOptions}`) })}
       </div>
       <div class="savebar"><span class="muted">Step 2 of 3</span>${backButton}<button type="submit">Next: review</button></div>
     </form>`;
@@ -2036,7 +2036,7 @@ export function challengesPage(d: ChallengesPageData, now: number = Date.now()):
   const body = `
     ${challengeFlash(d.flash)}
     <section class="card" aria-labelledby="h-challenges"><div class="card-head"><h2 id="h-challenges">Challenges</h2><span class="sub">${escapeHtml(fmt(d.counts.all))} total</span></div>
-      <p class="card-sub">Time-limited goals on the existing stats, plus manually logged push-ups and custom goals (squats, steps, anything). Members join on the posted card; progress counts from the challenge start for everyone who joined. When it ends, the top 3 by overall goal share get the reward role permanently.</p>
+      <p class="card-sub">Time-limited goals on the existing stats, plus manually logged push-ups and custom goals (squats, steps, anything). Members join on the posted card; progress counts from the challenge start for everyone who joined. When it ends, the top 3 by overall goal share get the reward role permanently, and the winner gets a +100 XP bonus.</p>
       <div class="pills card-pills">${rolePill}</div>
       <div class="toolbar">
         <nav class="seg" aria-label="Challenge status">${filters}</nav>
@@ -2208,7 +2208,7 @@ export function challengeDetailPage(d: ChallengeDetailData, now: number = Date.n
   const actions =
     (d.status === 'ended'
       ? ''
-      : `<form method="post" action="/challenge-end"><input type="hidden" name="id" value="${c.id}"><button type="submit" class="btn ghost" onclick="return confirm('End this challenge now and grant the reward role?')">End now</button></form>`) +
+      : `<form method="post" action="/challenge-end"><input type="hidden" name="id" value="${c.id}"><button type="submit" class="btn ghost" onclick="return confirm('End this challenge now and grant the reward role to the top 3 plus +100 XP to the winner?')">End now</button></form>`) +
     `<form method="post" action="/challenge-delete"><input type="hidden" name="id" value="${c.id}"><button type="submit" class="btn ghost" onclick="return confirm('Delete this challenge and its card?')">Delete</button></form>`;
 
   const goalCards = d.goals
