@@ -14,18 +14,31 @@ export interface ParsedReply {
  */
 export function parseAgentReply(text: string): ParsedReply {
   const src = text ?? '';
-  const re = /```json[^\S\r\n]*\r?\n([\s\S]*?)```/gi;
-  let last: RegExpExecArray | null = null;
-  for (let m = re.exec(src); m; m = re.exec(src)) last = m;
-  if (!last) return { visible: src.trim(), result: null };
-  const visible = src.slice(0, last.index).trim();
-  try {
-    const parsed: unknown = JSON.parse(last[1]!.trim());
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return { visible, result: parsed as Record<string, unknown> };
-  } catch {
-    // invalid JSON: fall through
+  const openRe = /```json[^\S\r\n]*\r?\n/gi;
+  const opens: { index: number; body: number }[] = [];
+  for (let m = openRe.exec(src); m; m = openRe.exec(src)) opens.push({ index: m.index, body: m.index + m[0].length });
+  const closed = opens.filter((o) => src.indexOf('```', o.body) !== -1);
+  if (closed.length === 0) return { visible: src.trim(), result: null };
+  // A plan may itself contain ``` fences (inside a JSON string), so the first closing fence is not
+  // necessarily the block's end: try each closing fence, and earlier openings if the last one fails.
+  for (let i = closed.length - 1; i >= 0; i--) {
+    const open = closed[i]!;
+    for (let end = src.indexOf('```', open.body); end !== -1; end = src.indexOf('```', end + 3)) {
+      const parsed = tryParseObject(src.slice(open.body, end));
+      if (parsed) return { visible: src.slice(0, open.index).trim(), result: parsed };
+    }
   }
-  return { visible, result: null };
+  return { visible: src.slice(0, closed[closed.length - 1]!.index).trim(), result: null };
+}
+
+function tryParseObject(raw: string): Record<string, unknown> | null {
+  try {
+    const parsed: unknown = JSON.parse(raw.trim());
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed as Record<string, unknown>;
+  } catch {
+    // invalid JSON
+  }
+  return null;
 }
 
 export type PlanStatus = 'needs_input' | 'cancelled';
@@ -49,7 +62,7 @@ export function normalizePlanResult(raw: Record<string, unknown> | null): PlanRe
   const status = str(raw.status);
   if (!PLAN_STATUSES.includes(status)) return null;
   const questions = Array.isArray(raw.questions) ? raw.questions.map(str).filter((q) => q.length > 0) : [];
-  return { status: status === 'cancelled' ? 'cancelled' : 'needs_input', title: str(raw.title), plan: str(raw.plan), questions };
+  return { status: status === 'cancelled' ? 'cancelled' : 'needs_input', title: str(raw.title).slice(0, 200), plan: str(raw.plan), questions };
 }
 
 export type BuildResult = { status: 'pr_opened'; prUrl: string; summary: string } | { status: 'failed'; reason: string };

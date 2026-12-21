@@ -25,7 +25,8 @@ function niceScale(max: number): { top: number; step: number } {
   const raw = max / target;
   const pow = 10 ** Math.floor(Math.log10(raw));
   const f = raw / pow;
-  const step = (f <= 1 ? 1 : f <= 2 ? 2 : f <= 5 ? 5 : 10) * pow;
+  // Counts are whole numbers: never a fractional step (0.5 ticks on a quiet week).
+  const step = Math.max(1, (f <= 1 ? 1 : f <= 2 ? 2 : f <= 5 ? 5 : 10) * pow);
   return { top: Math.ceil(max / step) * step, step };
 }
 
@@ -161,7 +162,7 @@ export function renderHeatmapSvg(grid: number[][], opts: { title?: string } = {}
   parts.push(`<text x="${swStart - 12}" y="${ly + 7}" text-anchor="end" font-family="${FONT}" font-size="20" fill="${MUTED}">Less</text>`);
   for (let i = 0; i < 5; i++) {
     const x = swStart + i * (sw + swGap);
-    const fill = i === 0 ? '#ffffff' : heatColor(i / 4);
+    const fill = i === 0 ? '#ffffff' : heatColor((i / 4) ** HEAT_GAMMA); // same curve as the cells
     parts.push(`<rect y="${ly - sw / 2}" x="${x}" width="${sw}" height="${sw}" rx="5" ry="5" fill="${fill}" fill-opacity="${i === 0 ? 0.05 : 1}"/>`);
   }
   parts.push(`<text x="${right0}" y="${ly + 7}" text-anchor="end" font-family="${FONT}" font-size="20" fill="${MUTED}">More</text>`);

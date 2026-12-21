@@ -83,6 +83,8 @@ export class BuilderRunner {
   private readonly starting = new Set<string>();
   private queueTimer: NodeJS.Timeout | null = null;
   private drainingQueue = false;
+  /** Jobs whose approval is in flight, so a double-clicked button can't start two builds. */
+  private readonly approving = new Set<number>();
   /** Shared by the chat assistant: refuses model calls while an OpenCode Go limit is nearly used up. */
   readonly limitGate = new LimitGate();
   private readonly github: GithubApi;
@@ -544,8 +546,14 @@ export class BuilderRunner {
     if (job.status === 'planning') return 'The plan is still being written…';
     if (job.status !== 'awaiting_input') return 'This plan was already approved.';
     if (!this.configured) return 'The OpenCode agent is not configured.';
-    console.log(`[builder] guild=${job.guildId} job=${job.id} approved via button by ${actorName}`);
-    await this.startApproved(job.id, job.lastPlan?.trim() ?? '');
+    if (this.approving.has(job.id)) return 'This plan was already approved.';
+    this.approving.add(job.id);
+    try {
+      console.log(`[builder] guild=${job.guildId} job=${job.id} approved via button by ${actorName}`);
+      await this.startApproved(job.id, job.lastPlan?.trim() ?? '');
+    } finally {
+      this.approving.delete(job.id);
+    }
     return null;
   }
 
@@ -557,15 +565,16 @@ export class BuilderRunner {
     const title = job.title ?? '';
     // build now when a slot is free (and nobody is waiting ahead), otherwise queue up
     job = this.db.getBuildJob(job.id) ?? job;
-    const slotFree = freeSlots(this.db.countBuildingJobs(), this.db.getBuilderSettings().maxParallelBuilds) > 0;
+    const slotFree = () => freeSlots(this.db.countBuildingJobs(), this.db.getBuilderSettings().maxParallelBuilds) > 0;
     let limitNote: string | null = null;
-    if (slotFree && this.db.listBuildJobsByStatus(['queued']).length === 0) {
+    if (slotFree() && this.db.listBuildJobsByStatus(['queued']).length === 0) {
       limitNote = await this.limitDenial();
-      if (!limitNote) {
+      // Re-check after the await: another approval may have taken the slot meanwhile.
+      if (!limitNote && slotFree()) {
         this.launchBuild(this.db.getBuildJob(job.id) ?? job, planText);
         return;
       }
-      console.warn(`[builder] guild=${job.guildId} job=${job.id} build not started yet: ${limitNote}`);
+      console.warn(`[builder] guild=${job.guildId} job=${job.id} build not started yet: ${limitNote ?? 'build slot taken meanwhile'}`);
     }
     this.db.setBuildJobStatus(job.id, 'queued');
     const queued = this.db.getBuildJob(job.id) ?? job;

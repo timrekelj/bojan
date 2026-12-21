@@ -58,7 +58,7 @@ export function gatherWeeklyData(
   const awardRows = db.reactionMessageStats(g, week.start, week.end);
   const messageRows = db.messageActivity(g, week.start, week.end);
   const all = db.usersInRange(g, week.start, week.end);
-  const prev = previousWeekBounds(week);
+  const prev = previousWeekBounds(week, tz);
   const prevTotal = db.countMessages(g, prev.start, prev.end);
   return {
     week,

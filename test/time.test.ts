@@ -1,5 +1,6 @@
 import { check, section, runChecks } from './helpers.js';
 import { isWeeklyDue } from '../src/scheduler.js';
+import { historyPeriods } from '../src/history.js';
 import { currentWeekBounds, lastWeekBounds, previousWeekBounds, startOfDay, weekKey, weekRangeLabel, zonedToUtcMs } from '../src/stats.js';
 
 section("timezone math");
@@ -8,13 +9,26 @@ const wk = weekKey('Europe/Ljubljana', new Date('2026-11-18T12:00:00Z'));
 check('weekKey Ljubljana', wk === '2026-11-16', wk);
 const lw = lastWeekBounds('Europe/Ljubljana', new Date('2026-11-18T12:00:00Z'));
 check('lastWeek label', weekRangeLabel(lw, 'Europe/Ljubljana') === '9 Nov – 15 Nov 2026', weekRangeLabel(lw, 'Europe/Ljubljana'));
-const pw = previousWeekBounds(lw);
+check('lastWeekBounds key is the local Monday east of UTC', lw.key === '2026-11-09' && new Date(lw.start).toISOString() === '2026-11-08T23:00:00.000Z', JSON.stringify(lw));
+const pw = previousWeekBounds(lw, 'Europe/Ljubljana');
 check(
   'previousWeekBounds shifts back 7 days',
-  pw.start === lw.start - 7 * 86_400_000 && pw.end === lw.start && pw.key === '2026-11-01' && new Date(pw.start).toISOString() === '2026-11-01T23:00:00.000Z' &&
-    previousWeekBounds({ start: Date.UTC(2026, 10, 9), end: Date.UTC(2026, 10, 16), key: '2026-11-09' }).key === '2026-11-02',
+  pw.start === lw.start - 7 * 86_400_000 && pw.end === lw.start && pw.key === '2026-11-02' && new Date(pw.start).toISOString() === '2026-11-01T23:00:00.000Z' &&
+    previousWeekBounds({ start: Date.UTC(2026, 10, 9), end: Date.UTC(2026, 10, 16), key: '2026-11-09' }, 'UTC').key === '2026-11-02',
   JSON.stringify(pw),
 );
+// DST: Ljubljana falls back on Sunday 2026-10-25, so that week is 169 hours, and both ends are local midnights.
+{
+  const fall = lastWeekBounds('Europe/Ljubljana', new Date('2026-10-28T12:00:00Z'));
+  check(
+    'lastWeekBounds across fall-back DST',
+    fall.key === '2026-10-19' && new Date(fall.start).toISOString() === '2026-10-18T22:00:00.000Z' && new Date(fall.end).toISOString() === '2026-10-25T23:00:00.000Z',
+    JSON.stringify(fall),
+  );
+  const prevOfNext = previousWeekBounds(lastWeekBounds('Europe/Ljubljana', new Date('2026-11-04T12:00:00Z')), 'Europe/Ljubljana');
+  check('previousWeekBounds across DST matches lastWeekBounds', prevOfNext.start === fall.start && prevOfNext.end === fall.end && prevOfNext.key === fall.key, JSON.stringify(prevOfNext));
+  check('historyPeriods weeks non-empty east of UTC', historyPeriods('week', 'Europe/Ljubljana', Date.parse('2026-09-01T00:00:00Z'), Date.parse('2026-11-18T12:00:00Z')).length > 0);
+}
 // Ljubljana is UTC+1 in November: Monday 2026-11-09 00:00 local == 2026-11-08 23:00 UTC
 check('zonedToUtcMs', new Date(zonedToUtcMs('Europe/Ljubljana', 2026, 11, 9)).toISOString() === '2026-11-08T23:00:00.000Z', new Date(zonedToUtcMs('Europe/Ljubljana', 2026, 11, 9)).toISOString());
 // summer: UTC+2

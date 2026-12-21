@@ -117,8 +117,9 @@ db.recordReaction({ guildId: G, channelId: 'c1', messageId: 'a0', authorId: 'ali
 db.recordReaction({ guildId: G, channelId: 'c1', messageId: 'a0', authorId: 'alice', reactorId: 'carol', emojiKey: '👍', emojiLabel: '👍', ts: now - 2 * H });
 db.recordReaction({ guildId: G, channelId: 'c1', messageId: 'a1', authorId: 'alice', reactorId: 'dave', emojiKey: '1234', emojiLabel: '<:party:1234>', ts: now - 3 * H });
 db.recordReaction({ guildId: G, channelId: 'c1', messageId: 'c0', authorId: 'carol', reactorId: 'bob', emojiKey: '👍', emojiLabel: '👍', ts: now - 4 * H });
-db.recordReaction({ guildId: G, channelId: 'c1', messageId: 'a0', authorId: 'alice', reactorId: 'bob', emojiKey: '👍', emojiLabel: '👍', ts: now }); // duplicate add
+const reAdded = db.recordReaction({ guildId: G, channelId: 'c1', messageId: 'a0', authorId: 'alice', reactorId: 'bob', emojiKey: '👍', emojiLabel: '👍', ts: now }); // duplicate add
 check('reaction dedup', db.countReactions(G) === 4, `got ${db.countReactions(G)}`);
+check('recordReaction reports a re-add as not new (no XP for it)', reAdded === false);
 const rs = db.reactionStats(G, 'alice');
 check('reactions received', rs.received === 3, `got ${rs.received}`);
 check('reactions given', db.reactionStats(G, 'bob').given === 2);
@@ -301,7 +302,7 @@ const weeklyTexts = (components: { toJSON(): unknown }[]): string[] => {
 {
   const AG = 'awards-guild';
   const t0 = 1_000_000;
-  const rx = (messageId: string, authorId: string, reactorId: string, ts: number, emoji = '👍'): void =>
+  const rx = (messageId: string, authorId: string, reactorId: string, ts: number, emoji = '👍'): boolean =>
     db.recordReaction({ guildId: AG, channelId: 'c1', messageId, authorId, reactorId, emojiKey: emoji, emojiLabel: emoji, ts });
   const give = (who: string, n: number): void => {
     for (let i = 0; i < n; i++) rx(`${who}-${i}`, 'tgt', who, t0 + 20);
