@@ -63,6 +63,6 @@ export function buildFreeGameMessage(game: FreeGame, opts: { pingRoleId?: string
   return {
     flags: MessageFlags.IsComponentsV2 as const,
     components,
-    allowedMentions: role ? { roles: [role] } : NO_MENTIONS,
+    allowedMentions: role ? { parse: [], roles: [role] } : NO_MENTIONS,
   };
 }

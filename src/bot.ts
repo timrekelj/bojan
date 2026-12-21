@@ -15,7 +15,7 @@ import {
 } from 'discord.js';
 import type { BotDatabase } from './db.js';
 import { config } from './config.js';
-import { CLIENT_INTENTS, CLIENT_PARTIALS } from './discord.js';
+import { CLIENT_INTENTS, CLIENT_PARTIALS, NO_MENTIONS } from './discord.js';
 import { consumeBotDeleted } from './botdeletes.js';
 import { activityTypeLabel, countImageAttachments, countSocialLinks, countWords, fmt, fmtDate, fmtDuration, localParts, zonedToUtcMs } from './stats.js';
 import { buildActivityMessage, buildLeaderboardMessage } from './cards.js';
@@ -178,7 +178,7 @@ async function handleCommand(interaction: ChatInputCommandInteraction, db: BotDa
     const user = interaction.options.getUser('user') ?? interaction.user;
     const summary = db.activitySummary(guildId, user.id, name);
     if (!summary) {
-      await interaction.reply({ content: `No recorded sessions for **${name}**${user.id === interaction.user.id ? '' : ` for ${user.username}`}. Start it while the bot is online and try again.`, flags: MessageFlags.Ephemeral });
+      await interaction.reply({ content: `No recorded sessions for **${name}**${user.id === interaction.user.id ? '' : ` for ${user.username}`}. Start it while the bot is online and try again.`, flags: MessageFlags.Ephemeral, allowedMentions: NO_MENTIONS });
       return;
     }
     const now = Date.now();
@@ -543,15 +543,8 @@ export function registerEvents(client: Client, db: BotDatabase, builder: Builder
         if (!full) return;
         // A bot or webhook message has no member author to reward.
         if (full.author?.bot || full.webhookId) return;
-        // Reaction XP goes to the message author; a self-reaction earns nothing.
-        const settings = db.getSettings(guildId);
-        const target = reactionXpTarget(full.author?.id, user.id);
-        if (settings.levelingEnabled && target) {
-          void handleReactionXp(client, db, guildId, target, full.member?.displayName ?? full.author.displayName, settings.levelupChannelId, settings.timezone)
-            .catch((err) => console.error(`[levels] reaction xp failed in guild ${guildId}:`, err));
-        }
         const { key, label } = emojiParts(reaction.emoji);
-        db.recordReaction({
+        const isNew = db.recordReaction({
           guildId,
           channelId: full.channelId,
           messageId: full.id,
@@ -561,6 +554,14 @@ export function registerEvents(client: Client, db: BotDatabase, builder: Builder
           emojiLabel: label,
           ts: Date.now(),
         });
+        // Reaction XP goes to the message author; a self-reaction earns nothing. Only the first add
+        // of an emoji by a member counts, so removing and re-adding a reaction can't farm XP.
+        const settings = db.getSettings(guildId);
+        const target = reactionXpTarget(full.author?.id, user.id);
+        if (isNew && settings.levelingEnabled && target) {
+          void handleReactionXp(client, db, guildId, target, full.member?.displayName ?? full.author.displayName, settings.levelupChannelId, settings.timezone)
+            .catch((err) => console.error(`[levels] reaction xp failed in guild ${guildId}:`, err));
+        }
       } catch {
         // reaction tracking is best-effort (partials, deleted messages, ...)
       }

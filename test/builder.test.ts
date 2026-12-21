@@ -34,6 +34,8 @@ section("self-building (builder)");
   check('parseAgentReply: invalid JSON', r3.visible === 'Hi' && r3.result === null);
   const r4 = parseAgentReply(`a\n${json({ status: 'needs_input' })}\nb\n${json({ status: 'approved' })}`);
   check('parseAgentReply: last block wins', r4.result?.status === 'approved' && r4.visible.includes('b'));
+  const r5 = parseAgentReply(`Plan:\n${json({ status: 'needs_input', title: 'T', plan: 'Add:\n```ts\nconst x = 1;\n```\ndone', questions: [] })}`);
+  check('parseAgentReply: code fences inside the plan string', r5.visible === 'Plan:' && r5.result?.plan === 'Add:\n```ts\nconst x = 1;\n```\ndone');
   check('parseAgentReply: crlf + empty input', parseAgentReply('x\r\n```json\r\n{"a":1}\r\n```\r\n').result?.a === 1 && parseAgentReply('').result === null);
   check('parseAgentReply: non-object json ignored', parseAgentReply('x\n```json\n[1,2]\n```').result === null);
 

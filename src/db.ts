@@ -1497,10 +1497,12 @@ export class BotDatabase {
 
   // ---- reactions --------------------------------------------------------
 
-  recordReaction(r: ReactionRow): void {
-    this.db
+  /** Record a reaction; returns false when this (message, reactor, emoji) was already recorded (e.g. removed and re-added). */
+  recordReaction(r: ReactionRow): boolean {
+    const res = this.db
       .prepare('INSERT OR IGNORE INTO reactions (guild_id, channel_id, message_id, author_id, reactor_id, emoji_key, emoji_label, ts) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
       .run(r.guildId, r.channelId, r.messageId, r.authorId, r.reactorId, r.emojiKey, r.emojiLabel, r.ts);
+    return Number(res.changes) > 0;
   }
 
   /** Insert many reaction rows in one transaction; returns how many were new. */

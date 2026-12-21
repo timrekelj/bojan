@@ -44,7 +44,9 @@ export async function maybeConvert(message: Message, db: BotDatabase, embedChann
     let target = url;
     if (isShortLink(url)) {
       const resolved = await canonicalizeUrl(url);
-      if (detectProvider(resolved)) target = resolved;
+      // Unresolved (still a short link): leave the working original alone rather than repost a mirror link that can't resolve.
+      if (isShortLink(resolved) || !detectProvider(resolved)) return;
+      target = resolved;
     }
     const provider = detectProvider(target);
     if (!provider) return;

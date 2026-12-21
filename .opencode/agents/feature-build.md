@@ -66,6 +66,15 @@ permissions:
     resource: "git push * HEAD:main"
     effect: deny
   - action: shell
+    resource: "git push * main *"
+    effect: deny
+  - action: shell
+    resource: "git push *:main*"
+    effect: deny
+  - action: shell
+    resource: "git push *refs/heads/main*"
+    effect: deny
+  - action: shell
     resource: "git push * +*"
     effect: deny
   - action: shell

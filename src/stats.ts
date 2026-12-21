@@ -59,33 +59,40 @@ export function startOfDay(timeZone: string, now = new Date()): number {
   return zonedToUtcMs(timeZone, y, mo, d);
 }
 
+/** YYYY-MM-DD of a calendar date; day/month overflow is normalised (d - 7 etc.). */
+function ymdKey(y: number, mo: number, d: number): string {
+  const t = new Date(Date.UTC(y, mo - 1, d));
+  return `${t.getUTCFullYear()}-${String(t.getUTCMonth() + 1).padStart(2, '0')}-${String(t.getUTCDate()).padStart(2, '0')}`;
+}
+
+/**
+ * The Monday-Sunday week starting on local Monday `y-mo-d`, `dayOffset` days later (e.g. -7 for the week before).
+ * Both ends are local midnights, so a week spanning a DST change is 167 or 169 hours long.
+ */
+export function weekBoundsFromMonday(timeZone: string, y: number, mo: number, d: number, dayOffset = 0): WeekBounds {
+  const key = ymdKey(y, mo, d + dayOffset);
+  const next = ymdKey(y, mo, d + dayOffset + 7);
+  const [ky, kmo, kd] = key.split('-').map(Number) as [number, number, number];
+  const [ny, nmo, nd] = next.split('-').map(Number) as [number, number, number];
+  return { start: zonedToUtcMs(timeZone, ky, kmo, kd), end: zonedToUtcMs(timeZone, ny, nmo, nd), key };
+}
+
 /** The most recently completed Monday-Sunday week in `timeZone`. */
 export function lastWeekBounds(timeZone: string, now = new Date()): WeekBounds {
-  const thisMonday = weekKey(timeZone, now);
-  const [y, mo, d] = thisMonday.split('-').map(Number) as [number, number, number];
-  const start = zonedToUtcMs(timeZone, y, mo, d) - 7 * 86_400_000;
-  const end = zonedToUtcMs(timeZone, y, mo, d);
-  const prev = new Date(start);
-  const key = `${prev.getUTCFullYear()}-${String(prev.getUTCMonth() + 1).padStart(2, '0')}-${String(prev.getUTCDate()).padStart(2, '0')}`;
-  return { start, end, key };
+  const [y, mo, d] = weekKey(timeZone, now).split('-').map(Number) as [number, number, number];
+  return weekBoundsFromMonday(timeZone, y, mo, d, -7);
 }
 
 /** The Monday-Sunday week immediately before `week`. */
-export function previousWeekBounds(week: WeekBounds): WeekBounds {
-  const start = week.start - 7 * 86_400_000;
-  const end = week.start;
+export function previousWeekBounds(week: WeekBounds, timeZone: string): WeekBounds {
   const [y, mo, d] = week.key.split('-').map(Number) as [number, number, number];
-  const prev = new Date(Date.UTC(y, mo - 1, d - 7));
-  const key = `${prev.getUTCFullYear()}-${String(prev.getUTCMonth() + 1).padStart(2, '0')}-${String(prev.getUTCDate()).padStart(2, '0')}`;
-  return { start, end, key };
+  return weekBoundsFromMonday(timeZone, y, mo, d, -7);
 }
 
 /** The current, in-progress week. */
 export function currentWeekBounds(timeZone: string, now = new Date()): WeekBounds {
-  const key = weekKey(timeZone, now);
-  const [y, mo, d] = key.split('-').map(Number) as [number, number, number];
-  const start = zonedToUtcMs(timeZone, y, mo, d);
-  return { start, end: start + 7 * 86_400_000, key };
+  const [y, mo, d] = weekKey(timeZone, now).split('-').map(Number) as [number, number, number];
+  return weekBoundsFromMonday(timeZone, y, mo, d);
 }
 
 // ---- months -------------------------------------------------------------
@@ -281,7 +288,8 @@ export function weekRangeLabel(b: WeekBounds, timeZone: string): string {
 export function daySeries(week: WeekBounds, timeZone: string): { key: string; label: string }[] {
   const out: { key: string; label: string }[] = [];
   for (let i = 0; i < 7; i++) {
-    const d = new Date(week.start + i * 86_400_000);
+    // Noon of each day, so a DST change inside the week can't land on the wrong date.
+    const d = new Date(week.start + i * 86_400_000 + 12 * 3_600_000);
     const p = localParts(timeZone, d);
     const key = `${p.y}-${String(p.mo).padStart(2, '0')}-${String(p.d).padStart(2, '0')}`;
     const label = new Intl.DateTimeFormat('en-GB', { timeZone, weekday: 'short', day: 'numeric' }).format(d);

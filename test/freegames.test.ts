@@ -34,7 +34,7 @@ section("free games");
   const card = buildFreeGameMessage(cool, { pingRoleId: '123' });
   const cardJson = JSON.stringify(card.components.map((c) => c.toJSON()));
   check('announcement card: V2 flag, role ping, attribution, link button',
-    card.flags === MessageFlags.IsComponentsV2 && cardJson.includes('<@&123>') && cardJson.includes('via FreeStuff') && cardJson.includes('Open on Steam') && JSON.stringify(card.allowedMentions) === '{"roles":["123"]}');
+    card.flags === MessageFlags.IsComponentsV2 && cardJson.includes('<@&123>') && cardJson.includes('via FreeStuff') && cardJson.includes('Open on Steam') && JSON.stringify(card.allowedMentions) === '{"parse":[],"roles":["123"]}');
   const plain = buildFreeGameMessage(fixtures[0]!);
   check('announcement card: no ping → no mentions', 'parse' in plain.allowedMentions && plain.allowedMentions.parse.length === 0);
 

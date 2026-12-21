@@ -18,7 +18,7 @@ section("emoji usage leaderboard");
   const edir = tempDir('bojan-emoji-');
   const edb = new BotDatabase(join(edir, 'emoji.db'));
   const EG = 'guild-emoji';
-  const react = (messageId: string, reactorId: string, emojiKey = '🎯'): void => edb.recordReaction({ guildId: EG, channelId: 'c1', messageId, authorId: 'author', reactorId, emojiKey, emojiLabel: emojiKey, ts: 1000 });
+  const react = (messageId: string, reactorId: string, emojiKey = '🎯'): boolean => edb.recordReaction({ guildId: EG, channelId: 'c1', messageId, authorId: 'author', reactorId, emojiKey, emojiLabel: emojiKey, ts: 1000 });
   react('m1', 'bob');
   react('m2', 'bob');
   react('m3', 'carol');

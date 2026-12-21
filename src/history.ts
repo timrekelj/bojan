@@ -1,4 +1,4 @@
-import { lastMonthBounds, lastWeekBounds, localParts, monthBounds, monthLabel, weekKey, weekRangeLabel, zonedToUtcMs, type MonthBounds, type WeekBounds } from './stats.js';
+import { lastMonthBounds, lastWeekBounds, localParts, monthBounds, monthLabel, weekBoundsFromMonday, weekKey, weekRangeLabel, zonedToUtcMs, type MonthBounds, type WeekBounds } from './stats.js';
 
 export type HistoryKind = 'week' | 'month';
 
@@ -23,7 +23,7 @@ function shortDate(ts: number, timeZone: string): string {
   return new Intl.DateTimeFormat('en-GB', { timeZone, day: 'numeric', month: 'short' }).format(new Date(ts));
 }
 
-/** A completed week, keyed by its Monday. Bounds mirror `lastWeekBounds`: end at the next Monday's local midnight, start = end - 7 days. */
+/** A completed week, keyed by its Monday. Bounds mirror `lastWeekBounds`: local Monday midnight to the next Monday's local midnight. */
 function weekPeriod(timeZone: string, key: string): HistoryPeriod | null {
   const m = WEEK_RE.exec(key);
   if (!m) return null;
@@ -33,10 +33,8 @@ function weekPeriod(timeZone: string, key: string): HistoryPeriod | null {
   // Reject normalised dates (2026-02-30) and non-Mondays.
   const local = localParts(timeZone, new Date(zonedToUtcMs(timeZone, y, mo, d)));
   if (local.y !== y || local.mo !== mo || local.d !== d || local.weekday !== 1) return null;
-  const next = new Date(Date.UTC(y, mo - 1, d + 7));
-  const end = zonedToUtcMs(timeZone, next.getUTCFullYear(), next.getUTCMonth() + 1, next.getUTCDate());
-  const start = end - 7 * 86_400_000;
-  const bounds: WeekBounds = { start, end, key };
+  const bounds = weekBoundsFromMonday(timeZone, y, mo, d);
+  const { start, end } = bounds;
   return { key, start, end, label: weekRangeLabel(bounds, timeZone), short: shortDate(start, timeZone) };
 }
 

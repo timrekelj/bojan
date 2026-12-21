@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Hono, type Context, type Next } from 'hono';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
+import { bodyLimit } from 'hono/body-limit';
 import { serve } from '@hono/node-server';
 import { ChannelType, PermissionFlagsBits, type Client, type ForumChannel, type SendableChannels } from 'discord.js';
 import type { BotDatabase, ChallengeFilter, ChallengeSort, DbMaintenanceAction, Settings, WebSessionRow } from '../db.js';
@@ -58,6 +59,8 @@ declare module 'hono' {
 
 const SID_COOKIE = 'sid';
 const STATE_COOKIE = 'oauth_state';
+// Mark cookies Secure when the dashboard is served over https (plain-http local dev keeps working).
+const SECURE_COOKIES = config.dashboardUrl.startsWith('https://');
 const SESSION_TTL_MS = 7 * 86400_000; // session lifetime, matched by the cookie's maxAge
 const sessions = new Map<string, Session>(); // sid -> session (runtime cache; the DB is the source of truth)
 const startedAt = Date.now();
@@ -136,10 +139,10 @@ function discordAuthUrl(state: string): string {
     client_id: config.clientId,
     redirect_uri: `${config.dashboardUrl}/auth/callback`,
     response_type: 'code',
-    // Note: the guilds.member scope was removed by Discord; with the plain
-    // `guilds` scope we check membership via GET /users/@me/guilds/{id}/member
-    // after the token exchange (see checkGuildAdmin).
-    scope: 'identify guilds',
+    // `guilds.members.read` is what GET /users/@me/guilds/{id}/member needs; it
+    // returns the member's roles, so ADMIN_ROLE_ID can be honoured. Without it
+    // checkGuildAdmin falls back to /users/@me/guilds (Administrator/owner only).
+    scope: 'identify guilds guilds.members.read',
     state,
     prompt: 'consent',
   });
@@ -253,7 +256,7 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
   app.get('/health', (c) => c.json({ ok: true, uptimeSec: Math.floor((Date.now() - startedAt) / 1000) }));
 
   // FreeStuff webhook: public (authenticated by Ed25519 signature, not the dashboard session).
-  app.post('/webhooks/freestuff', async (c) => {
+  app.post('/webhooks/freestuff', bodyLimit({ maxSize: 1024 * 1024, onError: (c) => c.body(null, 413) }), async (c) => {
     c.header('X-Set-Compatibility-Date', FREESTUFF_COMPAT_DATE);
     const rawBody = await c.req.text();
     const result = handleFreeStuffWebhook(
@@ -274,7 +277,7 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
   app.get('/login', (c) => {
     if (verifySessionCookie(getCookie(c)[SID_COOKIE])) return c.redirect('/dashboard');
     const state = randomBytes(16).toString('hex');
-    setCookie(c, STATE_COOKIE, `${state}.${sign(state)}`, { httpOnly: true, sameSite: 'Lax', path: '/', maxAge: 600 });
+    setCookie(c, STATE_COOKIE, `${state}.${sign(state)}`, { httpOnly: true, secure: SECURE_COOKIES, sameSite: 'Lax', path: '/', maxAge: 600 });
     return c.html(loginPage(discordAuthUrl(state)));
   });
 
@@ -314,7 +317,7 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
       };
       sessions.set(sid, session);
       db.saveWebSession({ sid, userId: session.userId, username: session.username, avatar, accessToken: session.accessToken, createdAt: now, expiresAt: session.expiresAt });
-      setCookie(c, SID_COOKIE, sessionCookieValue(sid), { httpOnly: true, sameSite: 'Lax', path: '/', maxAge: SESSION_TTL_MS / 1000 });
+      setCookie(c, SID_COOKIE, sessionCookieValue(sid), { httpOnly: true, secure: SECURE_COOKIES, sameSite: 'Lax', path: '/', maxAge: SESSION_TTL_MS / 1000 });
       return c.redirect('/dashboard');
     } catch (err) {
       console.error('[web] oauth callback failed:', err);
