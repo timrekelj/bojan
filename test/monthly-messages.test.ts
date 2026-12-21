@@ -268,6 +268,38 @@ section("weekly voice section, monthly recap messages, monthly scheduling");
       'gatherWeeklyData: a week with no data renders without throwing',
       emptyWeek.weekTotal === 0 && emptyWeek.weekReactions === 0 && emptyWeek.activeMembers === 0 && (emptyWeek.topVoice ?? []).length === 0 && emptyWeek.topMessagers.length === 0,
     );
+
+    // gatherWeeklyData: previous-week counts stay separate and all messagers are returned.
+    const WG = 'weekly-compare-guild';
+    const wsettings = gdb.getSettings(WG);
+    const wgStub = { id: WG, afkChannelId: null, iconURL: () => null };
+    const prevWeek = { start: Date.UTC(2026, 10, 2), end: Date.UTC(2026, 10, 9), key: '2026-11-02' };
+    gdb.recordMessage(WG, 'c1', 'prev1', prevWeek.start + 1 * HR, 'pv1');
+    gdb.recordMessage(WG, 'c1', 'prev1', prevWeek.start + 2 * HR, 'pv2');
+    gdb.recordMessage(WG, 'c1', 'prev2', prevWeek.start + 3 * HR, 'pv3');
+    gdb.recordReaction({ guildId: WG, channelId: 'c1', messageId: 'pv1', authorId: 'prev1', reactorId: 'prev2', emojiKey: 'x', emojiLabel: 'x', ts: prevWeek.start + 1 * HR });
+    gdb.recordReaction({ guildId: WG, channelId: 'c1', messageId: 'pv2', authorId: 'prev1', reactorId: 'prev2', emojiKey: 'y', emojiLabel: 'y', ts: prevWeek.start + 2 * HR });
+    gdb.recordReaction({ guildId: WG, channelId: 'c1', messageId: 'pv3', authorId: 'prev2', reactorId: 'prev1', emojiKey: 'z', emojiLabel: 'z', ts: prevWeek.start + 3 * HR });
+    for (let i = 0; i < 7; i++) gdb.recordMessage(WG, 'c1', `author${i}`, week.start + (i + 1) * HR, `cur-${i}`);
+    gdb.recordReaction({ guildId: WG, channelId: 'c1', messageId: 'cur-0', authorId: 'author0', reactorId: 'author1', emojiKey: 'a', emojiLabel: 'a', ts: week.start + HR });
+    gdb.recordReaction({ guildId: WG, channelId: 'c1', messageId: 'cur-0', authorId: 'author0', reactorId: 'author2', emojiKey: 'b', emojiLabel: 'b', ts: week.start + HR });
+    const wgData = gatherWeeklyData(wgStub, gdb, wsettings, week, now);
+    check(
+      'gatherWeeklyData: all messagers returned, topMessagers capped at 5',
+      (wgData.allMessagers ?? []).length === 7 && wgData.topMessagers.length === 5 && wgData.allMessagers?.[6]?.userId === 'author6' && wgData.allMessagers?.[0]?.messages === 1,
+      JSON.stringify({ all: wgData.allMessagers, top: wgData.topMessagers }),
+    );
+    check(
+      'gatherWeeklyData: previous-week counts come only from the previous week',
+      wgData.weekTotal === 7 && wgData.weekReactions === 2 && wgData.activeMembers === 7 &&
+        wgData.prevWeekTotal === 3 && wgData.prevWeekReactions === 3 && wgData.prevActiveMembers === 2,
+      JSON.stringify({ wt: wgData.weekTotal, wr: wgData.weekReactions, am: wgData.activeMembers, pt: wgData.prevWeekTotal, pr: wgData.prevWeekReactions, pa: wgData.prevActiveMembers }),
+    );
+    const wgTexts = textsOf(buildWeeklyStatsMessage(wgData).components).join('\n');
+    check(
+      'gatherWeeklyData output renders previous-week comparison and all authors',
+      wgTexts.includes('-# vs previous week') && wgTexts.includes('<@author6>') && wgTexts.includes('\u001b[32m+4\u001b[0m'),
+    );
   }
 }
 

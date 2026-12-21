@@ -70,6 +70,16 @@ export function lastWeekBounds(timeZone: string, now = new Date()): WeekBounds {
   return { start, end, key };
 }
 
+/** The Monday-Sunday week immediately before `week`. */
+export function previousWeekBounds(week: WeekBounds): WeekBounds {
+  const start = week.start - 7 * 86_400_000;
+  const end = week.start;
+  const [y, mo, d] = week.key.split('-').map(Number) as [number, number, number];
+  const prev = new Date(Date.UTC(y, mo - 1, d - 7));
+  const key = `${prev.getUTCFullYear()}-${String(prev.getUTCMonth() + 1).padStart(2, '0')}-${String(prev.getUTCDate()).padStart(2, '0')}`;
+  return { start, end, key };
+}
+
 /** The current, in-progress week. */
 export function currentWeekBounds(timeZone: string, now = new Date()): WeekBounds {
   const key = weekKey(timeZone, now);

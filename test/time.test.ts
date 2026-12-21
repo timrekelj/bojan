@@ -1,6 +1,6 @@
 import { check, section, runChecks } from './helpers.js';
 import { isWeeklyDue } from '../src/scheduler.js';
-import { currentWeekBounds, lastWeekBounds, startOfDay, weekKey, weekRangeLabel, zonedToUtcMs } from '../src/stats.js';
+import { currentWeekBounds, lastWeekBounds, previousWeekBounds, startOfDay, weekKey, weekRangeLabel, zonedToUtcMs } from '../src/stats.js';
 
 section("timezone math");
 // timezone math: 2026-11-18 is a Wednesday; week key should be Monday 2026-11-16
@@ -8,6 +8,13 @@ const wk = weekKey('Europe/Ljubljana', new Date('2026-11-18T12:00:00Z'));
 check('weekKey Ljubljana', wk === '2026-11-16', wk);
 const lw = lastWeekBounds('Europe/Ljubljana', new Date('2026-11-18T12:00:00Z'));
 check('lastWeek label', weekRangeLabel(lw, 'Europe/Ljubljana') === '9 Nov – 15 Nov 2026', weekRangeLabel(lw, 'Europe/Ljubljana'));
+const pw = previousWeekBounds(lw);
+check(
+  'previousWeekBounds shifts back 7 days',
+  pw.start === lw.start - 7 * 86_400_000 && pw.end === lw.start && pw.key === '2026-11-01' && new Date(pw.start).toISOString() === '2026-11-01T23:00:00.000Z' &&
+    previousWeekBounds({ start: Date.UTC(2026, 10, 9), end: Date.UTC(2026, 10, 16), key: '2026-11-09' }).key === '2026-11-02',
+  JSON.stringify(pw),
+);
 // Ljubljana is UTC+1 in November: Monday 2026-11-09 00:00 local == 2026-11-08 23:00 UTC
 check('zonedToUtcMs', new Date(zonedToUtcMs('Europe/Ljubljana', 2026, 11, 9)).toISOString() === '2026-11-08T23:00:00.000Z', new Date(zonedToUtcMs('Europe/Ljubljana', 2026, 11, 9)).toISOString());
 // summer: UTC+2

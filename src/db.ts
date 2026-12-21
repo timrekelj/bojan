@@ -1355,6 +1355,13 @@ export class BotDatabase {
     return row?.ts ?? null;
   }
 
+  /** Every message author in [fromTs, toTs), same ordering as `topUsers` (messages DESC, user_id ASC), no limit. */
+  usersInRange(guildId: string, fromTs: number, toTs: number): UserRow[] {
+    return this.db
+      .prepare('SELECT user_id AS userId, COUNT(*) AS messages FROM messages WHERE guild_id = ? AND ts >= ? AND ts < ? GROUP BY user_id ORDER BY messages DESC, user_id ASC')
+      .all(guildId, fromTs, toTs) as unknown as UserRow[];
+  }
+
   topUsers(guildId: string, limit: number, fromTs?: number, toTs?: number): UserRow[] {
     if (fromTs !== undefined && toTs !== undefined) {
       return this.db
