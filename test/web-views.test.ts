@@ -86,11 +86,11 @@ section("userRank and dashboard views");
   const noYou = leaderboard(rows, 16, mem, { userId: 'u9', rank: null });
   check('leaderboard: no extra row when user has no messages; no highlight', !noYou.includes('you') && (noYou.match(/<li/g) ?? []).length === 3 && !leaderboard(rows, 16, mem).includes('aria-current'));
   check('leaderboard: names escaped', inTop.includes('One &lt;b&gt;') && !inTop.includes('One <b>'));
-  const lvlTop = leaderboard(rows, 16, mem, { userId: 'u9', rank: { rank: 42, messages: 3 } }, { u1: 650, u9: 242_000 });
+  const lvlTop = leaderboard(rows, 16, mem, { userId: 'u9', rank: { rank: 42, messages: 3 } }, { u1: 350, u9: 27_350 });
   check(
     'leaderboard: level tags next to names, including the extra row',
-    lvlTop.includes('<span class="nm">One &lt;b&gt;</span><span class="lvl">lvl 3 · 50/400</span>') &&
-      lvlTop.includes('<span class="nm">Nine</span><span class="lvl">lvl 69 · 500/7,000</span>') &&
+    lvlTop.includes('<span class="nm">One &lt;b&gt;</span><span class="lvl">lvl 3 · 50/100</span>') &&
+      lvlTop.includes('<span class="nm">Nine</span><span class="lvl">lvl 69 · 50/700</span>') &&
       (lvlTop.match(/class="lvl"/g) ?? []).length === 2,
   );
   check('medalFor: gold/silver/bronze for ranks 1-3, nothing else', medalFor(1) === '🥇' && medalFor(2) === '🥈' && medalFor(3) === '🥉' && medalFor(4) === null && medalFor(0) === null && medalFor(1.5) === null);
@@ -147,7 +147,7 @@ section("userRank and dashboard views");
   check('youSection: empty state', emptyYou.includes('id="h-you"') && emptyYou.includes('No tracked activity'));
   const youLvl = youSection(
     {
-      allRank: { rank: 3, messages: 7 }, currentWeekRank: null, lastWeekRank: null, xp: 242_000,
+      allRank: { rank: 3, messages: 7 }, currentWeekRank: null, lastWeekRank: null, xp: 27_350,
       stats: { userId: 'u9', messages: 7, firstTs: 1_000, lastTs: 2_000 },
       reactions: { given: 2, received: 1 }, voice: { totalMs: 60_000, sessions: 1 }, activityMs: 0, topActivities: [], topVoice: [], emojiGiven: [], emojiReceived: [], nowPlaying: [], inVoice: null,
     },
@@ -159,13 +159,13 @@ section("userRank and dashboard views");
       youLvl.includes('class="levelbadge" viewBox="0 0 52 52" data-shape="circle" data-len="2" role="img" aria-label="Level 69"') &&
       youLvl.includes('--lv-from:#7d5fb8;--lv-to:#4f3a86') &&
       youLvl.includes('<span class="levelcap">Level</span>') &&
-      youLvl.includes('500 / 7,000 XP') &&
+      youLvl.includes('50 / 700 XP') &&
       youLvl.includes('role="progressbar"') &&
-      youLvl.includes('aria-valuenow="500"') &&
-      youLvl.includes('aria-valuemax="7000"') &&
+      youLvl.includes('aria-valuenow="50"') &&
+      youLvl.includes('aria-valuemax="700"') &&
       youLvl.includes('<i style="width:7.1%;--lv-from:#7d5fb8;--lv-to:#4f3a86"></i>') &&
       !youLvl.includes('background:#5865f2') &&
-      youLvl.indexOf('Level') < youLvl.indexOf('500 / 7,000 XP') &&
+      youLvl.indexOf('Level') < youLvl.indexOf('50 / 700 XP') &&
       youLvl.indexOf('Activity time') > youLvl.indexOf('Messages, last week') &&
       youLvl.indexOf('Activity time') < youLvl.indexOf('Reactions given') &&
       !youLvl.includes('lvl 69') &&
@@ -180,7 +180,7 @@ section("userRank and dashboard views");
   );
   const youMax = youSection(
     {
-      allRank: null, currentWeekRank: null, lastWeekRank: null, xp: 505_000,
+      allRank: null, currentWeekRank: null, lastWeekRank: null, xp: totalXpForLevel(100),
       stats: { userId: 'u9', messages: 7, firstTs: 1_000, lastTs: 2_000 },
       reactions: { given: 0, received: 0 }, voice: { totalMs: 0, sessions: 0 }, activityMs: 0, topActivities: [], topVoice: [], emojiGiven: [], emojiReceived: [], nowPlaying: [], inVoice: null,
     },

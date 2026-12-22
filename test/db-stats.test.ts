@@ -46,12 +46,12 @@ check('leaderboard order', top[0]?.userId === 'alice' && top[0]?.messages === 10
 const ua = db.userStats(G, 'alice');
 check('user stats', ua.messages === 10 && ua.firstTs !== null && ua.lastTs !== null);
 check('leaderboard lines', leaderboardLines(top, 19)[0]?.includes('<@alice>') ?? false);
-const lbTagged = leaderboardLines(top, 19, { alice: 650, bob: 242_000 });
+const lbTagged = leaderboardLines(top, 19, { alice: 350, bob: 27_350 });
 const bobLine = lbTagged.find((l) => l.includes('<@bob>'));
 const cathyLine = lbTagged.find((l) => l.includes('<@cathy>'));
 check(
   'leaderboard lines carry level tags',
-  (lbTagged[0]?.includes('lvl 3 · 50/400') ?? false) && (bobLine?.includes('lvl 69 · 500/7,000') ?? false) && !(cathyLine?.includes('lvl') ?? false),
+  (lbTagged[0]?.includes('lvl 3 · 50/100') ?? false) && (bobLine?.includes('lvl 69 · 50/700') ?? false) && !(cathyLine?.includes('lvl') ?? false),
   JSON.stringify(lbTagged.slice(0, 3)),
 );
 
@@ -193,10 +193,10 @@ const weeklyEmpty = buildWeeklyStatsMessage({
 check('weekly empty data', JSON.stringify(weeklyEmpty.components[0]?.toJSON()).includes('—'));
 const weeklyLvl = buildWeeklyStatsMessage({
   week: lwk, timeZone: 'UTC', weekTotal: 5, weekReactions: 0, activeMembers: 1, total: 5,
-  topMessagers: [{ userId: 'alice', messages: 5 }], xpByUser: { alice: 650, bob: 100 },
+  topMessagers: [{ userId: 'alice', messages: 5 }], xpByUser: { alice: 350, bob: 100 },
   topChannels: [], topGiven: [], topReceived: [], perDay: [],
 });
-check('weekly shows level tags', JSON.stringify(weeklyLvl.components.map((c) => c.toJSON())).includes('lvl 3 · 50/400'));
+check('weekly shows level tags', JSON.stringify(weeklyLvl.components.map((c) => c.toJSON())).includes('lvl 3 · 50/100'));
 
 section("weekly previous-week comparison and all messagers");
 const weeklyTexts = (components: { toJSON(): unknown }[]): string[] => {
@@ -282,7 +282,7 @@ const weeklyTexts = (components: { toJSON(): unknown }[]): string[] => {
   );
   check(
     'leaderboardLines without prev map adds no deltas',
-    leaderboardLines(deltaRows, 19).every((l) => !/[🟢🔴⚪]/u.test(l)) && leaderboardLines(deltaRows, 19, { up: 650 })[0]!.endsWith('lvl 3 · 50/400'),
+    leaderboardLines(deltaRows, 19).every((l) => !/[🟢🔴⚪]/u.test(l)) && leaderboardLines(deltaRows, 19, { up: 350 })[0]!.endsWith('lvl 3 · 50/100'),
     JSON.stringify(leaderboardLines(deltaRows, 19)),
   );
   const unitDeltas = messagerSection(huge, 80_000, undefined, 600, Object.fromEntries(huge.map((r) => [r.userId, r.messages - 1])));
@@ -409,19 +409,19 @@ function textLength(json: unknown): number {
 }
 const lb = buildLeaderboardMessage({
   totalMessages: 21, totalReactions: 5, topUsers: db.topUsers(G, 10), topGiven: givenAll, topReceived: receivedAll,
-  xpByUser: { alice: 650, bob: 242_000 },
+  xpByUser: { alice: 350, bob: 27_350 },
   guildIconUrl: 'https://example.com/icon.png',
 });
 const lbJson = lb.components.map((c) => c.toJSON());
 check('leaderboard is V2 with one container, no pings', (lb.flags & MessageFlags.IsComponentsV2) !== 0 && lb.components.length === 1 && lbJson[0]?.type === 17 && lb.allowedMentions.parse.length === 0 && !('embeds' in lb));
 const lbJsonStr = JSON.stringify(lbJson);
-check('leaderboard tags messages and reaction rows', lbJsonStr.includes('lvl 3 · 50/400') && lbJsonStr.includes('lvl 69 · 500/7,000'));
+check('leaderboard tags messages and reaction rows', lbJsonStr.includes('lvl 3 · 50/100') && lbJsonStr.includes('lvl 69 · 50/700'));
 const bigUsers = Array.from({ length: 50 }, (_, i) => ({ userId: `${'1'.repeat(18)}${i}`, messages: 100000 - i, firstTs: 0, lastTs: 0 })) as unknown as ReturnType<typeof db.topUsers>;
 const bigReactions = Array.from({ length: 50 }, (_, i) => ({ userId: `${'2'.repeat(18)}${i}`, count: 90000 - i }));
 const lbBig = buildLeaderboardMessage({ limit: 50, totalMessages: 9_999_999, totalReactions: 999_999, topUsers: bigUsers, topGiven: bigReactions, topReceived: bigReactions });
 const lbBigLen = textLength(lbBig.components.map((c) => c.toJSON()));
 check('leaderboard with 50 rows stays under 4000 chars', lbBigLen < 4000 && lbBigLen > 500, `${lbBigLen} chars`);
-const bigXp = Object.fromEntries(bigUsers.map((u) => [u.userId, 242_000]));
+const bigXp = Object.fromEntries(bigUsers.map((u) => [u.userId, 27_350]));
 const lbBigLvl = buildLeaderboardMessage({ limit: 50, totalMessages: 9_999_999, totalReactions: 999_999, topUsers: bigUsers, topGiven: bigReactions, topReceived: bigReactions, xpByUser: bigXp });
 const lbBigLvlLen = textLength(lbBigLvl.components.map((c) => c.toJSON()));
 check('leaderboard with 50 rows and level tags still fits the budget', lbBigLvlLen < 4000 && lbBigLvlLen > 500, `${lbBigLvlLen} chars`);
@@ -431,7 +431,7 @@ const actDayStart = actNow - 6 * D;
 const actDays = daySeries({ start: actDayStart, end: actNow, key: '' }, 'UTC');
 const act = buildActivityMessage({
   name: 'League of Legends', username: 'alice', avatarUrl: 'https://example.com/a.png', timeZone: 'UTC',
-  xp: 650,
+  xp: 350,
   summary: { name: 'League of Legends', sessions: 42, totalMs: 723 * 60_000, avgMs: 17 * 60_000, firstAt: actNow - 30 * D, lastAt: actNow - H },
   breakdown: [{ label: 'Ranked', sessions: 10, totalMs: 300 * 60_000 }],
   recent: [{ startedAt: actNow - 2 * H, endedAt: actNow - H, durationMs: H, details: 'Ranked Solo', state: null, open: 0 }],
@@ -442,7 +442,7 @@ const actJson = JSON.stringify(act.components.map((c) => c.toJSON()));
 const actFile = act.files[0];
 check('activity is V2 with one container, no pings', (act.flags & MessageFlags.IsComponentsV2) !== 0 && act.components.length === 1 && actJson.includes('"type":17') && act.allowedMentions.parse.length === 0);
 check('activity references its chart attachment', actJson.includes('attachment://activity-chart.png') && actFile?.name === 'activity-chart.png');
-check('activity header shows the level tag', actJson.includes('lvl 3 · 50/400'));
+check('activity header shows the level tag', actJson.includes('lvl 3 · 50/100'));
 const actEmpty = buildActivityMessage({
   name: 'x', username: 'u', timeZone: 'UTC', summary: { name: 'x', sessions: 1, totalMs: 0, avgMs: 0, firstAt: null, lastAt: null },
   breakdown: [], recent: [], minutes: [], dayStart: actDayStart, now: actNow,
