@@ -61,7 +61,7 @@ section("weekly voice section, monthly recap messages, monthly scheduling");
     ...emptyMonthly,
     monthTotal: 12345, monthReactions: 678, activeMembers: 15, voiceMs: 245 * HR + 10 * MIN, total: 99999,
     topMessagers: [{ userId: 'u1', messages: 900 }, { userId: 'u2', messages: 500 }, { userId: 'u3', messages: 100 }, { userId: 'u4', messages: 50 }, { userId: 'u5', messages: 10 }, { userId: 'u6', messages: 1 }],
-    xpByUser: { u1: 350 },
+    xpByUser: { u1: 650 },
     topChannels: [{ channelId: 'c1', count: 9000 }, { channelId: 'c2', count: 100 }],
     topGiven: [{ userId: 'u2', count: 200 }], topReceived: [{ userId: 'u1', count: 300 }],
     topVoice: [{ userId: 'v1', ms: 40 * HR + 30 * MIN }, { userId: 'v2', ms: 2 * HR }],
@@ -96,7 +96,7 @@ section("weekly voice section, monthly recap messages, monthly scheduling");
   );
   check(
     'monthly recap: lists use the weekly formats',
-    recapText.includes('<@u1> — **900**') && recapText.includes('lvl 3 · 50/100') && recapText.includes('1. <#c1> — **9,000**') && recapText.includes('**Given**\n1. <@u2> — **200**') &&
+    recapText.includes('<@u1> — **900**') && recapText.includes('lvl 3 · 50/400') && recapText.includes('1. <#c1> — **9,000**') && recapText.includes('**Given**\n1. <@u2> — **200**') &&
       recapText.includes('**Received**\n1. <@u1> — **300**') && recapText.includes('1. <@v1> — **40h 30m**') && recapText.includes('<@u5>') && !recapText.includes('<@u6>'),
   );
   check('monthly recap: peak hours line', recapText.includes('Busiest day **Saturday** · busiest hour **21:00** · peak **Sat 22:00** (123 msgs)') && peakHoursText(emptyGrid) === '—' && peakHoursText(emptyGrid.map((r, d) => r.map((_, h) => (d === 0 && h === 3 ? 1 : 0)))).endsWith('(1 msg)'));

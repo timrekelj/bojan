@@ -1,7 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import type { TokenUsage } from './builder/pricing.js';
 import { statSync } from 'node:fs';
-import { convertLegacyXp, XP_BACKFILL_PER_MESSAGE } from './levels.js';
+import { revertTierXp, XP_BACKFILL_PER_MESSAGE } from './levels.js';
 import { localParts, zonedToUtcMs } from './stats.js';
 import { ALL_STORES, type FreeSettings, type Store } from './freegames/types.js';
 import { isChallengeAggregation, isManualMetric, type ChallengeAggregation, type ChallengeMetric } from './challenges/types.js';
@@ -1229,20 +1229,21 @@ export class BotDatabase {
       }
       console.log('[db] build_jobs: thread_id is no longer unique');
     }
-    // One-time conversion of stored XP onto the 10-level tier curve, keeping each member's level.
-    if (this.getState('migrated:xp-tiers') !== '1') {
+    // One-time reverse migration of XP from the 10-level tier curve back to the
+    // quadratic curve, keeping each member's level.
+    if (this.getState('migrated:xp-tiers') === '1' && this.getState('migrated:xp-tiers-reverted') !== '1') {
       const xpRows = this.db.prepare('SELECT guild_id AS guildId, user_id AS userId, xp FROM user_xp').all() as { guildId: string; userId: string; xp: number }[];
       this.db.exec('BEGIN');
       try {
         const updateXp = this.db.prepare('UPDATE user_xp SET xp = ? WHERE guild_id = ? AND user_id = ?');
-        for (const row of xpRows) updateXp.run(convertLegacyXp(row.xp), row.guildId, row.userId);
+        for (const row of xpRows) updateXp.run(revertTierXp(row.xp), row.guildId, row.userId);
         this.db.exec('COMMIT');
       } catch (err) {
         this.db.exec('ROLLBACK');
         throw err;
       }
-      this.setState('migrated:xp-tiers', '1');
-      if (xpRows.length > 0) console.log(`[db] converted ${xpRows.length} XP row(s) to the tier curve`);
+      this.setState('migrated:xp-tiers-reverted', '1');
+      if (xpRows.length > 0) console.log(`[db] reverted ${xpRows.length} XP row(s) to the quadratic curve`);
     }
     // Dedup key: the same Discord message must never be counted twice
     // (live tracking + backfill can overlap).
