@@ -119,19 +119,19 @@ section("dashboard routes");
     const liveEmojiRes = await get('/dashboard/live?view=emojis');
     check('route: /dashboard/live?view=emojis is gone', liveEmojiRes.status === 400);
 
-    const p1 = await postForm('/settings', 'weeklyEnabled=1&monthlyEnabled=1&statsChannel=c1&weeklyDay=3&weeklyHour=18&timezone=Europe%2FLjubljana&embedChannels=c1&embedChannels=c2&levelingEnabled=1&levelupChannel=&jokeChannel=c2&challengeChannel=ch5&challengeNudgeEnabled=1&challengeNudgeIdleHours=12&challengeNudgeRepeatHours=3&challengeNudgeText=Wake+up+%7Buser%7D&lockMinutes=17');
+    const p1 = await postForm('/settings', 'weeklyEnabled=1&monthlyEnabled=1&yearlyEnabled=1&statsChannel=c1&weeklyDay=3&weeklyHour=18&timezone=Europe%2FLjubljana&embedChannels=c1&embedChannels=c2&levelingEnabled=1&levelupChannel=&jokeChannel=c2&challengeChannel=ch5&challengeNudgeEnabled=1&challengeNudgeIdleHours=12&challengeNudgeRepeatHours=3&challengeNudgeText=Wake+up+%7Buser%7D&lockMinutes=17');
     const saved = wdb.getSettings(cfg.guildId);
     check('route: POST /settings saves and redirects to the settings page', p1.status === 302 && p1.headers.get('location') === '/dashboard/settings?saved=1' && saved.weeklyDay === 3 && saved.weeklyHour === 18 && saved.statsChannelId === 'c1' && saved.embedChannels.join() === 'c1,c2' && saved.levelingEnabled && saved.levelupChannelId === null && saved.jokeChannelId === 'c2' && saved.challengeChannelId === 'ch5');
     check('route: POST /settings saves the challenge nudge fields', saved.challengeNudgeEnabled === true && saved.challengeNudgeIdleHours === 12 && saved.challengeNudgeRepeatHours === 3 && saved.challengeNudgeText === 'Wake up {user}');
     check('route: POST /settings saves the lock-in minutes', saved.lockInMinutes === 17);
-    check('route: POST /settings stores monthlyEnabled', saved.monthlyEnabled === true && saved.weeklyEnabled === true);
+    check('route: POST /settings stores monthlyEnabled and yearlyEnabled', saved.monthlyEnabled === true && saved.yearlyEnabled === true && saved.weeklyEnabled === true);
     await postForm('/settings', 'weeklyEnabled=1&statsChannel=c1&weeklyDay=3&weeklyHour=18&timezone=Europe%2FLjubljana&challengeNudgeText=&lockMinutes=0');
     const partial = wdb.getSettings(cfg.guildId);
     check('route: POST /settings clamps lock-in minutes to 1', partial.lockInMinutes === 1);
     await postForm('/settings', 'weeklyEnabled=1&statsChannel=c1&weeklyDay=3&weeklyHour=18&timezone=Europe%2FLjubljana&challengeNudgeText=');
     const partial2 = wdb.getSettings(cfg.guildId);
     check('route: POST /settings without lock-in minutes keeps the saved value', partial2.lockInMinutes === 1);
-    check('route: unchecked monthly toggle saves false', partial.monthlyEnabled === false && partial.weeklyEnabled === true);
+    check('route: unchecked monthly/yearly toggles save false', partial.monthlyEnabled === false && partial.yearlyEnabled === false && partial.weeklyEnabled === true);
     check('route: POST /settings without the challenge field keeps the saved channel', partial.challengeChannelId === 'ch5');
     check('route: POST /settings without the joke field keeps the saved channel', partial.jokeChannelId === 'c2');
     check('route: POST /settings keeps nudge hours, disables the unchecked toggle and blanks back to the default text', partial.challengeNudgeIdleHours === 12 && partial.challengeNudgeRepeatHours === 3 && partial.challengeNudgeEnabled === false && partial.challengeNudgeText === DEFAULT_NUDGE_TEXT, JSON.stringify({ idle: partial.challengeNudgeIdleHours, repeat: partial.challengeNudgeRepeatHours, enabled: partial.challengeNudgeEnabled, text: partial.challengeNudgeText }));
@@ -161,6 +161,37 @@ section("dashboard routes");
     check('route: POST /monthly/send-now needs an admin session', p6Anon.status !== 200 && !(p6Anon.headers.get('location') ?? '').startsWith('/dashboard/settings?monthly='), `status=${p6Anon.status} loc=${p6Anon.headers.get('location')}`);
     const flashPage = await (await get('/dashboard/settings?monthly=error&reason=boom%20%3Cb%3E')).text();
     check('route: ?monthly=error becomes a flash on the settings page, escaped', flashPage.includes("Couldn't send monthly recap: boom &lt;b&gt;") && !flashPage.includes('boom <b>') && (await (await get('/dashboard/settings?monthly=sent')).text()).includes('Monthly recap sent.'));
+    const pYearly = await postForm('/yearly/send-now', '');
+    check('route: POST /yearly/send-now redirects to the settings page', pYearly.status === 302 && (pYearly.headers.get('location') ?? '').startsWith('/dashboard/settings?yearly=error&reason='), pYearly.headers.get('location') ?? '');
+    const pYearlyAnon = await dash.request('/yearly/send-now', { method: 'POST', body: '', headers: { 'content-type': 'application/x-www-form-urlencoded' } });
+    check('route: POST /yearly/send-now needs an admin session', pYearlyAnon.status !== 200 && !(pYearlyAnon.headers.get('location') ?? '').startsWith('/dashboard/settings?yearly='), `status=${pYearlyAnon.status} loc=${pYearlyAnon.headers.get('location')}`);
+    const yearlyErrorPage = await (await get('/dashboard/settings?yearly=error&reason=boom%20%3Cb%3E')).text();
+    check('route: ?yearly=error becomes an escaped flash and ?yearly=sent a success', yearlyErrorPage.includes("Couldn't send yearly recap: boom &lt;b&gt;") && !yearlyErrorPage.includes('boom <b>') && (await (await get('/dashboard/settings?yearly=sent')).text()).includes('Yearly recap sent.'));
+
+    // Wrapped dashboard: years from history, default latest completed year, selectable via ?year=
+    const CY = new Date().getUTCFullYear();
+    const PY = CY - 1;
+    wdb.recordMessage(cfg.guildId, 'c1', 'uview', Date.UTC(PY, 5, 1), 'wrapped-old', 1);
+    wdb.recordMessage(cfg.guildId, 'c1', 'uview', Date.UTC(CY, 5, 1), 'wrapped-cur', 1);
+    const wrapDefaultRes = await get('/dashboard/wrapped');
+    const wrapDefaultHtml = await wrapDefaultRes.text();
+    check(
+      'route: /dashboard/wrapped renders slides, defaults to the latest completed year and offers the years',
+      wrapDefaultRes.status === 200 && wrapDefaultHtml.includes('<h1>Wrapped</h1>') && wrapDefaultHtml.includes('data-wrapped') &&
+        wrapDefaultHtml.includes('data-w-slide="cover"') && wrapDefaultHtml.includes('Year in numbers') &&
+        wrapDefaultHtml.includes(`href="/dashboard/wrapped?year=${PY}" aria-current="page"`) && wrapDefaultHtml.includes(`href="/dashboard/wrapped?year=${CY}"`) &&
+        wrapDefaultHtml.includes(`${PY} in review`),
+      `status=${wrapDefaultRes.status}`,
+    );
+    const wrapCurHtml = await (await get(`/dashboard/wrapped?year=${CY}`)).text();
+    check(
+      'route: /dashboard/wrapped selects a requested year and shows the personal slide for the viewer',
+      wrapCurHtml.includes(`href="/dashboard/wrapped?year=${CY}" aria-current="page"`) && wrapCurHtml.includes(`${CY} in review`) && wrapCurHtml.includes(`You in ${CY}`),
+    );
+    const wrapBadHtml = await (await get('/dashboard/wrapped?year=1999')).text();
+    check('route: /dashboard/wrapped ignores an unknown year', wrapBadHtml.includes(`href="/dashboard/wrapped?year=${PY}" aria-current="page"`));
+    const liveWrapped = await get('/dashboard/live?view=wrapped');
+    check('route: /dashboard/live?view=wrapped is a static view', liveWrapped.status === 200 && typeof ((await liveWrapped.json()) as { parts: Record<string, string> }).parts === 'object');
 
     const routeCh = wdb.createChallenge(
       { guildId: cfg.guildId, name: 'Route challenge', description: '', metric: 'messages', activityName: null, target: 100, startsAt: now - 1000, endsAt: now + D, channelId: 'c1', rewardRoleId: null, createdBy: 'admin' },

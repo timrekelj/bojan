@@ -24,6 +24,7 @@ export interface Settings {
   levelingEnabled: boolean;
   levelupChannelId: string | null; // null = track XP but never announce
   monthlyEnabled: boolean;
+  yearlyEnabled: boolean;
   /** Channel whose most reacted message wins Joke of the month; null = off. */
   jokeChannelId: string | null;
   /** Where every new challenge card is posted (forum post or message); null = not set. */
@@ -281,6 +282,7 @@ CREATE TABLE IF NOT EXISTS settings (
   leveling_enabled INTEGER NOT NULL DEFAULT 1,
   levelup_channel_id TEXT,
   monthly_enabled INTEGER NOT NULL DEFAULT 1,
+  yearly_enabled INTEGER NOT NULL DEFAULT 1,
   joke_channel_id TEXT,
   challenge_channel_id TEXT,
   challenge_nudge_enabled INTEGER NOT NULL DEFAULT 1,
@@ -1001,6 +1003,7 @@ const DEFAULT_SETTINGS: Omit<Settings, 'guildId'> = {
   levelingEnabled: true,
   levelupChannelId: null,
   monthlyEnabled: true,
+  yearlyEnabled: true,
   jokeChannelId: null,
   challengeChannelId: null,
   challengeNudgeEnabled: true,
@@ -1089,6 +1092,9 @@ export class BotDatabase {
     }
     if (!settingsCols.some((c) => c.name === 'monthly_enabled')) {
       this.db.exec('ALTER TABLE settings ADD COLUMN monthly_enabled INTEGER NOT NULL DEFAULT 1');
+    }
+    if (!settingsCols.some((c) => c.name === 'yearly_enabled')) {
+      this.db.exec('ALTER TABLE settings ADD COLUMN yearly_enabled INTEGER NOT NULL DEFAULT 1');
     }
     if (!settingsCols.some((c) => c.name === 'joke_channel_id')) {
       this.db.exec('ALTER TABLE settings ADD COLUMN joke_channel_id TEXT');
@@ -1627,6 +1633,13 @@ export class BotDatabase {
       .all(guildId, limit) as unknown as EmojiRow[];
   }
 
+  /** Most used emoji in the reaction time range [fromTs, toTs). */
+  topEmojiInRange(guildId: string, fromTs: number, toTs: number, limit: number): EmojiRow[] {
+    return this.db
+      .prepare('SELECT emoji_key AS emojiKey, emoji_label AS emojiLabel, COUNT(*) AS count FROM reactions WHERE guild_id = ? AND ts >= ? AND ts < ? GROUP BY emoji_key ORDER BY count DESC, emoji_key ASC LIMIT ?')
+      .all(guildId, fromTs, toTs, limit) as unknown as EmojiRow[];
+  }
+
   /** Members who used one emoji the most (self-reactions included). */
   topEmojiUsers(guildId: string, emojiKey: string, limit: number): EmojiUserRow[] {
     return this.db
@@ -2036,6 +2049,7 @@ export class BotDatabase {
           leveling_enabled: number;
           levelup_channel_id: string | null;
           monthly_enabled: number;
+          yearly_enabled: number;
           joke_channel_id: string | null;
           challenge_channel_id: string | null;
           challenge_nudge_enabled: number;
@@ -2058,6 +2072,7 @@ export class BotDatabase {
       levelingEnabled: row.leveling_enabled === 1,
       levelupChannelId: row.levelup_channel_id,
       monthlyEnabled: row.monthly_enabled === 1,
+      yearlyEnabled: row.yearly_enabled === 1,
       jokeChannelId: row.joke_channel_id ?? null,
       challengeChannelId: row.challenge_channel_id,
       challengeNudgeEnabled: row.challenge_nudge_enabled === 1,
@@ -2071,8 +2086,8 @@ export class BotDatabase {
 
   saveSettings(s: Settings): void {
     this.db
-      .prepare(`INSERT INTO settings (guild_id, stats_channel_id, weekly_enabled, weekly_day, weekly_hour, timezone, embed_channels, leveling_enabled, levelup_channel_id, monthly_enabled, joke_channel_id, challenge_channel_id, challenge_nudge_enabled, challenge_nudge_idle_hours, challenge_nudge_repeat_hours, challenge_nudge_text, lock_in_minutes, theme)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      .prepare(`INSERT INTO settings (guild_id, stats_channel_id, weekly_enabled, weekly_day, weekly_hour, timezone, embed_channels, leveling_enabled, levelup_channel_id, monthly_enabled, yearly_enabled, joke_channel_id, challenge_channel_id, challenge_nudge_enabled, challenge_nudge_idle_hours, challenge_nudge_repeat_hours, challenge_nudge_text, lock_in_minutes, theme)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(guild_id) DO UPDATE SET
                   stats_channel_id = excluded.stats_channel_id,
                   weekly_enabled = excluded.weekly_enabled,
@@ -2083,6 +2098,7 @@ export class BotDatabase {
                   leveling_enabled = excluded.leveling_enabled,
                   levelup_channel_id = excluded.levelup_channel_id,
                   monthly_enabled = excluded.monthly_enabled,
+                  yearly_enabled = excluded.yearly_enabled,
                   joke_channel_id = excluded.joke_channel_id,
                   challenge_channel_id = excluded.challenge_channel_id,
                   challenge_nudge_enabled = excluded.challenge_nudge_enabled,
@@ -2102,6 +2118,7 @@ export class BotDatabase {
         s.levelingEnabled ? 1 : 0,
         s.levelupChannelId,
         s.monthlyEnabled ? 1 : 0,
+        s.yearlyEnabled ? 1 : 0,
         s.jokeChannelId,
         s.challengeChannelId,
         s.challengeNudgeEnabled ? 1 : 0,

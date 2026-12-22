@@ -157,6 +157,50 @@ export function isMonthlyDue(timeZone: string, hour: number, now: Date, lastSent
   return now.getTime() >= zonedToUtcMs(timeZone, y, mo, 1, hour);
 }
 
+// ---- years --------------------------------------------------------------
+
+export interface YearBounds {
+  start: number; // inclusive, UTC ms (local midnight of 1 January)
+  end: number; // exclusive, UTC ms (local midnight of 1 January the next year)
+  key: string; // YYYY
+}
+
+export function yearBounds(timeZone: string, y: number): YearBounds {
+  return {
+    start: zonedToUtcMs(timeZone, y, 1, 1),
+    end: zonedToUtcMs(timeZone, y + 1, 1, 1),
+    key: String(y),
+  };
+}
+
+/** The current, in-progress calendar year in `timeZone`. */
+export function currentYearBounds(timeZone: string, now = new Date()): YearBounds {
+  const { y } = localParts(timeZone, now);
+  return yearBounds(timeZone, y);
+}
+
+/** The most recently completed calendar year in `timeZone`. */
+export function lastYearBounds(timeZone: string, now = new Date()): YearBounds {
+  const { y } = localParts(timeZone, now);
+  return yearBounds(timeZone, y - 1);
+}
+
+/** e.g. "2026". */
+export function yearLabel(y: number | string): string {
+  return String(y);
+}
+
+/**
+ * True when the yearly recap is due: `now` is at or after 1 January 00:01 local
+ * time and this year's key was not already sent. The caller handles first-run seeding.
+ */
+export function isYearlyDue(timeZone: string, now: Date, lastSentKey: string | null | undefined): boolean {
+  const year = currentYearBounds(timeZone, now);
+  if (lastSentKey === year.key) return false;
+  const y = Number(year.key);
+  return now.getTime() >= zonedToUtcMs(timeZone, y, 1, 1, 0, 1);
+}
+
 // ---- awards -------------------------------------------------------------
 
 /** Members need at least this many messages in the week to compete for "Crowd pleaser". */

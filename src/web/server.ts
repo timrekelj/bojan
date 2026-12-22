@@ -10,12 +10,13 @@ import { ChannelType, PermissionFlagsBits, type Client, type ForumChannel, type 
 import type { BotDatabase, ChallengeFilter, ChallengeSort, DbMaintenanceAction, Settings, WebSessionRow } from '../db.js';
 import { normalizeTheme } from '../db.js';
 import { config } from '../config.js';
-import { currentWeekBounds, daySeries, lastWeekBounds, monthDaySeries, startOfDay, weekRangeLabel } from '../stats.js';
+import { currentWeekBounds, currentYearBounds, daySeries, lastWeekBounds, monthDaySeries, startOfDay, weekRangeLabel, yearBounds } from '../stats.js';
 import { deltaPercent, historyPeriod, historyPeriods, type HistoryKind } from '../history.js';
 import { voiceTotalMs } from '../recap.js';
-import { challengeDetailPage, challengesPage, chromeParts, dashboardPage, databasePage, errorPage, faviconSvg, historyPage, loginPage, logsPage, logsParts, overviewParts, parsePageSize, pickEmoji, requestsPage, requestsParts, sessionPage, sessionParts, settingsPage, type ChallengeChartsData, type ChallengeDetailData, type ChallengesPageData, type ChallengeTab, type DatabasePageData, type ExpandToken, type HistoryPageData, type LogsPageData, type OverviewData, type PageFlash, type RequestsPageData, type SessionPageData, type SettingsPageData, LB_CAP, LB_LIMIT, parseExpand } from './views.js';
+import { challengeDetailPage, challengesPage, chromeParts, dashboardPage, databasePage, errorPage, faviconSvg, historyPage, loginPage, logsPage, logsParts, overviewParts, parsePageSize, pickEmoji, requestsPage, requestsParts, sessionPage, sessionParts, settingsPage, wrappedPage, type ChallengeChartsData, type ChallengeDetailData, type ChallengesPageData, type ChallengeTab, type DatabasePageData, type ExpandToken, type HistoryPageData, type LogsPageData, type OverviewData, type PageFlash, type RequestsPageData, type SessionPageData, type SettingsPageData, type WrappedPageData, LB_CAP, LB_LIMIT, parseExpand } from './views.js';
 import { cachedDeployments, dokployEnabled, fetchDeployments, type DeployResult, type DeployStatus, type DokployConfig } from '../dokploy.js';
-import { gatherMonthlyData, gatherWeeklyData, postMonthlyRecap, postWeeklyStats } from '../scheduler.js';
+import { gatherMonthlyData, gatherWeeklyData, gatherYearlyData, postMonthlyRecap, postWeeklyStats, postYearlyRecap } from '../scheduler.js';
+import { wrappedYears } from '../yearly.js';
 import { announceEverywhere } from '../freegames/actions.js';
 import { createReplayGuard, FREESTUFF_COMPAT_DATE, handleFreeStuffWebhook } from '../freegames/freestuff.js';
 import { parseFreeForm } from '../freegames/form.js';
@@ -703,6 +704,68 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
     };
   };
 
+  const loadWrapped = (session: Session, q: { year: string | undefined }, deploy: DeployStatus): WrappedPageData => {
+    const guild = client.guilds.cache.get(config.guildId);
+    const settings = db.getSettings(config.guildId);
+    const tz = settings.timezone;
+    const now = Date.now();
+    const years = wrappedYears(tz, db.firstMessageTs(config.guildId), now);
+    const currentYear = Number(currentYearBounds(tz, new Date(now)).key);
+    const requested = q.year && /^\d{4}$/.test(q.year) ? Number(q.year) : null;
+    const selected =
+      requested !== null && (years.includes(requested) || (years.length === 0 && requested === currentYear))
+        ? requested
+        : years.find((y) => y < currentYear) ?? currentYear;
+    const year = yearBounds(tz, selected);
+    const guildPick = guild ?? { id: config.guildId, afkChannelId: null, iconURL: () => null };
+    const yearly = gatherYearlyData(guildPick, db, settings, year, new Date(now), session.userId);
+
+    const members: WrappedPageData['members'] = {};
+    const channelNames: Record<string, string> = {};
+    const memberIds = new Set<string>();
+    const addIds = (...ids: string[]): void => { for (const id of ids) memberIds.add(id); };
+    addIds(...yearly.topMessagers.map((r) => r.userId));
+    addIds(...yearly.topGiven.map((r) => r.userId), ...yearly.topReceived.map((r) => r.userId));
+    addIds(...yearly.crowdPleasers.map((r) => r.userId), ...yearly.silentSpectators.map((r) => r.userId));
+    addIds(...yearly.biggestFans.flatMap((r) => [r.reactorId, r.authorId]));
+    addIds(...yearly.nightOwls.map((r) => r.userId), ...yearly.earlyBirds.map((r) => r.userId));
+    addIds(...yearly.starters.map((r) => r.userId), ...yearly.streaks.map((r) => r.userId));
+    addIds(...yearly.buddies.flatMap((r) => [r.a, r.b]));
+    addIds(...yearly.novelists.map((r) => r.userId), ...yearly.oneWorders.map((r) => r.userId));
+    addIds(...yearly.typoKings.map((r) => r.userId));
+    addIds(...(yearly.photographers ?? []).map((r) => r.userId), ...(yearly.influencers ?? []).map((r) => r.userId));
+    addIds(...yearly.topVoice.map((r) => r.userId));
+    addIds(...yearly.activeDays.map((r) => r.userId), ...yearly.weekendWarriors.map((r) => r.userId));
+    if (yearly.topMessage) addIds(yearly.topMessage.authorId);
+    if (yearly.jokeMessage) addIds(yearly.jokeMessage.authorId);
+    if (yearly.personal) addIds(yearly.personal.userId);
+    for (const id of memberIds) {
+      const m = guild?.members.cache.get(id);
+      const u = m?.user ?? client.users.cache.get(id);
+      if (m) members[id] = { name: m.displayName, avatar: m.displayAvatarURL({ size: 64 }) };
+      else if (u) members[id] = { name: u.displayName, avatar: u.displayAvatarURL({ size: 64 }) };
+    }
+    const addChannel = (id: string | null | undefined): void => {
+      if (!id) return;
+      const name = guild?.channels.cache.get(id)?.name;
+      if (name) channelNames[id] = name;
+    };
+    for (const row of yearly.topChannels) addChannel(row.channelId);
+    if (yearly.topMessage) addChannel(yearly.topMessage.channelId);
+    addChannel(yearly.jokeChannelId);
+    if (yearly.personal?.topChannel) addChannel(yearly.personal.topChannel.channelId);
+
+    return {
+      years,
+      yearly,
+      members,
+      channelNames,
+      theme: settings.theme,
+      user: { username: session.username, avatar: session.avatar },
+      deploy,
+    };
+  };
+
   const loadLogs = (session: Session, q: { level: string | undefined; tag: string | undefined; page: string | undefined; size?: string | undefined }, deploy: DeployStatus): LogsPageData => {
     const level = q.level === 'warn' || q.level === 'error' ? q.level : 'all';
     const tag = q.tag?.trim().slice(0, 64) || null;
@@ -815,6 +878,11 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
     return c.html(historyPage(loadHistory(c.get('session'), { kind: c.req.query('kind'), key: c.req.query('key'), page: c.req.query('page') }, deploy)));
   });
 
+  app.get('/dashboard/wrapped', requireAdmin, async (c) => {
+    const deploy = await deployStatus(DEPLOY_PAGE_WAIT_MS);
+    return c.html(wrappedPage(loadWrapped(c.get('session'), { year: c.req.query('year') }, deploy)));
+  });
+
   // Old Emojis page: the section now lives on the Overview.
   app.get('/dashboard/emojis', requireAdmin, (c) => {
     const q = new URLSearchParams();
@@ -847,6 +915,7 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
         return data ? c.json({ parts: sessionParts(data) }) : c.json({ error: 'not found' }, 404);
       }
       case 'history':
+      case 'wrapped':
       case 'settings':
       case 'challenges':
       case 'database':
@@ -1026,6 +1095,12 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
         q.monthly === 'sent'
           ? { kind: 'sent' }
           : q.monthly === 'error'
+            ? { kind: 'error', reason: (q.reason ?? '').slice(0, 200) }
+            : null,
+      yearlyFlash:
+        q.yearly === 'sent'
+          ? { kind: 'sent' }
+          : q.yearly === 'error'
             ? { kind: 'error', reason: (q.reason ?? '').slice(0, 200) }
             : null,
       free: {
@@ -1599,6 +1674,7 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
       guildId: config.guildId,
       statsChannelId: str(form.statsChannel) || null,
       monthlyEnabled: form.monthlyEnabled === '1',
+      yearlyEnabled: form.yearlyEnabled === '1',
       jokeChannelId: 'jokeChannel' in form ? str(form.jokeChannel) || null : current.jokeChannelId,
       weeklyEnabled: form.weeklyEnabled === '1',
       weeklyDay: num(form.weeklyDay, current.weeklyDay, 0, 6),
@@ -1653,6 +1729,23 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
     }
     console.log(`[web] monthly recap sent manually by ${c.get('session').username} to channel ${result.channelId} (guild ${config.guildId})`);
     return c.redirect('/dashboard/settings?monthly=sent');
+  });
+
+  // Manual yearly wrapped (last year's). Like the weekly and monthly ones, never
+  // touches the `yearly:<guild>` state key, so the scheduled post is unaffected.
+  app.post('/yearly/send-now', requireAdmin, async (c) => {
+    const guild = client.guilds.cache.get(config.guildId);
+    if (!guild) {
+      console.error(`[web] yearly recap send-now failed: guild ${config.guildId} not in cache`);
+      return c.redirect(`/dashboard/settings?yearly=error&reason=${encodeURIComponent('guild not available')}`);
+    }
+    const result = await postYearlyRecap(guild, db, db.getSettings(config.guildId));
+    if (!result.ok) {
+      console.error(`[web] yearly recap send-now failed: ${result.reason} (guild ${config.guildId})`);
+      return c.redirect(`/dashboard/settings?yearly=error&reason=${encodeURIComponent(result.reason.slice(0, 200))}`);
+    }
+    console.log(`[web] yearly recap sent manually by ${c.get('session').username} to channel ${result.channelId} (guild ${config.guildId})`);
+    return c.redirect('/dashboard/settings?yearly=sent');
   });
 
   app.get('/api/stats.json', requireAdmin, (c) => {
