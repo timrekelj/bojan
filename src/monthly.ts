@@ -42,6 +42,9 @@ export interface MonthlyRecapData {
   /** 7 rows (Mon..Sun) x 24 hours. */
   heatmap: number[][];
   topMessage: TopReactedMessageRow | null;
+  /** Channel whose most reacted message wins Joke of the month; unset/absent = no joke award. */
+  jokeChannelId?: string | null;
+  jokeMessage?: TopReactedMessageRow | null;
   crowdPleasers: CrowdPleaserRow[];
   silentSpectators: AwardRow[];
   biggestFans: ReactionPairRow[];
@@ -167,6 +170,10 @@ function awardsTexts(data: MonthlyRecapData, cap: number): string[] {
   const message = m
     ? [`<@${m.authorId}> in <#${m.channelId}> — **${fmt(m.count)}** ${plural(m.count, 'reaction', 'reactions')} · [Jump](https://discord.com/channels/${data.guildId}/${m.channelId}/${m.messageId})`]
     : [];
+  const jm = data.jokeMessage;
+  const joke = jm
+    ? [`<@${jm.authorId}> — **${fmt(jm.count)}** ${plural(jm.count, 'reaction', 'reactions')} · [Jump](https://discord.com/channels/${data.guildId}/${jm.channelId}/${jm.messageId})`]
+    : [];
   const count = (c: number, one: string, many: string): string => `**${fmt(c)}** ${plural(c, one, many)}`;
   const pct = (share: number): string => `**${Math.round(share * 100)}%** one-word`;
   const pair = (a: string, b: string, tail: string): string => `<@${a}> & <@${b}> — ${tail}`;
@@ -175,6 +182,9 @@ function awardsTexts(data: MonthlyRecapData, cap: number): string[] {
     `## 🏅 Awards · ${monthLabel(data.month, data.timeZone)}`,
     [
       award('⭐ Message of the month', 'most reactions on one message', message, 1, true),
+      ...(data.jokeChannelId
+        ? ['', award('😂 Joke of the month', `most reactions in <#${data.jokeChannelId}>`, joke, 1, true)]
+        : []),
       '',
       award('🎭 Crowd pleaser', 'most reactions per message', data.crowdPleasers.map((r) => `<@${r.userId}> — **${r.ratio.toFixed(1)}** per msg`), cap),
       '',

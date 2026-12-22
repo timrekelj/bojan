@@ -675,6 +675,7 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
         addIds(...(monthly.photographers ?? []).map((r) => r.userId), ...(monthly.influencers ?? []).map((r) => r.userId));
         addIds(...monthly.topVoice.map((r) => r.userId));
         if (monthly.topMessage) addIds(monthly.topMessage.authorId);
+        if (monthly.jokeMessage) addIds(monthly.jokeMessage.authorId);
       }
       for (const id of memberIds) {
         const m = guild?.members.cache.get(id);
@@ -689,6 +690,10 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
       if (monthly?.topMessage) {
         const name = guild?.channels.cache.get(monthly.topMessage.channelId)?.name;
         if (name) channelNames[monthly.topMessage.channelId] = name;
+      }
+      if (monthly?.jokeChannelId) {
+        const name = guild?.channels.cache.get(monthly.jokeChannelId)?.name;
+        if (name) channelNames[monthly.jokeChannelId] = name;
       }
     }
 
@@ -1594,6 +1599,7 @@ export function createWebApp(client: Client, db: BotDatabase, opts: { freestuffP
       guildId: config.guildId,
       statsChannelId: str(form.statsChannel) || null,
       monthlyEnabled: form.monthlyEnabled === '1',
+      jokeChannelId: 'jokeChannel' in form ? str(form.jokeChannel) || null : current.jokeChannelId,
       weeklyEnabled: form.weeklyEnabled === '1',
       weeklyDay: num(form.weeklyDay, current.weeklyDay, 0, 6),
       weeklyHour: num(form.weeklyHour, current.weeklyHour, 0, 23),

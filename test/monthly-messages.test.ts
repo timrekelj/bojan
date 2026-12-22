@@ -68,6 +68,8 @@ section("weekly voice section, monthly recap messages, monthly scheduling");
     perDay: [{ day: `${NOV.key}-03`, count: 400 }, { day: `${NOV.key}-04`, count: 10 }],
     heatmap: grid,
     topMessage: { messageId: 'm1', channelId: 'c1', authorId: 'u1', count: 23 },
+    jokeChannelId: 'c-joke',
+    jokeMessage: { messageId: 'm-joke', channelId: 'c-joke', authorId: 'u8', count: 3 },
     crowdPleasers: [{ userId: 'u1', messages: 10, received: 24, given: 0, ratio: 2.4 }],
     silentSpectators: [{ userId: 'u9', messages: 0, received: 0, given: 42 }, { userId: 'u8', messages: 0, received: 0, given: 1 }],
     biggestFans: [{ reactorId: 'u2', authorId: 'u1', count: 42 }],
@@ -108,7 +110,7 @@ section("weekly voice section, monthly recap messages, monthly scheduling");
   check(
     'monthly awards: every award title with its subtitle',
     [
-      '**⭐ Message of the month** ·', '**🎭 Crowd pleaser** ·', '**👀 Silent spectator** ·', '**💞 Biggest fan** ·', '**🦉 Night owl** · midnight–5am', '**🐓 Early bird** · 5–8am',
+      '**⭐ Message of the month** ·', '**😂 Joke of the month** · most reactions in <#c-joke>', '**🎭 Crowd pleaser** ·', '**👀 Silent spectator** ·', '**💞 Biggest fan** ·', '**🦉 Night owl** · midnight–5am', '**🐓 Early bird** · 5–8am',
       '**🗣️ Conversation starter** · first message after 1h+ of silence', '**🔥 Streak** · most days in a row', '**🤝 Voice buddies** ·', '**✍️ Novelist** ·', '**🤏 One-word replier** ·', '**✏️ Typo king** · edits & deletes per message', '**📸 Photographer** · most images sent', '**📣 Influencer** · most social links',
     ].every((t) => awardsText2.includes(t)),
   );
@@ -126,7 +128,16 @@ section("weekly voice section, monthly recap messages, monthly scheduling");
       awardsText2.includes('**1** edit · **1** delete') && !awardsText2.includes('**1** edits') && !awardsText2.includes('**1** deletes') &&
       textsOf(buildMonthlyAwardsMessage({ ...fullMonthly, topMessage: { ...fullMonthly.topMessage!, count: 1 } }).components).join('\n').includes('**1** reaction · [Jump]'),
   );
-  check('monthly awards: one number per award line', awardTexts.slice(1).join('\n').split('\n').filter((l) => /^\d\. /.test(l) && !l.includes('delete')).every((l) => (l.match(/\*\*/g) ?? []).length === 2));
+  check(
+    'monthly awards: Joke of the month line, singular and jump link; omitted when unset; dash when empty',
+    awardsText2.includes('<@u8> — **3** reactions · [Jump](https://discord.com/channels/g1/c-joke/m-joke)') &&
+      textsOf(buildMonthlyAwardsMessage({ ...fullMonthly, jokeMessage: { ...fullMonthly.jokeMessage!, count: 1 } }).components).join('\n').includes('<@u8> — **1** reaction · [Jump](https://discord.com/channels/g1/c-joke/m-joke)') &&
+      !textsOf(buildMonthlyAwardsMessage({ ...fullMonthly, jokeMessage: null }).components).join('\n').includes('**1** reactions') &&
+      textsOf(buildMonthlyAwardsMessage({ ...fullMonthly, jokeMessage: null }).components)[1]!.includes('**😂 Joke of the month** · most reactions in <#c-joke>\n—') &&
+      !textsOf(buildMonthlyAwardsMessage({ ...fullMonthly, jokeChannelId: null, jokeMessage: null }).components).join('\n').includes('Joke of the month'),
+  );
+  check(
+    'monthly awards: one number per award line', awardTexts.slice(1).join('\n').split('\n').filter((l) => /^\d\. /.test(l) && !l.includes('delete')).every((l) => (l.match(/\*\*/g) ?? []).length === 2));
 
   // empty data renders dashes and does not throw
   const recapEmpty = textsOf(buildMonthlyRecapMessage(emptyMonthly).components);
@@ -236,8 +247,18 @@ section("weekly voice section, monthly recap messages, monthly scheduling");
     const gRecap = buildMonthlyRecapMessage(data);
     const gAwards = buildMonthlyAwardsMessage(data);
     check('gatherMonthlyData output renders through both builders', textsOf(gRecap.components)[0]!.includes('**9** messages') && textsOf(gAwards.components).join('\n').includes('[Jump](https://discord.com/channels/gather-guild/c1/g3)') && textsOf(gAwards.components).join('\n').includes('**100%** edited') && gRecap.files.length === 2);
+    check('gatherMonthlyData: unset joke channel returns nulls', data.jokeChannelId === null && data.jokeMessage === null);
+    for (const r of ['r1', 'r2', 'r3', 'r4']) gdb.recordReaction({ guildId: GM, channelId: 'c2', messageId: 'g4', authorId: 'u2', reactorId: r, emojiKey: 'x', emojiLabel: 'x', ts: at(7, 13) });
+    gdb.recordReaction({ guildId: GM, channelId: 'c1', messageId: 'g3', authorId: 'u2', reactorId: 'r5', emojiKey: 'z', emojiLabel: 'z', ts: at(7, 13) });
+    const jData = gatherMonthlyData(guildStub, gdb, { ...settings, jokeChannelId: 'c1' }, nov, now, 1);
+    check(
+      'gatherMonthlyData: joke message comes only from the configured channel',
+      jData.jokeChannelId === 'c1' && jData.jokeMessage?.messageId === 'g3' && jData.jokeMessage.count === 3 && jData.topMessage?.messageId === 'g4' &&
+        textsOf(buildMonthlyAwardsMessage(jData).components).join('\n').includes('Joke of the month** · most reactions in <#c1>\n<@u2> — **3** reactions'),
+      JSON.stringify({ tm: jData.topMessage, jm: jData.jokeMessage }),
+    );
     const emptyGather = gatherMonthlyData(guildStub, gdb, settings, lastMonthBounds(settings.timezone, new Date('2026-06-01T10:00:00Z')), now);
-    check('gatherMonthlyData: a month with no data renders without throwing', emptyGather.monthTotal === 0 && emptyGather.topMessage === null && buildMonthlyRecapMessage(emptyGather).components.length === 1 && buildMonthlyAwardsMessage(emptyGather).components.length === 1);
+    check('gatherMonthlyData: a month with no data renders without throwing', emptyGather.monthTotal === 0 && emptyGather.topMessage === null && emptyGather.jokeMessage === null && buildMonthlyRecapMessage(emptyGather).components.length === 1 && buildMonthlyAwardsMessage(emptyGather).components.length === 1);
 
     // gatherWeeklyData on the same DB: messages, reactions and voice inside one week only.
     const week = { start: Date.UTC(2026, 10, 9), end: Date.UTC(2026, 10, 16), key: '2026-11-09' };

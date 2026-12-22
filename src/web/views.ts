@@ -1570,8 +1570,16 @@ export function monthAwardGroups(m: MonthlyRecapData, members: Members, guildId:
         href: `https://discord.com/channels/${guildId}/${m.topMessage.channelId}/${m.topMessage.messageId}`,
       }]
     : [];
+  const joke: AwardLine[] = m.jokeMessage
+    ? [{
+        name: name(m.jokeMessage.authorId),
+        value: countLabel(m.jokeMessage.count, 'reaction', 'reactions'),
+        href: `https://discord.com/channels/${guildId}/${m.jokeMessage.channelId}/${m.jokeMessage.messageId}`,
+      }]
+    : [];
   return [
     { title: '⭐ Message of the month', subtitle: 'most reactions on one message', lines: message },
+    ...(m.jokeChannelId ? [{ title: '😂 Joke of the month', subtitle: `most reactions in ${channel(m.jokeChannelId)}`, lines: joke }] : []),
     { title: '🎭 Crowd pleaser', subtitle: 'most reactions per message', lines: m.crowdPleasers.map((r) => ({ name: name(r.userId), value: `${r.ratio.toFixed(1)} per msg` })) },
     { title: '👀 Silent spectator', subtitle: 'reacts a lot, barely talks', lines: m.silentSpectators.map((r) => ({ name: name(r.userId), value: countLabel(r.given, 'reaction', 'reactions') })) },
     { title: '💞 Biggest fan', subtitle: 'reacted most to one person', lines: m.biggestFans.map((r) => ({ name: `${name(r.reactorId)} → ${name(r.authorId)}`, value: fmt(r.count) })) },
@@ -1770,6 +1778,7 @@ function generalForm(d: SettingsPageData): string {
         ${toggleRow('weeklyEnabled', s.weeklyEnabled, 'Send weekly stats automatically', 'Needs a channel below.')}
         ${toggleRow('monthlyEnabled', s.monthlyEnabled, 'Send monthly recap automatically', 'Posted on the 1st at the hour above, to the same channel.')}
         ${row({ id: 'statsChannel', label: 'Channel', help: 'Where the weekly stats are posted.', control: selectEl('statsChannel', 'statsChannel', `<option value="">— disabled —</option>${chanOpts(s.statsChannelId)}`) })}
+        ${row({ id: 'jokeChannel', label: 'Joke channel', help: 'Monthly recap gives its most reacted message a Joke of the month award.', control: selectEl('jokeChannel', 'jokeChannel', `<option value="">— off —</option>${chanOpts(s.jokeChannelId)}`) })}
         ${schedule}
         ${row({ id: 'timezone', label: 'Timezone', help: 'IANA name, e.g. Europe/Ljubljana.', control: textEl('timezone', 'timezone', s.timezone, true) })}
         ${sendNow}
