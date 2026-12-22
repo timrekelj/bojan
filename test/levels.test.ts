@@ -1,41 +1,112 @@
 import { check, section, runChecks, tempDir, G } from './helpers.js';
 import { MessageFlags } from 'discord.js';
 import { humansPerChannel } from '../src/scheduler.js';
+import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import { BotDatabase } from '../src/db.js';
-import { awardMessageXp, awardReactionXp, awardChallengeXp, awardVoiceXp, buildLevelUpMessage, CHALLENGE_WINNER_XP, levelFromXp, levelProgress, levelTag, MESSAGE_XP_COOLDOWN_MS, reactionXpTarget, STEAM_LEVEL_OUTLINES, STEAM_LEVEL_SHAPES, steamLevelColors, steamLevelOutline, steamLevelShape, levelUpText, REACTION_XP, rollXp, totalXpForLevel, voiceXpBlocks, voiceXpEligible, voiceXpForBlocks, voiceXpPerBlock, VOICE_XP_BLOCK_MS, weekendXpMultiplier } from '../src/levels.js';
+import { awardMessageXp, awardReactionXp, awardChallengeXp, awardVoiceXp, buildLevelUpMessage, CHALLENGE_WINNER_XP, convertLegacyXp, levelFromXp, levelProgress, levelTag, MESSAGE_XP_COOLDOWN_MS, reactionXpTarget, STEAM_LEVEL_OUTLINES, STEAM_LEVEL_SHAPES, steamLevelColors, steamLevelOutline, steamLevelShape, levelUpText, REACTION_XP, rollXp, totalXpForLevel, voiceXpBlocks, voiceXpEligible, voiceXpForBlocks, voiceXpPerBlock, VOICE_XP_BLOCK_MS, weekendXpMultiplier, xpForLevel } from '../src/levels.js';
 import { levelBadge } from '../src/web/views.js';
 
 const now = Date.now();
 const db = new BotDatabase(join(tempDir('bojan-levels-'), 'test.db'));
 
 section("leveling");
-check('level thresholds', totalXpForLevel(0) === 0 && totalXpForLevel(1) === 100 && totalXpForLevel(2) === 300 && totalXpForLevel(3) === 600);
-check('level from xp', levelFromXp(0) === 0 && levelFromXp(99) === 0 && levelFromXp(100) === 1 && levelFromXp(599) === 2 && levelFromXp(600) === 3);
+check(
+  'level thresholds',
+  totalXpForLevel(0) === 0 && totalXpForLevel(1) === 100 && totalXpForLevel(9) === 900 &&
+    totalXpForLevel(10) === 1000 && totalXpForLevel(11) === 1200 && totalXpForLevel(19) === 2800 &&
+    totalXpForLevel(20) === 3000 && totalXpForLevel(69) === 27300 && totalXpForLevel(100) === 55000,
+  `${totalXpForLevel(9)} ${totalXpForLevel(10)} ${totalXpForLevel(11)} ${totalXpForLevel(19)} ${totalXpForLevel(20)}`,
+);
+check(
+  'per-level cost flat in a tier and +100 each tier',
+  xpForLevel(0) === 100 && xpForLevel(9) === 100 && xpForLevel(10) === 200 && xpForLevel(19) === 200 &&
+    xpForLevel(20) === 300 && xpForLevel(69) === 700 &&
+    totalXpForLevel(10) - totalXpForLevel(9) === 100 &&
+    totalXpForLevel(11) - totalXpForLevel(10) === 200 &&
+    totalXpForLevel(20) - totalXpForLevel(19) === 200 &&
+    totalXpForLevel(21) - totalXpForLevel(20) === 300,
+  `${xpForLevel(0)} ${xpForLevel(10)} ${xpForLevel(20)}`,
+);
+check(
+  'level from xp',
+  levelFromXp(0) === 0 && levelFromXp(99) === 0 && levelFromXp(100) === 1 && levelFromXp(999) === 9 &&
+    levelFromXp(1000) === 10 && levelFromXp(1199) === 10 && levelFromXp(1200) === 11 &&
+    levelFromXp(1899) === 14 && levelFromXp(1900) === 14 && levelFromXp(2000) === 15 &&
+    levelFromXp(3000) === 20 && levelFromXp(3300) === 21,
+  `${levelFromXp(999)} ${levelFromXp(1000)} ${levelFromXp(1999)} ${levelFromXp(2000)}`,
+);
 let levelRoundTrip = true;
-for (const xp of [0, 5, 99, 100, 101, 299, 300, 599, 600, 12345, 1_000_000, 10_000_000]) {
+for (const xp of [0, 5, 99, 100, 101, 999, 1000, 1001, 1899, 1900, 2000, 3000, 12345, 1_000_000, 10_000_000]) {
   const l = levelFromXp(xp);
   if (totalXpForLevel(l) > xp || totalXpForLevel(l + 1) <= xp) levelRoundTrip = false;
 }
 check('level/xp round trip', levelRoundTrip);
-let levelCostsGrow = true;
-for (let l = 1; l < 50; l++) {
-  if (totalXpForLevel(l + 1) - totalXpForLevel(l) <= totalXpForLevel(l) - totalXpForLevel(l - 1)) levelCostsGrow = false;
+let levelCostsNonDecreasing = true;
+let tierStepOk = true;
+for (let l = 0; l < 50; l++) {
+  const cost = totalXpForLevel(l + 1) - totalXpForLevel(l);
+  if (cost !== xpForLevel(l)) levelCostsNonDecreasing = false;
+  if (l > 0 && cost < totalXpForLevel(l) - totalXpForLevel(l - 1)) tierStepOk = false;
 }
-check('each level costs more xp than the previous', levelCostsGrow);
+check('each level costs xpForLevel(l) and never drops', levelCostsNonDecreasing && tierStepOk);
 check('xp roll bounds', rollXp(() => 0) === 5 && rollXp(() => 0.999999) === 10);
 const prog = levelProgress(650);
-check('level progress', prog.level === 3 && prog.intoLevel === 50 && prog.needed === 350 && prog.nextLevelXp === 1000, JSON.stringify(prog));
+check('level progress', prog.level === 6 && prog.intoLevel === 50 && prog.needed === 50 && prog.nextLevelXp === 700, JSON.stringify(prog));
 check(
   'level tag',
   levelTag(null) === null &&
     levelTag(0) === 'lvl 0 · 0/100' &&
-    levelTag(100) === 'lvl 1 · 0/200' &&
-    levelTag(600) === 'lvl 3 · 0/400' && // exactly at a level boundary: progress restarts from 0
-    levelTag(650) === 'lvl 3 · 50/400' &&
-    levelTag(242_000) === 'lvl 69 · 500/7,000',
-  `${levelTag(242_000)}`,
+    levelTag(100) === 'lvl 1 · 0/100' &&
+    levelTag(600) === 'lvl 6 · 0/100' && // exactly at a level boundary: progress restarts from 0
+    levelTag(650) === 'lvl 6 · 50/100' &&
+    levelTag(1000) === 'lvl 10 · 0/200' &&
+    levelTag(27350) === 'lvl 69 · 50/700',
+  `${levelTag(650)} ${levelTag(27350)}`,
 );
+check(
+  'convertLegacyXp preserves level and scales progress',
+  convertLegacyXp(0) === 0 && convertLegacyXp(-5) === 0 &&
+    convertLegacyXp(99) === 99 && levelFromXp(convertLegacyXp(99)) === 0 &&
+    convertLegacyXp(100) === 100 && levelFromXp(convertLegacyXp(100)) === 1 &&
+    convertLegacyXp(300) === 200 && levelFromXp(convertLegacyXp(300)) === 2 &&
+    convertLegacyXp(242_000) === 27_350 && levelFromXp(27_350) === 69 &&
+    levelFromXp(convertLegacyXp(1_000_000)) === 140,
+  `${convertLegacyXp(99)} ${convertLegacyXp(100)} ${convertLegacyXp(300)} ${convertLegacyXp(242_000)}`,
+);
+{
+  const mpath = join(tempDir('bojan-xp-migrate-'), 'm.db');
+  const raw = new DatabaseSync(mpath);
+  raw.exec(`CREATE TABLE user_xp (
+    guild_id TEXT NOT NULL, user_id TEXT NOT NULL, xp INTEGER NOT NULL DEFAULT 0,
+    last_xp_at INTEGER NOT NULL DEFAULT 0, last_message_xp_at INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (guild_id, user_id));
+    CREATE TABLE bot_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);`);
+  const ins = raw.prepare('INSERT INTO user_xp (guild_id, user_id, xp, last_xp_at) VALUES (?, ?, ?, 0)');
+  const legacy: [string, number, number][] = [
+    ['zero', 0, 0], ['low', 99, 0], ['one', 100, 1], ['two', 300, 2], ['veteran', 242_000, 69],
+  ];
+  for (const [uid, xp] of legacy) ins.run(G, uid, xp);
+  raw.close();
+  const migrated = new BotDatabase(mpath);
+  const preserved = legacy.every(([uid, , oldLevel]) => {
+    const row = migrated.getUserXp(G, uid);
+    return row !== null && levelFromXp(row.xp) === oldLevel;
+  });
+  check(
+    'startup migration converts old XP rows and preserves levels',
+    preserved && migrated.getUserXp(G, 'veteran')?.xp === 27_350 && migrated.getState('migrated:xp-tiers') === '1',
+    JSON.stringify(legacy.map(([uid]) => migrated.getUserXp(G, uid))),
+  );
+  migrated.close();
+  const reopened = new BotDatabase(mpath);
+  check(
+    'xp tier migration runs only once',
+    reopened.getUserXp(G, 'veteran')?.xp === 27_350 && reopened.getUserXp(G, 'low')?.xp === 99,
+    JSON.stringify(reopened.getUserXp(G, 'veteran')),
+  );
+  reopened.close();
+}
 check(
   'steam level badge colours cycle every 10 levels in each 100 band',
   steamLevelColors(0).from === steamLevelColors(9).from &&
@@ -142,16 +213,16 @@ check(
 db.saveSettings({ ...db.getSettings(G), levelingEnabled: false, levelupChannelId: 'chan-lvl' });
 const s4 = db.getSettings(G);
 check('leveling settings roundtrip', s4.levelingEnabled === false && s4.levelupChannelId === 'chan-lvl');
-const lvlData = { userId: 'u1', username: 'gamer', level: 3, xp: 650, nextLevelXp: 1000 };
+const lvlData = { userId: 'u1', username: 'gamer', level: 6, xp: 650, nextLevelXp: 700 };
 const lvlMsg = buildLevelUpMessage(lvlData);
 const lvlJson = JSON.stringify(lvlMsg.components.map((c) => c.toJSON()));
 check(
   'level-up message is V2 with no pings',
-  (lvlMsg.flags & MessageFlags.IsComponentsV2) !== 0 && lvlMsg.components.length === 1 && lvlMsg.allowedMentions.parse.length === 0 && lvlJson.includes('<@u1>') && lvlJson.includes('level 3') && !('embeds' in lvlMsg),
+  (lvlMsg.flags & MessageFlags.IsComponentsV2) !== 0 && lvlMsg.components.length === 1 && lvlMsg.allowedMentions.parse.length === 0 && lvlJson.includes('<@u1>') && lvlJson.includes('level 6') && !('embeds' in lvlMsg),
 );
 check('level-up text fits the text budget', levelUpText(lvlData).length < 4000);
 const lvlText = levelUpText(lvlData);
-check('level-up text shows XP still needed, not total XP', lvlText.includes('350 XP to level 4') && !lvlText.includes('XP total'), lvlText);
+check('level-up text shows XP still needed, not total XP', lvlText.includes('50 XP to level 7') && !lvlText.includes('XP total'), lvlText);
 section("reaction XP (a message's author earns 10 XP per reaction)");
 check('reaction xp is 10', REACTION_XP === 10);
 check(
@@ -310,8 +381,8 @@ db.addUserXp(G, 'challengeStar', 0, now);
 const ciFirst = awardChallengeXp(db, G, 'challengeStar', now + 21_000);
 const ciSecond = awardChallengeXp(db, G, 'challengeStar', now + 22_000);
 check(
-  'two wins add 200 XP, crossing level 1 on the first',
-  ciFirst.xp === 100 && ciFirst.leveledUp && ciFirst.newLevel === 1 && ciSecond.xp === 200 && !ciSecond.leveledUp && ciSecond.newLevel === 1 &&
+  'two wins add 200 XP, crossing levels 1 and 2',
+  ciFirst.xp === 100 && ciFirst.leveledUp && ciFirst.newLevel === 1 && ciSecond.xp === 200 && ciSecond.leveledUp && ciSecond.newLevel === 2 &&
     db.getUserXp(G, 'challengeStar')?.lastMessageXpAt === 0,
   JSON.stringify({ ciFirst, ciSecond }),
 );

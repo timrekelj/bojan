@@ -40,19 +40,59 @@ export function rollXp(rand: () => number = Math.random, multiplier = 1): number
   return min + Math.floor(rand() * (max - min + 1));
 }
 
+/** Levels per tier: each tier adds `LEVEL_TIER_STEP_XP` to the per-level cost. */
+export const LEVEL_TIER_SIZE = 10;
+/** XP added to the per-level cost for every tier. */
+export const LEVEL_TIER_STEP_XP = 100;
+
 /**
- * Total XP required to reach `level` (level 0 needs none). Every level costs
- * 100 XP more than the one before it: level 1 at 100, 2 at 300, 3 at 600, …
+ * XP required to go from `level` to `level + 1`: 100 for levels 0–9, 200 for
+ * 10–19, 300 for 20–29, and so on.
+ */
+export function xpForLevel(level: number): number {
+  return (Math.floor(Math.max(0, level) / LEVEL_TIER_SIZE) + 1) * LEVEL_TIER_STEP_XP;
+}
+
+/**
+ * Total XP required to reach `level` (level 0 needs none). Every level in a
+ * 10-level tier costs the same; the cost rises by 100 XP per tier: L1=100,
+ * L9=900, L10=1000, L11=1200, L20=3000, …
  */
 export function totalXpForLevel(level: number): number {
-  return 50 * level * (level + 1);
+  if (level <= 0) return 0;
+  const q = Math.floor(level / LEVEL_TIER_SIZE);
+  const r = level % LEVEL_TIER_SIZE;
+  return 500 * q * (q + 1) + 100 * (q + 1) * r;
 }
 
 /** The level a member with a given total XP has reached. */
 export function levelFromXp(xp: number): number {
   if (xp <= 0) return 0;
-  // Inverse of 50*L*(L+1) <= xp:  L <= (sqrt(1 + xp/12.5) - 1) / 2
-  return Math.floor((Math.sqrt(1 + xp / 12.5) - 1) / 2);
+  // Solve 500*q*(q+1) <= xp for the tier q, then pick the level inside it.
+  let q = Math.floor((Math.sqrt(1 + xp / 125) - 1) / 2);
+  while (q > 0 && totalXpForLevel(q * LEVEL_TIER_SIZE) > xp) q--;
+  while (totalXpForLevel((q + 1) * LEVEL_TIER_SIZE) <= xp) q++;
+  const base = totalXpForLevel(q * LEVEL_TIER_SIZE);
+  const r = Math.min(LEVEL_TIER_SIZE - 1, Math.floor((xp - base) / xpForLevel(q * LEVEL_TIER_SIZE)));
+  return q * LEVEL_TIER_SIZE + r;
+}
+
+/**
+ * Convert XP earned under the old quadratic curve (`total = 50*L*(L+1)`,
+ * each level costing `100*(L+1)`) onto the tier curve, preserving the exact
+ * level and proportional progress within it. One-time migration helper.
+ */
+export function convertLegacyXp(xp: number): number {
+  if (xp <= 0) return 0;
+  let level = Math.floor((Math.sqrt(1 + xp / 12.5) - 1) / 2);
+  while (level > 0 && 50 * level * (level + 1) > xp) level--;
+  while (50 * (level + 1) * (level + 2) <= xp) level++;
+  const oldBase = 50 * level * (level + 1);
+  const oldCost = 100 * (level + 1);
+  const into = xp - oldBase;
+  const newBase = totalXpForLevel(level);
+  const newCost = xpForLevel(level);
+  return newBase + Math.min(newCost - 1, Math.floor((into * newCost) / oldCost));
 }
 
 export interface LevelProgress {
