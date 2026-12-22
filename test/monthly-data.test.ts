@@ -112,6 +112,12 @@ section("monthly recap data layer");
       tr[1]!.messageId === 'm-two-a' && tr[2]!.messageId === 'm-two-b' && tr[2]!.channelId === 'c2' && mdb.topReactedMessages(MG, M0, M1, 2).length === 2,
     JSON.stringify(tr),
   );
+  check(
+    'topReactedMessages: channelId filters to that channel (empty for unknown)',
+    mdb.topReactedMessages(MG, M0, M1, 10, 'c1').map((r) => r.messageId).join() === 'm-top,m-two-a' &&
+      mdb.topReactedMessages(MG, M0, M1, 10, 'c2').map((r) => r.messageId).join() === 'm-two-b' &&
+      mdb.topReactedMessages(MG, M0, M1, 10, 'nope').length === 0,
+  );
   const pairs = mdb.topReactionPairs(MG, M0, M1, 10);
   check(
     'topReactionPairs: count DESC then reactor, author; self and out-of-range excluded',

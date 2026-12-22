@@ -175,6 +175,8 @@ export function gatherMonthlyData(
     perDay: db.messageCountsPerDay(g, month.start, month.end, tz),
     heatmap,
     topMessage: db.topReactedMessages(g, month.start, month.end, 1)[0] ?? null,
+    jokeChannelId: settings.jokeChannelId,
+    jokeMessage: settings.jokeChannelId ? db.topReactedMessages(g, month.start, month.end, 1, settings.jokeChannelId)[0] ?? null : null,
     crowdPleasers: crowdPleasers(awardRows, 3),
     silentSpectators: silentSpectators(awardRows, 3),
     biggestFans: db.topReactionPairs(g, month.start, month.end, 3),

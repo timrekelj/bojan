@@ -346,8 +346,17 @@ section("history: completed periods, deltas, page");
     check(
       'monthAwardGroups/awardsGrid: all award groups, jump link, dash for empty groups',
       monthGroups.length === 14 && monthGrid.includes('https://discord.com/channels/G/c1/m1') && monthGrid.includes('Message of the month') &&
-        monthGrid.includes('&lt;b&gt;evil&lt;/b&gt;') && (monthGrid.match(/—/g) ?? []).length >= 13,
+        monthGrid.includes('&lt;b&gt;evil&lt;/b&gt;') && (monthGrid.match(/—/g) ?? []).length >= 13 && !monthGrid.includes('Joke of the month'),
     );
+    const jokeGroups = monthAwardGroups({ ...monthData, jokeChannelId: 'c2', jokeMessage: { messageId: 'jm1', channelId: 'c2', authorId: 'u<1>', count: 1 } }, { 'u<1>': { name: '<b>evil</b>', avatar: null } }, 'G', { c2: 'jokes' });
+    const jokeGrid = awardsGrid(jokeGroups);
+    check(
+      'monthAwardGroups/awardsGrid: Joke of the month with channel name, singular count and jump link',
+      jokeGroups.length === 15 && jokeGrid.includes('😂 Joke of the month') && jokeGrid.includes('most reactions in #jokes') &&
+        jokeGrid.includes('1 reaction') && jokeGrid.includes('https://discord.com/channels/G/c2/jm1'),
+    );
+    const jokeEmpty = monthAwardGroups({ ...monthData, jokeChannelId: 'c2', jokeMessage: null }, {}, 'G', { c2: 'jokes' });
+    check('monthAwardGroups/awardsGrid: Joke group shows a dash when no message', jokeEmpty.length === 15 && awardsGrid(jokeEmpty).includes('most reactions in #jokes') && jokeEmpty[1]!.lines.length === 0);
     check('awardsGrid: an empty group shows a dash', awardsGrid([{ title: 'Empty', subtitle: 'nothing', lines: [] }]).includes('—'));
   }
 
@@ -549,7 +558,7 @@ section("dashboard shell, settings page, favicon, deployment pill");
   check('chromeParts: deploy chip only when configured', Object.keys(chromeParts(null, T)).length === 0 && chromeParts({ ok: false, error: 'x' }, T)['live-deploy']!.includes('Deploy status unavailable') && !dashboardPage({ ...ovData, deploy: null }, T).includes('id="live-deploy"'));
 
   const setData: SettingsPageData = {
-    settings: { guildId: G, statsChannelId: 'c2', weeklyEnabled: true, weeklyDay: 3, weeklyHour: 18, timezone: 'Europe/Ljubljana', embedChannels: ['c1'], levelingEnabled: false, levelupChannelId: null, monthlyEnabled: true, challengeChannelId: 'c1', challengeNudgeEnabled: false, challengeNudgeIdleHours: 12, challengeNudgeRepeatHours: 3, challengeNudgeText: '', lockInMinutes: 30, theme: 'auto' },
+    settings: { guildId: G, statsChannelId: 'c2', weeklyEnabled: true, weeklyDay: 3, weeklyHour: 18, timezone: 'Europe/Ljubljana', embedChannels: ['c1'], levelingEnabled: false, levelupChannelId: null, monthlyEnabled: true, jokeChannelId: null, challengeChannelId: 'c1', challengeNudgeEnabled: false, challengeNudgeIdleHours: 12, challengeNudgeRepeatHours: 3, challengeNudgeText: '', lockInMinutes: 30, theme: 'auto' },
     challengeChannels: [{ id: 'c1', name: 'general' }, { id: 'c2', name: 'challenges' }],
     channels: [{ id: 'c1', name: 'general' }, { id: 'c2', name: 'bots <b>' }],
     user: { username: 'Two', avatar: null },
@@ -592,6 +601,7 @@ section("dashboard shell, settings page, favicon, deployment pill");
       general.includes('form="send-now-form"') && general.includes('confirm(') &&
       setHtmlV.includes('<form id="send-now-form" method="post" action="/weekly/send-now"></form>') &&
       general.includes('name="monthlyEnabled" value="1" checked') && general.includes('Send monthly recap automatically') &&
+      general.includes('<select id="jokeChannel" name="jokeChannel"') && general.includes('<option value="">— off —</option>') && general.includes('Joke of the month award') &&
       general.includes('Weekly &amp; monthly stats') &&
       general.includes('form="monthly-send-now-form"') && general.includes('Send monthly recap now') &&
       setHtmlV.includes('<form id="monthly-send-now-form" method="post" action="/monthly/send-now"></form>') &&
