@@ -3,11 +3,12 @@ import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { BotDatabase } from '../src/db.js';
 import { steamLevelColors, totalXpForLevel } from '../src/levels.js';
-import { currentWeekBounds, lastWeekBounds } from '../src/stats.js';
+import { currentWeekBounds, lastWeekBounds, yearBounds } from '../src/stats.js';
+import type { YearlyRecapData } from '../src/yearly.js';
 import { PUSHUP_FLAG_THRESHOLD } from '../src/challenges/form.js';
 import { ALL_STORES } from '../src/freegames/types.js';
 import { builderSection, challengeDetailPage, challengeMetaGrid, challengesPage, challengeTabs, chromeParts, CLOUDS_URL, dashboardPage, deployPill, emojiGlyph, emojiHref, emojiList, emojiSection, errorPage, faviconSvg, fmtAgo, channelLeaderboard, awardsGrid, healthPills, historyHref, historyPage, historyPeriodTable, leaderboard, levelBar, LIVE_SCRIPT, loginPage, monthAwardGroups, weekAwardGroups, logsPage, logsParts, medalFor, overviewHref, overviewParts, parseExpand, pickEmoji, settingsPage, themeLayout, toggleExpand, weekTabs, youSection, type ChallengeDetailData, type ChallengesPageData, type EmojiSectionData, type HistoryPageData, type OverviewData, type SettingsPageData } from '../src/web/views.js';
-import { pagerHtml, rangeSummary, databaseHref, databaseParts, databasePage, formatDbValue, isSensitiveColumn } from '../src/web/views.js';
+import { pagerHtml, rangeSummary, databaseHref, databaseParts, databasePage, formatDbValue, isSensitiveColumn, wrappedPage, wrappedSlides, yearAwardGroups, type WrappedPageData } from '../src/web/views.js';
 import { deltaPercent, historyPeriod, historyPeriods } from '../src/history.js';
 import { bucketPoints, challengeDays, cumulativeSeries, dayIndex, intervalsToDaily, progressChartSvg } from '../src/challenges/series.js';
 
@@ -558,7 +559,7 @@ section("dashboard shell, settings page, favicon, deployment pill");
   check('chromeParts: deploy chip only when configured', Object.keys(chromeParts(null, T)).length === 0 && chromeParts({ ok: false, error: 'x' }, T)['live-deploy']!.includes('Deploy status unavailable') && !dashboardPage({ ...ovData, deploy: null }, T).includes('id="live-deploy"'));
 
   const setData: SettingsPageData = {
-    settings: { guildId: G, statsChannelId: 'c2', weeklyEnabled: true, weeklyDay: 3, weeklyHour: 18, timezone: 'Europe/Ljubljana', embedChannels: ['c1'], levelingEnabled: false, levelupChannelId: null, monthlyEnabled: true, jokeChannelId: null, challengeChannelId: 'c1', challengeNudgeEnabled: false, challengeNudgeIdleHours: 12, challengeNudgeRepeatHours: 3, challengeNudgeText: '', lockInMinutes: 30, theme: 'auto' },
+    settings: { guildId: G, statsChannelId: 'c2', weeklyEnabled: true, weeklyDay: 3, weeklyHour: 18, timezone: 'Europe/Ljubljana', embedChannels: ['c1'], levelingEnabled: false, levelupChannelId: null, monthlyEnabled: true, yearlyEnabled: true, jokeChannelId: null, challengeChannelId: 'c1', challengeNudgeEnabled: false, challengeNudgeIdleHours: 12, challengeNudgeRepeatHours: 3, challengeNudgeText: '', lockInMinutes: 30, theme: 'auto' },
     challengeChannels: [{ id: 'c1', name: 'general' }, { id: 'c2', name: 'challenges' }],
     channels: [{ id: 'c1', name: 'general' }, { id: 'c2', name: 'bots <b>' }],
     user: { username: 'Two', avatar: null },
@@ -566,6 +567,7 @@ section("dashboard shell, settings page, favicon, deployment pill");
     saved: true,
     weeklyFlash: null,
     monthlyFlash: null,
+    yearlyFlash: null,
     free: { settings: { guildId: G, channelId: 'c1', pingRoleId: 'r1', stores: ['steam'], includeDlc: false, includeBeta: true, includeMobile: false }, roles: [{ id: 'r1', name: 'Gamers' }], webhookEnabled: false, postedCount: 3, flash: null },
     color: { channelId: 'c2', roles: [{ id: 'r1', name: 'Gamers' }, { id: 'cr1', name: 'Red <x>' }], selected: ['cr1'], posted: 1, canManage: true, flash: null },
     builder: {
@@ -597,18 +599,26 @@ section("dashboard shell, settings page, favicon, deployment pill");
       general.includes('<input type="number" id="challengeNudgeIdleHours" name="challengeNudgeIdleHours" min="1" max="168" step="1" inputmode="numeric" value="12"') &&
       general.includes('<input type="number" id="challengeNudgeRepeatHours" name="challengeNudgeRepeatHours" min="1" max="24" step="1" inputmode="numeric" value="3"') &&
       general.includes('name="challengeNudgeText" value="Hey {user}, {challenge} called.') && general.includes('Empty uses the default text.') &&
-      (general.match(/type="submit"/g) ?? []).length === 3 &&
+      (general.match(/type="submit"/g) ?? []).length === 4 &&
       general.includes('form="send-now-form"') && general.includes('confirm(') &&
       setHtmlV.includes('<form id="send-now-form" method="post" action="/weekly/send-now"></form>') &&
       general.includes('name="monthlyEnabled" value="1" checked') && general.includes('Send monthly recap automatically') &&
+      general.includes('name="yearlyEnabled" value="1" checked') && general.includes('Send yearly recap automatically') &&
+      general.includes('Posted on 1 January at 00:01 (server timezone) to the same channel.') &&
       general.includes('<select id="jokeChannel" name="jokeChannel"') && general.includes('<option value="">— off —</option>') && general.includes('Joke of the month award') &&
       general.includes('Weekly &amp; monthly stats') &&
       general.includes('form="monthly-send-now-form"') && general.includes('Send monthly recap now') &&
       setHtmlV.includes('<form id="monthly-send-now-form" method="post" action="/monthly/send-now"></form>') &&
+      general.includes('form="yearly-send-now-form"') && general.includes('Send yearly recap now') &&
+      setHtmlV.includes('<form id="yearly-send-now-form" method="post" action="/yearly/send-now"></form>') &&
       !formOf('/settings').includes('<form id="monthly-send-now-form"') &&
+      !formOf('/settings').includes('<form id="yearly-send-now-form"') &&
       !settingsPage({ ...setData, settings: { ...setData.settings, monthlyEnabled: false } }, T).includes('name="monthlyEnabled" value="1" checked') &&
+      !settingsPage({ ...setData, settings: { ...setData.settings, yearlyEnabled: false } }, T).includes('name="yearlyEnabled" value="1" checked') &&
       settingsPage({ ...setData, monthlyFlash: { kind: 'sent' } }, T).includes('Monthly recap sent.') &&
       settingsPage({ ...setData, monthlyFlash: { kind: 'error', reason: 'x <b>' } }, T).includes("Couldn't send monthly recap: x &lt;b&gt;") &&
+      settingsPage({ ...setData, yearlyFlash: { kind: 'sent' } }, T).includes('Yearly recap sent.') &&
+      settingsPage({ ...setData, yearlyFlash: { kind: 'error', reason: 'y <b>' } }, T).includes("Couldn't send yearly recap: y &lt;b&gt;") &&
       !general.includes('name="stores"') && !general.includes('name="chatModel"'),
   );
   check(
@@ -1042,6 +1052,83 @@ section("database page: stats, table browsing helpers and rendering");
       !escapedParts['live-db-rows']!.includes('data-label="a<b>'),
   );
   pdb.close();
+}
+
+section("wrapped page: slides, awards and escaping");
+{
+  const Y = yearBounds('UTC', 2026);
+  const grid = Array.from({ length: 7 }, () => new Array<number>(24).fill(0));
+  grid[5]![22] = 5;
+  const emptyMonths = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'].map((label, i) => ({ key: `2026-${String(i + 1).padStart(2, '0')}`, label, count: i === 0 ? 10 : 0 }));
+  const yearly: YearlyRecapData = {
+    guildId: 'G', year: Y, timeZone: 'UTC', monthTotal: 10, monthReactions: 3, activeMembers: 2, voiceMs: 90 * 60_000, total: 50,
+    topMessagers: [{ userId: 'u<1>', messages: 8 }], topChannels: [{ channelId: 'c<1>', count: 9 }],
+    topGiven: [{ userId: 'u<1>', count: 2 }], topReceived: [{ userId: 'u<1>', count: 3 }],
+    topVoice: [{ userId: 'u<1>', ms: 90 * 60_000 }], perDay: [{ day: '2026-01-03', count: 10 }], heatmap: grid,
+    topMessage: { messageId: 'm1', channelId: 'c<1>', authorId: 'u<1>', count: 3 }, jokeChannelId: 'c-joke',
+    jokeMessage: { messageId: 'jm1', channelId: 'c-joke', authorId: 'u<1>', count: 1 },
+    crowdPleasers: [], silentSpectators: [], biggestFans: [], nightOwls: [], earlyBirds: [], starters: [], streaks: [], buddies: [],
+    novelists: [], oneWorders: [], typoKings: [], months: emptyMonths,
+    busiestDay: { day: '2026-01-03', count: 10 }, busiestMonth: { key: '2026-01', label: 'Jan', count: 10 },
+    topEmoji: { emojiKey: '🎯', emojiLabel: '🎯', count: 7 },
+    activeDays: [{ userId: 'u<1>', days: 4 }], weekendWarriors: [{ userId: 'u<1>', share: 0.5, weekend: 5, messages: 10 }],
+    personal: {
+      userId: 'u<1>', messages: 8, voiceMs: 90 * 60_000, reactionsGiven: 2, reactionsReceived: 3, activeDays: 4,
+      topChannel: { channelId: 'c<1>', count: 9 }, busiestWeekday: 5, peakHour: 22, topDay: { day: '2026-01-03', count: 6 },
+    },
+  };
+  const members = { 'u<1>': { name: '<b>evil</b> <script>alert(1)</script>', avatar: null } };
+  const channelNames = { 'c<1>': 'general<script>', 'c-joke': 'jokes' };
+  const data: WrappedPageData = { years: [2026, 2025], yearly, members, channelNames, user: { username: 'Viewer', avatar: null } };
+
+  const groups = yearAwardGroups(yearly, members, 'G', channelNames);
+  const awardsHtml = awardsGrid(groups);
+  check(
+    'yearAwardGroups: new yearly awards, renamed monthly awards and joke channel name',
+    groups.length === 19 && groups.some((g) => g.title === '🏆 Member of the year' && g.lines[0]?.name.includes('evil')) &&
+      groups.some((g) => g.title === '📅 Most active days' && g.lines[0]?.value === '4 days') &&
+      groups.some((g) => g.title === '🏖️ Weekend warrior' && g.lines[0]?.value === '50% weekend · 5 msgs') &&
+      groups.some((g) => g.title === '😍 Emoji of the year' && g.lines[0]?.value === '7 uses') &&
+      groups.some((g) => g.title === '😂 Joke of the year' && g.subtitle === 'most reactions in #jokes') &&
+      groups.some((g) => g.title === '⭐ Message of the year') && !groups.some((g) => g.title.includes('month')),
+    JSON.stringify(groups.map((g) => g.title)),
+  );
+  check(
+    'yearAwardGroups/awardsGrid: dynamic names, channels and jump links escaped',
+    awardsHtml.includes('&lt;b&gt;evil&lt;/b&gt; &lt;script&gt;alert(1)&lt;/script&gt;') && !awardsHtml.includes('<script>alert(1)</script>') &&
+      awardsHtml.includes('in #general&lt;script&gt;') && awardsHtml.includes('https://discord.com/channels/G/c&lt;1&gt;/m1'),
+  );
+
+  const slides = wrappedSlides(data);
+  const slidesHtml = slides.join('\n');
+  check(
+    'wrappedSlides: cover stats, members, channels, month bars, heatmap, awards, personal and year in numbers',
+    slides.length === 8 && slidesHtml.includes('2026') && slidesHtml.includes('Top members') && slidesHtml.includes('Most used channels') &&
+      slidesHtml.includes('Messages per month') && slidesHtml.includes('When people posted') && slidesHtml.includes('2026 awards') &&
+      slidesHtml.includes('You in 2026') && slidesHtml.includes('Busiest weekday') && slidesHtml.includes('Saturday') && slidesHtml.includes('22:00') &&
+      slidesHtml.includes('Year in numbers') && slidesHtml.includes('Emoji of the year') && (slidesHtml.match(/data-w-slide=/g) ?? []).length === 8,
+  );
+  check(
+    'wrappedSlides: personal stats and fallback without personal data',
+    slidesHtml.includes('<span class="val">8</span>') && slidesHtml.includes('#general&lt;script&gt;') && slidesHtml.includes('2026-01-03 · 6 msgs') &&
+      wrappedSlides({ ...data, yearly: { ...yearly, personal: undefined } }).join('\n').includes('No tracked activity for you in 2026.'),
+  );
+  check(
+    'wrappedSlides: all dynamic content escaped',
+    !slidesHtml.includes('<b>evil</b>') && !slidesHtml.includes('<script>alert(1)</script>') && !slidesHtml.includes('#general<script>') && !slidesHtml.includes('general<script'),
+  );
+
+  const page = wrappedPage(data, 1_800_000_000_000);
+  check(
+    'wrappedPage: nav active, year selector, slides, controls and inline script, no live regions',
+    page.includes('<a href="/dashboard/wrapped" aria-current="page">') && page.includes('href="/dashboard/wrapped?year=2026" aria-current="page"') &&
+      page.includes('href="/dashboard/wrapped?year=2025"') && page.includes('data-wrapped') && page.includes('data-wrapped-prev') &&
+      page.includes('data-wrapped-next') && page.includes('data-wrapped-dot') && page.includes('ArrowRight') &&
+      page.includes('prefers-reduced-motion') && page.includes('id="wrapped-slides"') &&
+      !page.includes('id="live-') && !page.includes('data-live="wrapped"') && page.includes('<h1>Wrapped</h1>'),
+  );
+  const page2025 = wrappedPage({ ...data, yearly: { ...yearly, year: yearBounds('UTC', 2025) } }, 1_800_000_000_000);
+  check('wrappedPage: selected year in the year selector and heading', page2025.includes('href="/dashboard/wrapped?year=2025" aria-current="page"') && !page2025.includes('href="/dashboard/wrapped?year=2026" aria-current="page"') && page2025.includes('2025 in review'));
 }
 
 runChecks("dashboard views");

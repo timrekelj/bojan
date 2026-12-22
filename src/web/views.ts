@@ -5,6 +5,7 @@ import type { HistoryKind, HistoryPeriod } from '../history.js';
 import type { WeekBounds } from '../stats.js';
 import type { WeeklyStatsData } from '../weekly.js';
 import type { MonthlyRecapData } from '../monthly.js';
+import type { YearlyRecapData } from '../yearly.js';
 import { heatmapPeaks } from '../recap.js';
 import { levelProgress, levelTag, steamLevelColors, steamLevelOutline, steamLevelShape } from '../levels.js';
 import type { AgentStatus } from '../builder/opencode.js';
@@ -363,6 +364,37 @@ const CSS = `
   .awards-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 14px 20px; }
   .award { min-width: 0; }
   .award-sub { margin: -4px 0 8px; font-size: 12px; }
+  tr.sel td { background: var(--accent-soft); }
+
+  /* ---- wrapped ---- */
+  .wrapped { display: grid; gap: 16px; min-width: 0; }
+  .w-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; }
+  .w-head p { margin: 0; font-size: 13px; }
+  .w-years { display: flex; flex-wrap: wrap; gap: 6px; }
+  .w-years a { display: inline-flex; align-items: center; height: 32px; padding: 0 12px; border: 1px solid var(--line-2); color: var(--text); font-size: 12px; font-weight: 700; letter-spacing: .04em; text-decoration: none; font-variant-numeric: tabular-nums; }
+  .w-years a:hover { background: var(--hover); }
+  .w-years a[aria-current="page"] { background: var(--accent-solid); border-color: var(--accent-solid); color: #fff; }
+  .w-stage { min-width: 0; }
+  .w-slide { display: flex; flex-direction: column; gap: 14px; min-height: 440px; padding: clamp(20px, 4vw, 40px); border: 1px solid var(--line); border-left: 6px solid var(--accent-solid); background: linear-gradient(135deg, var(--card), var(--card-2)); box-shadow: var(--shadow); min-width: 0; animation: w-in .35s ease both; }
+  .w-slide[hidden] { display: none; }
+  .w-slide.w-cover { justify-content: space-between; background: linear-gradient(135deg, var(--accent-soft), var(--card) 55%, var(--ok-soft)); }
+  .w-slide h2 { margin: 0; font-size: clamp(24px, 4vw, 38px); line-height: 1.05; letter-spacing: -.03em; overflow-wrap: anywhere; }
+  .w-slide h3 { margin: 0; }
+  .w-eyebrow { margin: 0; color: var(--muted); font-size: 12px; font-weight: 700; letter-spacing: .14em; text-transform: uppercase; }
+  .w-year { margin: 0; font-size: clamp(64px, 14vw, 150px); font-weight: 800; line-height: .88; letter-spacing: -.07em; font-variant-numeric: tabular-nums; }
+  .w-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; margin: 0; padding: 0; list-style: none; }
+  .w-stat { padding: 12px 14px; border: 1px solid var(--line); background: var(--card); min-width: 0; }
+  .w-stat b { display: block; font-size: clamp(20px, 3vw, 30px); line-height: 1.1; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+  .w-stat span { display: block; margin-top: 2px; color: var(--muted); font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; }
+  .w-note { margin: 0; color: var(--muted); font-size: 13px; }
+  .w-controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+  .w-dots { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; }
+  .w-dot { width: 9px; height: 9px; padding: 0; border: 1px solid var(--line-2); border-radius: 50%; background: transparent; cursor: pointer; }
+  .w-dot[aria-current="true"] { background: var(--accent-solid); border-color: var(--accent-solid); }
+  .w-controls button:disabled { opacity: .45; cursor: default; }
+  .w-reduce .w-slide { animation: none; }
+  @keyframes w-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+  @media (prefers-reduced-motion: reduce) { .w-slide { animation: none; } }
   tr.sel td { background: var(--accent-soft); }
 
   /* ---- forms ---- */
@@ -785,7 +817,7 @@ e.preventDefault();var u=new URL(a.href);history.replaceState(null,'',u.pathname
 })()`;
 
 // ---- shell ---------------------------------------------------------------------
-export type PageId = 'overview' | 'history' | 'challenges' | 'settings' | 'requests' | 'logs' | 'database';
+export type PageId = 'overview' | 'history' | 'wrapped' | 'challenges' | 'settings' | 'requests' | 'logs' | 'database';
 
 export interface ChromeData {
   user: { username: string; avatar: string | null };
@@ -799,6 +831,7 @@ const ICON = (path: string): string => `<svg width="20" height="20" viewBox="0 0
 const NAV: { id: PageId; href: string; label: string; icon: string }[] = [
   { id: 'overview', href: '/dashboard', label: 'Overview', icon: ICON('<rect x="3" y="3" width="6" height="6" rx="1.5"/><rect x="11" y="3" width="6" height="6" rx="1.5"/><rect x="3" y="11" width="6" height="6" rx="1.5"/><rect x="11" y="11" width="6" height="6" rx="1.5"/>') },
   { id: 'history', href: '/dashboard/history', label: 'History', icon: ICON('<circle cx="10" cy="10" r="7"/><path d="M10 6v4.2l2.6 1.6"/>') },
+  { id: 'wrapped', href: '/dashboard/wrapped', label: 'Wrapped', icon: ICON('<path d="m10 2.5 1.9 4.6 4.9.4-3.7 3.2 1.1 4.8L10 13l-4.2 2.5 1.1-4.8L3.2 7.5l4.9-.4z"/>') },
   { id: 'challenges', href: '/dashboard/challenges', label: 'Challenges', icon: ICON('<path d="M6.5 3.5h7v4a3.5 3.5 0 0 1-7 0z"/><path d="M6.5 5H3.5v1.2A3 3 0 0 0 6.5 9.2M13.5 5h3v1.2a3 3 0 0 1-3 3M10 11v3.5M7 17.5h6"/>') },
   { id: 'settings', href: '/dashboard/settings', label: 'Settings', icon: ICON('<path d="M3 6h7M14 6h3M3 14h3M10 14h7"/><circle cx="12" cy="6" r="2"/><circle cx="8" cy="14" r="2"/>') },
   { id: 'requests', href: '/dashboard/requests', label: 'Requests', icon: ICON('<path d="M4 4.5h12a1.5 1.5 0 0 1 1.5 1.5v6.5A1.5 1.5 0 0 1 16 14h-5.5L7 17v-3H4a1.5 1.5 0 0 1-1.5-1.5V6A1.5 1.5 0 0 1 4 4.5z"/><path d="M6.5 8h7M6.5 10.8h4"/>') },
@@ -959,6 +992,7 @@ export interface SettingsPageData {
   saved: boolean;
   weeklyFlash: { kind: 'sent' } | { kind: 'error'; reason: string } | null;
   monthlyFlash: { kind: 'sent' } | { kind: 'error'; reason: string } | null;
+  yearlyFlash: { kind: 'sent' } | { kind: 'error'; reason: string } | null;
   free: {
     settings: FreeSettings;
     roles: { id: string; name: string }[];
@@ -1694,6 +1728,207 @@ export function historyPage(d: HistoryPageData, now: number = Date.now()): strin
   );
 }
 
+// ---- wrapped -------------------------------------------------------------------
+export interface WrappedPageData {
+  /** Selectable years, newest first. */
+  years: number[];
+  yearly: YearlyRecapData;
+  members: Members;
+  channelNames: Record<string, string>;
+  user: { username: string; avatar: string | null };
+  deploy?: DeployStatus;
+  theme?: Theme;
+}
+
+/** The yearly awards, mirroring `awardsTexts` in yearly.ts. Pure. */
+export function yearAwardGroups(y: YearlyRecapData, members: Members, guildId: string, channelNames: Record<string, string> = {}): AwardGroup[] {
+  const name = (id: string): string => memberName(members, id);
+  const channel = (id: string): string => (channelNames[id] ? `#${channelNames[id]}` : id);
+  const message: AwardLine[] = y.topMessage
+    ? [{
+        name: name(y.topMessage.authorId),
+        value: `in ${channel(y.topMessage.channelId)} — ${countLabel(y.topMessage.count, 'reaction', 'reactions')}`,
+        href: `https://discord.com/channels/${guildId}/${y.topMessage.channelId}/${y.topMessage.messageId}`,
+      }]
+    : [];
+  const joke: AwardLine[] = y.jokeMessage
+    ? [{
+        name: name(y.jokeMessage.authorId),
+        value: countLabel(y.jokeMessage.count, 'reaction', 'reactions'),
+        href: `https://discord.com/channels/${guildId}/${y.jokeMessage.channelId}/${y.jokeMessage.messageId}`,
+      }]
+    : [];
+  const memberLines: AwardLine[] = y.topMessagers.slice(0, 1).map((r) => ({ name: name(r.userId), value: countLabel(r.messages, 'message', 'messages') }));
+  const emoji: AwardLine[] = y.topEmoji ? [{ name: y.topEmoji.emojiLabel, value: countLabel(y.topEmoji.count, 'use', 'uses') }] : [];
+  return [
+    { title: '🏆 Member of the year', subtitle: 'most messages', lines: memberLines },
+    { title: '⭐ Message of the year', subtitle: 'most reactions on one message', lines: message },
+    ...(y.jokeChannelId ? [{ title: '😂 Joke of the year', subtitle: `most reactions in ${channel(y.jokeChannelId)}`, lines: joke }] : []),
+    { title: '🎭 Crowd pleaser of the year', subtitle: 'most reactions per message', lines: y.crowdPleasers.map((r) => ({ name: name(r.userId), value: `${r.ratio.toFixed(1)} per msg` })) },
+    { title: '👀 Silent spectator of the year', subtitle: 'reacts a lot, barely talks', lines: y.silentSpectators.map((r) => ({ name: name(r.userId), value: countLabel(r.given, 'reaction', 'reactions') })) },
+    { title: '💞 Biggest fan of the year', subtitle: 'reacted most to one person', lines: y.biggestFans.map((r) => ({ name: `${name(r.reactorId)} → ${name(r.authorId)}`, value: fmt(r.count) })) },
+    { title: '🦉 Night owl of the year', subtitle: 'midnight–5am', lines: y.nightOwls.map((r) => ({ name: name(r.userId), value: countLabel(r.count, 'msg', 'msgs') })) },
+    { title: '🐓 Early bird of the year', subtitle: '5–8am', lines: y.earlyBirds.map((r) => ({ name: name(r.userId), value: countLabel(r.count, 'msg', 'msgs') })) },
+    { title: '🗣️ Conversation starter of the year', subtitle: 'first message after 1h+ of silence', lines: y.starters.map((r) => ({ name: name(r.userId), value: countLabel(r.count, 'start', 'starts') })) },
+    { title: '🔥 Streak of the year', subtitle: 'most days in a row', lines: y.streaks.map((r) => ({ name: name(r.userId), value: countLabel(r.days, 'day', 'days') })) },
+    { title: '🤝 Voice buddies of the year', subtitle: 'most time in a call together', lines: y.buddies.map((r) => ({ name: `${name(r.a)} & ${name(r.b)}`, value: fmtHoursMinutes(r.ms) })) },
+    { title: '✍️ Novelist of the year', subtitle: 'longest messages', lines: y.novelists.map((r) => ({ name: name(r.userId), value: `${r.avgWords.toFixed(1)} words/msg` })) },
+    { title: '🤏 One-word replier of the year', subtitle: 'shortest replies', lines: y.oneWorders.map((r) => ({ name: name(r.userId), value: `${Math.round(r.share * 100)}% one-word` })) },
+    { title: '✏️ Typo king of the year', subtitle: 'edits & deletes per message', lines: y.typoKings.map((r) => ({ name: name(r.userId), value: `${Math.round(r.rate * 100)}% edited · ${countLabel(r.edits, 'edit', 'edits')} · ${countLabel(r.deletes, 'delete', 'deletes')}` })) },
+    { title: '📸 Photographer of the year', subtitle: 'most images sent', lines: (y.photographers ?? []).map((r) => ({ name: name(r.userId), value: countLabel(r.count, 'image', 'images') })) },
+    { title: '📣 Influencer of the year', subtitle: 'most social links', lines: (y.influencers ?? []).map((r) => ({ name: name(r.userId), value: countLabel(r.count, 'link', 'links') })) },
+    { title: '📅 Most active days', subtitle: 'most days with a message', lines: y.activeDays.map((r) => ({ name: name(r.userId), value: countLabel(r.days, 'day', 'days') })) },
+    { title: '🏖️ Weekend warrior', subtitle: 'highest share of weekend messages', lines: y.weekendWarriors.map((r) => ({ name: name(r.userId), value: `${Math.round(r.share * 100)}% weekend · ${countLabel(r.weekend, 'msg', 'msgs')}` })) },
+    { title: '😍 Emoji of the year', subtitle: 'most used reaction', lines: emoji },
+  ];
+}
+
+/**
+ * Pure builder for the wrapped slides: cover stats, top members, channels, monthly bars,
+ * heatmap, awards, personal "You in YYYY" (with fallback) and the year in numbers.
+ */
+export function wrappedSlides(d: WrappedPageData): string[] {
+  const y = d.yearly;
+  const year = String(y.year.key);
+  const ySafe = escapeHtml(year);
+  const slide = (id: string, label: string, title: string | null, inner: string, cls = ''): string =>
+    `<section class="w-slide${cls ? ` ${cls}` : ''}" data-w-slide="${escapeHtml(id)}" aria-label="${escapeHtml(label)}"><h2>${title ?? escapeHtml(label)}</h2>${inner}</section>`;
+
+  const coverStats = [
+    [fmt(y.monthTotal), 'messages'],
+    [fmt(y.monthReactions), 'reactions'],
+    [fmt(y.activeMembers), 'active members'],
+    [fmtHoursMinutes(y.voiceMs), 'in voice'],
+    [fmt(y.perDay.length), 'days with messages'],
+  ];
+  const cover = `<section class="w-slide w-cover is-active" data-w-slide="cover" aria-label="Cover">
+    <div><p class="w-eyebrow">Bojan Wrapped</p><p class="w-year">${ySafe}</p><p class="w-note">${y.busiestMonth ? `Busiest month: <b>${escapeHtml(y.busiestMonth.label)}</b> (${fmt(y.busiestMonth.count)} messages)` : 'A quiet year, but it is yours.'}</p></div>
+    <ul class="w-stats">${coverStats.map(([v, l]) => `<li class="w-stat"><b>${escapeHtml(v!)}</b><span>${escapeHtml(l!)}</span></li>`).join('')}</ul>
+  </section>`;
+
+  const members = slide(
+    'members',
+    'Top members',
+    'Top members',
+    y.topMessagers.length > 0 ? leaderboard(y.topMessagers, y.monthTotal, d.members, undefined, y.xpByUser) : emptyState('No messages.'),
+  );
+
+  const channels = slide(
+    'channels',
+    'Most used channels',
+    'Most used channels',
+    y.topChannels.length > 0 ? channelLeaderboard(y.topChannels, y.monthTotal, d.channelNames, 'No messages.') : emptyState('No messages.'),
+  );
+
+  const months = slide(
+    'months',
+    'Messages per month',
+    'Messages per month',
+    `${y.busiestMonth ? `<p class="w-note">Busiest month: <b>${escapeHtml(y.busiestMonth.label)}</b> · ${fmt(y.busiestMonth.count)} messages</p>` : '<p class="w-note">No messages this year.</p>'}${dayBars(y.months.map((m) => ({ label: m.label, count: m.count })))}`,
+  );
+
+  const peaks = heatmapPeaks(y.heatmap);
+  const hh = (h: number): string => `${String(h).padStart(2, '0')}:00`;
+  const peakLine = peaks
+    ? `<p class="w-note">Busiest day <b>${escapeHtml(WEEKDAY_LONG[peaks.busiestDay]!)}</b> · busiest hour <b>${hh(peaks.busiestHour)}</b> · peak <b>${escapeHtml(WEEKDAY_LONG[peaks.peak.day]!.slice(0, 3))} ${hh(peaks.peak.hour)}</b> (${fmt(peaks.peak.count)} msgs)</p>`
+    : '<p class="w-note">No messages this year.</p>';
+  const heatmap = slide('heatmap', 'When people posted', 'When people posted', `${peakLine}${heatGrid(y.heatmap)}`);
+
+  const awards = slide(
+    'awards',
+    'Awards',
+    `${ySafe} awards`,
+    awardsGrid(yearAwardGroups(y, d.members, y.guildId, d.channelNames)),
+  );
+
+  const p = y.personal;
+  const personalInner = p
+    ? (() => {
+        const chan = p.topChannel ? (d.channelNames[p.topChannel.channelId] ? `#${d.channelNames[p.topChannel.channelId]}` : p.topChannel.channelId) : '—';
+        const items = [
+          { label: 'Messages', value: fmt(p.messages) },
+          { label: 'Time in voice', value: fmtHoursMinutes(p.voiceMs) },
+          { label: 'Reactions given', value: fmt(p.reactionsGiven) },
+          { label: 'Reactions received', value: fmt(p.reactionsReceived) },
+          { label: 'Active days', value: fmt(p.activeDays) },
+          { label: 'Top channel', value: chan },
+          { label: 'Busiest weekday', value: p.busiestWeekday === null ? '—' : WEEKDAY_LONG[p.busiestWeekday]! },
+          { label: 'Peak hour', value: p.peakHour === null ? '—' : hh(p.peakHour) },
+          { label: 'Top day', value: p.topDay ? `${p.topDay.day} · ${fmt(p.topDay.count)} msgs` : '—' },
+        ];
+        return `<ul class="mini">${items.map((i) => `<li><span class="name" title="${escapeHtml(i.label)}">${escapeHtml(i.label)}</span><span class="val">${escapeHtml(i.value)}</span></li>`).join('')}</ul>`;
+      })()
+    : emptyState(`No tracked activity for you in ${year}.`);
+  const personal = slide('personal', `You in ${year}`, `You in ${ySafe}`, personalInner);
+
+  const numbersItems = [
+    { label: 'Messages', value: fmt(y.monthTotal) },
+    { label: 'Reactions', value: fmt(y.monthReactions) },
+    { label: 'Active members', value: fmt(y.activeMembers) },
+    { label: 'Time in voice', value: fmtHoursMinutes(y.voiceMs) },
+    { label: 'Days with messages', value: fmt(y.perDay.length) },
+    { label: 'Busiest day', value: y.busiestDay ? `${y.busiestDay.day} · ${fmt(y.busiestDay.count)} msgs` : '—' },
+    { label: 'Busiest month', value: y.busiestMonth ? `${y.busiestMonth.label} · ${fmt(y.busiestMonth.count)} msgs` : '—' },
+    { label: 'Emoji of the year', value: y.topEmoji ? `${y.topEmoji.emojiLabel} · ${countLabel(y.topEmoji.count, 'use', 'uses')}` : '—' },
+  ];
+  const numbers = slide(
+    'numbers',
+    'Year in numbers',
+    'Year in numbers',
+    `<ul class="mini">${numbersItems.map((i) => `<li><span class="name" title="${escapeHtml(i.label)}">${escapeHtml(i.label)}</span><span class="val">${escapeHtml(i.value)}</span></li>`).join('')}</ul>`,
+  );
+
+  return [cover, members, channels, months, heatmap, awards, personal, numbers];
+}
+
+/** Slide navigation: prev/next, arrow keys, dots; honours prefers-reduced-motion. */
+export const WRAPPED_SCRIPT = `(()=>{
+var root=document.querySelector('[data-wrapped]');if(!root)return;
+var slides=[].slice.call(root.querySelectorAll('[data-w-slide]')),dots=[].slice.call(root.querySelectorAll('[data-wrapped-dot]'));
+if(!slides.length)return;
+var prev=root.querySelector('[data-wrapped-prev]'),next=root.querySelector('[data-wrapped-next]');
+var i=0,reduce=window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+if(reduce)root.classList.add('w-reduce');
+function go(n){
+i=Math.max(0,Math.min(slides.length-1,n));
+slides.forEach(function(s,k){var on=k===i;s.hidden=!on;s.classList.toggle('is-active',on);s.setAttribute('aria-hidden',on?'false':'true')});
+dots.forEach(function(d,k){if(k===i)d.setAttribute('aria-current','true');else d.removeAttribute('aria-current')});
+if(prev)prev.disabled=i===0;if(next)next.disabled=i===slides.length-1;
+}
+root.addEventListener('click',function(e){
+var t=e.target&&e.target.closest?e.target.closest('button'):null;if(!t)return;
+if(t.hasAttribute('data-wrapped-prev')){e.preventDefault();go(i-1)}
+else if(t.hasAttribute('data-wrapped-next')){e.preventDefault();go(i+1)}
+else if(t.hasAttribute('data-wrapped-dot')){e.preventDefault();go(parseInt(t.getAttribute('data-wrapped-index')||'0',10)||0)}
+});
+document.addEventListener('keydown',function(e){
+if(e.altKey||e.ctrlKey||e.metaKey||e.shiftKey)return;
+if(e.key==='ArrowLeft'){go(i-1)}else if(e.key==='ArrowRight'){go(i+1)}
+});
+go(0);
+})()`;
+
+/** Wrapped page: Spotify-style slides for one year, no live regions. */
+export function wrappedPage(d: WrappedPageData, now: number = Date.now()): string {
+  const y = d.yearly;
+  const year = String(y.year.key);
+  const slides = wrappedSlides(d);
+  const years = d.years.length > 0 ? d.years : [Number(year)];
+  const yearLinks = years
+    .map((yr) => `<a href="/dashboard/wrapped?year=${escapeHtml(String(yr))}"${String(yr) === year ? ' aria-current="page"' : ''}>${escapeHtml(String(yr))}</a>`)
+    .join('');
+  const dots = slides
+    .map((_, idx) => `<button type="button" class="w-dot" data-wrapped-dot data-wrapped-index="${idx}" aria-label="Slide ${idx + 1} of ${slides.length}"${idx === 0 ? ' aria-current="true"' : ''}></button>`)
+    .join('');
+  const body = `<div class="wrapped" data-wrapped>
+    <div class="w-head"><nav class="w-years" aria-label="Wrapped year">${yearLinks}</nav><p class="muted">${slides.length} slides · use ← → or the buttons</p></div>
+    <div class="w-stage" id="wrapped-slides">${slides.join('')}</div>
+    <div class="w-controls"><button type="button" class="btn ghost" data-wrapped-prev aria-label="Previous slide">← Previous</button><div class="w-dots" role="group" aria-label="Slides">${dots}</div><button type="button" class="btn ghost" data-wrapped-next aria-label="Next slide">Next →</button></div>
+  </div><script>${WRAPPED_SCRIPT}</script>`;
+  const sub = `<p class="hero-sub">${escapeHtml(year)} in review: the server's year in messages, reactions, voice, awards and your own numbers.</p>`;
+  return layout({ active: 'wrapped', title: 'Wrapped', sub, live: 'quiet', body, now }, { user: d.user, deploy: d.deploy, theme: d.theme });
+}
+
 function embedPager(d: OverviewData): string {
   const { page, pages, total, pageSize } = d.embedPage;
   const href = (p: number, size: number): string => {
@@ -1772,17 +2007,20 @@ function generalForm(d: SettingsPageData): string {
   const schedule = `<div class="row"><div class="row-l"><span class="lbl" id="weeklyWhen">Schedule</span><span class="help">Day and hour, in the timezone below.</span></div><div class="row-c split"><select id="weeklyDay" name="weeklyDay" aria-label="Day">${dayOptions}</select><select id="weeklyHour" name="weeklyHour" aria-label="Hour">${hourOptions}</select></div></div>`;
   const sendNow = `<div class="row"><div class="row-l"><span class="lbl">Test</span><span class="help">Posts last week's stats to the saved channel right now. Doesn't affect the schedule.</span></div><div class="row-c"><button type="submit" class="btn ghost" form="send-now-form" onclick="return confirm('Post last week\\'s stats to the channel now?')">Send now</button></div></div>`;
   const sendMonthlyNow = `<div class="row"><div class="row-l"><span class="lbl">Test monthly</span><span class="help">Posts last month's recap (two messages) to the saved channel right now. Doesn't affect the schedule.</span></div><div class="row-c"><button type="submit" class="btn ghost" form="monthly-send-now-form" onclick="return confirm('Post last month\\'s recap to the channel now?')">Send monthly recap now</button></div></div>`;
+  const sendYearlyNow = `<div class="row"><div class="row-l"><span class="lbl">Test yearly</span><span class="help">Posts last year's wrapped (two messages) to the saved channel right now. Doesn't affect the schedule.</span></div><div class="row-c"><button type="submit" class="btn ghost" form="yearly-send-now-form" onclick="return confirm('Post last year\\'s wrapped recap to the channel now?')">Send yearly recap now</button></div></div>`;
   return `<div class="formgroup stack"><form class="stack" id="general-form" method="post" action="/settings">
-    <section class="card" id="weekly" aria-labelledby="h-weekly"><div class="card-head"><h2 id="h-weekly">Weekly &amp; monthly stats</h2></div><p class="card-sub">Post last week's leaderboard every week and a recap of last month on the 1st, to a channel on a schedule.</p>
+    <section class="card" id="weekly" aria-labelledby="h-weekly"><div class="card-head"><h2 id="h-weekly">Weekly &amp; monthly stats</h2></div><p class="card-sub">Post last week's leaderboard every week, a recap of last month on the 1st and a yearly wrapped on 1 January, to a channel on a schedule.</p>
       <div class="rows">
         ${toggleRow('weeklyEnabled', s.weeklyEnabled, 'Send weekly stats automatically', 'Needs a channel below.')}
         ${toggleRow('monthlyEnabled', s.monthlyEnabled, 'Send monthly recap automatically', 'Posted on the 1st at the hour above, to the same channel.')}
+        ${toggleRow('yearlyEnabled', s.yearlyEnabled, 'Send yearly recap automatically', 'Posted on 1 January at 00:01 (server timezone) to the same channel.')}
         ${row({ id: 'statsChannel', label: 'Channel', help: 'Where the weekly stats are posted.', control: selectEl('statsChannel', 'statsChannel', `<option value="">— disabled —</option>${chanOpts(s.statsChannelId)}`) })}
         ${row({ id: 'jokeChannel', label: 'Joke channel', help: 'Monthly recap gives its most reacted message a Joke of the month award.', control: selectEl('jokeChannel', 'jokeChannel', `<option value="">— off —</option>${chanOpts(s.jokeChannelId)}`) })}
         ${schedule}
         ${row({ id: 'timezone', label: 'Timezone', help: 'IANA name, e.g. Europe/Ljubljana.', control: textEl('timezone', 'timezone', s.timezone, true) })}
         ${sendNow}
         ${sendMonthlyNow}
+        ${sendYearlyNow}
       </div>
     </section>
     <section class="card" id="embeds" aria-labelledby="h-embedset"><div class="card-head"><h2 id="h-embedset">Link embeds</h2><span class="sub">${fmt(s.embedChannels.length)} of ${fmt(d.channels.length)} channels</span></div><p class="card-sub">Social links posted in the selected channels are converted to rich embeds.</p>
@@ -1814,7 +2052,7 @@ function generalForm(d: SettingsPageData): string {
       </div>
     </section>
     <div class="savebar"><span class="muted">Saves appearance, weekly &amp; monthly stats, link embeds, leveling, challenge posts, inactivity nudges and moderation together.</span><button type="submit">Save settings</button></div>
-  </form><form id="send-now-form" method="post" action="/weekly/send-now"></form><form id="monthly-send-now-form" method="post" action="/monthly/send-now"></form></div>`;
+  </form><form id="send-now-form" method="post" action="/weekly/send-now"></form><form id="monthly-send-now-form" method="post" action="/monthly/send-now"></form><form id="yearly-send-now-form" method="post" action="/yearly/send-now"></form></div>`;
 }
 
 function colorSection(d: SettingsPageData): string {
@@ -2405,7 +2643,7 @@ export function builderSection(d: Pick<SettingsPageData, 'builder' | 'settings'>
 
 // Strips the one-shot flash params so a refresh doesn't show the toast again.
 const CLEAR_FLASH_SCRIPT =
-  "<script>(()=>{const u=new URL(location.href);u.searchParams.delete('saved');u.searchParams.delete('freeSaved');u.searchParams.delete('builderSaved');u.searchParams.delete('builderError');u.searchParams.delete('colorSaved');u.searchParams.delete('colorError');u.searchParams.delete('weekly');u.searchParams.delete('monthly');u.searchParams.delete('reason');history.replaceState(null,'',u.pathname+u.search+u.hash)})()</script>";
+  "<script>(()=>{const u=new URL(location.href);u.searchParams.delete('saved');u.searchParams.delete('freeSaved');u.searchParams.delete('builderSaved');u.searchParams.delete('builderError');u.searchParams.delete('colorSaved');u.searchParams.delete('colorError');u.searchParams.delete('weekly');u.searchParams.delete('monthly');u.searchParams.delete('yearly');u.searchParams.delete('reason');history.replaceState(null,'',u.pathname+u.search+u.hash)})()</script>";
 
 /** Settings page: one card per feature; forms save independently (general, colours, free games, AI assistant). */
 export function settingsPage(d: SettingsPageData, now: number = Date.now()): string {
@@ -2415,11 +2653,13 @@ export function settingsPage(d: SettingsPageData, now: number = Date.now()): str
     d.weeklyFlash?.kind === 'error' ? `<div class="flash" role="alert">Couldn't send weekly stats: ${escapeHtml(d.weeklyFlash.reason || 'unknown error')}</div>` : '',
     d.monthlyFlash?.kind === 'sent' ? '<div class="flash" role="status">Monthly recap sent.</div>' : '',
     d.monthlyFlash?.kind === 'error' ? `<div class="flash" role="alert">Couldn't send monthly recap: ${escapeHtml(d.monthlyFlash.reason || 'unknown error')}</div>` : '',
+    d.yearlyFlash?.kind === 'sent' ? '<div class="flash" role="status">Yearly recap sent.</div>' : '',
+    d.yearlyFlash?.kind === 'error' ? `<div class="flash" role="alert">Couldn't send yearly recap: ${escapeHtml(d.yearlyFlash.reason || 'unknown error')}</div>` : '',
     d.free.flash?.kind === 'saved' ? '<div class="flash" role="status">Free games settings saved.</div>' : '',
   ].join('');
   const anchors: [string, string][] = [['weekly', 'Weekly'], ['embeds', 'Embeds'], ['leveling', 'Leveling'], ['challenge-posting', 'Challenge posts'], ['moderation', 'Moderation'], ['appearance', 'Appearance'], ['colors', 'Colours'], ['free', 'Free games'], ['builder', 'Assistant']];
   const secnav = `<nav class="secnav" aria-label="Settings sections"><div class="secnav-in">${anchors.map(([id, label]) => `<a href="#${id}">${label}</a>`).join('')}</div></nav>`;
-  const body = `${flashes}${generalForm(d)}${colorSection(d)}${freeSection(d)}${builderSection(d)}${d.saved || d.weeklyFlash || d.monthlyFlash || d.free.flash || d.builder.flash || d.color.flash ? CLEAR_FLASH_SCRIPT : ''}`;
+  const body = `${flashes}${generalForm(d)}${colorSection(d)}${freeSection(d)}${builderSection(d)}${d.saved || d.weeklyFlash || d.monthlyFlash || d.yearlyFlash || d.free.flash || d.builder.flash || d.color.flash ? CLEAR_FLASH_SCRIPT : ''}`;
   return layout({ active: 'settings', title: 'Settings', sub: '<p class="hero-sub">Everything the bot does is configured here. Each section saves on its own.</p>', live: 'quiet', between: secnav, body, now }, { user: d.user, deploy: d.deploy, theme: d.theme });
 }
 

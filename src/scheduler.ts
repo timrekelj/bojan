@@ -1,9 +1,10 @@
 import { PermissionFlagsBits, type Client, type Guild, type PermissionsBitField, type TextChannel } from 'discord.js';
-import type { BotDatabase, Settings } from './db.js';
-import { crowdPleasers, currentMonthBounds, currentWeekBounds, isMonthlyDue, lastMonthBounds, lastWeekBounds, previousWeekBounds, silentSpectators, zonedToUtcMs, type MonthBounds, type WeekBounds } from './stats.js';
+import type { BotDatabase, DayCount, Settings } from './db.js';
+import { crowdPleasers, currentMonthBounds, currentWeekBounds, currentYearBounds, isMonthlyDue, isYearlyDue, lastMonthBounds, lastWeekBounds, lastYearBounds, previousWeekBounds, silentSpectators, zonedToUtcMs, type MonthBounds, type WeekBounds, type YearBounds } from './stats.js';
 import { buildWeeklyStatsMessage, type WeeklyStatsData } from './weekly.js';
 import { buildMonthlyAwardsMessage, buildMonthlyRecapMessage, type MonthlyRecapData } from './monthly.js';
-import { activityHeatmap, CONVO_GAP_MS, conversationStarters, earlyBirds, influencers, longestStreaks, nightOwls, novelists, oneWorders, photographers, TYPO_MIN_MESSAGES, typoKings, voiceBuddies, voiceTotalMs, voiceTotals } from './recap.js';
+import { buildYearlyAwardsMessage, buildYearlyRecapMessage, monthlyTotals, personalYear, yearMonths, type YearlyRecapData } from './yearly.js';
+import { activityHeatmap, CONVO_GAP_MS, conversationStarters, earlyBirds, influencers, longestStreaks, mostActiveDays, nightOwls, novelists, oneWorders, photographers, TYPO_MIN_MESSAGES, typoKings, voiceBuddies, voiceTotalMs, voiceTotals, weekendWarriors } from './recap.js';
 import { announceLevelUp, awardVoiceXp, voiceXpEligible } from './levels.js';
 import { beginChallenge, checkChallengeNudges, finalizeChallenge, refreshChallengeCard } from './challenges/actions.js';
 
@@ -240,6 +241,134 @@ export function monthlyAction(state: string | null | undefined, timeZone: string
   return isMonthlyDue(timeZone, hour, now, state) ? 'post' : 'none';
 }
 
+/** The selected year's data for the wrapped recap; pure reads from the DB. */
+export function gatherYearlyData(
+  guild: Pick<Guild, 'id' | 'afkChannelId' | 'iconURL'>,
+  db: BotDatabase,
+  settings: Settings,
+  year: YearBounds,
+  now: Date,
+  viewerId?: string,
+  typoMinMessages = TYPO_MIN_MESSAGES,
+): YearlyRecapData {
+  const g = guild.id;
+  const tz = settings.timezone;
+  const afk = guild.afkChannelId;
+  const all = db.messageActivity(g, year.start - CONVO_GAP_MS, year.end);
+  const rows = all.filter((r) => r.ts >= year.start);
+  const sessions = db.voiceSessionsInRange(g, year.start, year.end, now.getTime());
+  const awardRows = db.reactionMessageStats(g, year.start, year.end);
+  const heatmap = activityHeatmap(rows, tz);
+  const perDay = db.messageCountsPerDay(g, year.start, year.end, tz);
+  const totalsByMonth = monthlyTotals(perDay);
+  const months = yearMonths(year).map((m) => ({ ...m, count: totalsByMonth.get(m.key) ?? 0 }));
+  let busiestDay: DayCount | null = null;
+  for (const day of perDay) {
+    if (day.count > 0 && (!busiestDay || day.count > busiestDay.count)) busiestDay = day;
+  }
+  let busiestMonth: YearlyRecapData['busiestMonth'] = null;
+  for (const month of months) {
+    if (month.count > 0 && (!busiestMonth || month.count > busiestMonth.count)) busiestMonth = month;
+  }
+  const topVoiceAll = voiceTotals(sessions, year.start, year.end, Number.MAX_SAFE_INTEGER, afk);
+  const personal = viewerId
+    ? personalYear(rows, tz, viewerId, {
+        messages: rows.reduce((n, r) => n + (r.userId === viewerId ? 1 : 0), 0),
+        voiceMs: topVoiceAll.find((r) => r.userId === viewerId)?.ms ?? 0,
+        given: awardRows.find((r) => r.userId === viewerId)?.given ?? 0,
+        received: awardRows.find((r) => r.userId === viewerId)?.received ?? 0,
+      })
+    : undefined;
+  return {
+    guildId: g,
+    year,
+    timeZone: tz,
+    monthTotal: db.countMessages(g, year.start, year.end),
+    monthReactions: db.countReactions(g, year.start, year.end),
+    activeMembers: db.countActiveMembers(g, year.start, year.end),
+    voiceMs: voiceTotalMs(sessions, year.start, year.end, afk),
+    total: db.countMessages(g),
+    topMessagers: db.topUsers(g, 5, year.start, year.end),
+    xpByUser: db.getUserXpTotals(g),
+    topChannels: db.topChannels(g, year.start, year.end, 5),
+    topGiven: db.topReactionsGiven(g, 3, year.start, year.end),
+    topReceived: db.topReactionsReceived(g, 3, year.start, year.end),
+    topVoice: voiceTotals(sessions, year.start, year.end, 5, afk),
+    perDay,
+    heatmap,
+    topMessage: db.topReactedMessages(g, year.start, year.end, 1)[0] ?? null,
+    jokeChannelId: settings.jokeChannelId,
+    jokeMessage: settings.jokeChannelId ? db.topReactedMessages(g, year.start, year.end, 1, settings.jokeChannelId)[0] ?? null : null,
+    crowdPleasers: crowdPleasers(awardRows, 3),
+    silentSpectators: silentSpectators(awardRows, 3),
+    biggestFans: db.topReactionPairs(g, year.start, year.end, 3),
+    nightOwls: nightOwls(rows, tz, 3),
+    earlyBirds: earlyBirds(rows, tz, 3),
+    starters: conversationStarters(all, year.start, year.end, 3, CONVO_GAP_MS),
+    streaks: longestStreaks(rows, tz, 3),
+    buddies: voiceBuddies(sessions, year.start, year.end, 3, afk),
+    novelists: novelists(rows, 3),
+    oneWorders: oneWorders(rows, 3),
+    typoKings: typoKings(db.editDeleteCounts(g, year.start, year.end), rows, 3, typoMinMessages),
+    photographers: photographers(rows, 3),
+    influencers: influencers(rows, 3),
+    months,
+    busiestDay,
+    busiestMonth,
+    topEmoji: db.topEmojiInRange(g, year.start, year.end, 1)[0] ?? null,
+    activeDays: mostActiveDays(rows, tz, 3),
+    weekendWarriors: weekendWarriors(rows, tz, 3),
+    personal,
+    guildIconUrl: guild.iconURL({ size: 128 }),
+  };
+}
+
+export type PostYearlyResult = PostWeeklyResult | { ok: false; reason: string; recapSent: true };
+
+/**
+ * Posts the previous year's wrapped (recap message, then awards message) to the configured
+ * stats channel. Never throws; does not touch the state key. When only the awards message
+ * fails, `recapSent` is true so the scheduler doesn't post the recap twice.
+ */
+export async function postYearlyRecap(
+  guild: Guild,
+  db: BotDatabase,
+  settings: Settings,
+  now: Date = new Date(),
+): Promise<PostYearlyResult> {
+  try {
+    const resolved = await resolveStatsChannel(guild, settings);
+    if (!resolved.ok) return resolved;
+
+    const data = gatherYearlyData(guild, db, settings, lastYearBounds(settings.timezone, now), now);
+    const recap = buildYearlyRecapMessage(data);
+    const awards = buildYearlyAwardsMessage(data);
+    try {
+      await resolved.channel.send(recap);
+    } catch (err) {
+      return { ok: false, reason: `send failed: ${errText(err)}` };
+    }
+    try {
+      await resolved.channel.send(awards);
+    } catch (err) {
+      return { ok: false, reason: `awards message send failed: ${errText(err)}`, recapSent: true };
+    }
+    return { ok: true, channelId: resolved.channel.id };
+  } catch (err) {
+    return { ok: false, reason: `failed: ${errText(err)}` };
+  }
+}
+
+/**
+ * What the scheduler does for the yearly recap: `seed` when nothing was ever recorded
+ * (remember the current year without posting, so shipping mid-year has no backlog),
+ * `post` when 1 January 00:01 has passed and this year was not sent, else `none`.
+ */
+export function yearlyAction(state: string | null | undefined, timeZone: string, now: Date): 'seed' | 'post' | 'none' {
+  if (state === null || state === undefined) return 'seed';
+  return isYearlyDue(timeZone, now, state) ? 'post' : 'none';
+}
+
 /**
  * Every tick, for each guild: post last week's stats when the configured weekly
  * day/hour has been reached this week, and last month's recap on the 1st (each
@@ -338,6 +467,49 @@ export function startWeeklyScheduler(client: Client, db: BotDatabase): NodeJS.Ti
     }
   };
 
+  const yearlyStep = async (guild: Guild, settings: Settings, now: Date): Promise<void> => {
+    let yearKeyForLog = '';
+    try {
+      const currentYear = currentYearBounds(settings.timezone, now);
+      yearKeyForLog = currentYear.key;
+      const prefix = `${guild.id}:yearly:${currentYear.key}`;
+      const stateKey = `yearly:${guild.id}`;
+
+      const action = yearlyAction(db.getState(stateKey), settings.timezone, now);
+      if (action === 'none') return;
+      if (action === 'seed') {
+        db.setState(stateKey, currentYear.key);
+        logOnce(`${prefix}:seed`, 'log', `[scheduler] guild ${guild.id}: yearly recap seeded at ${currentYear.key} (no backlog posted)`);
+        return;
+      }
+
+      logOnce(`${prefix}:due`, 'log', `[scheduler] guild ${guild.id}: yearly recap due (year ${currentYear.key}), posting to channel ${settings.statsChannelId ?? '(none)'}`);
+
+      const result = await postYearlyRecap(guild, db, settings, now);
+      if (!result.ok) {
+        if ('recapSent' in result) {
+          // The recap is out; retrying would post it twice. Mark the year done and report the missing awards.
+          db.setState(stateKey, currentYear.key);
+          console.error(`[scheduler] guild ${guild.id}: yearly recap posted but ${result.reason} (year ${currentYear.key})`);
+          return;
+        }
+        const level = result.reason === NO_CHANNEL_REASON ? 'warn' : 'error';
+        logOnce(`${prefix}:post-failed:${result.reason}`, level, `[scheduler] guild ${guild.id}: yearly recap not posted: ${result.reason}; will retry each tick (year ${currentYear.key})`);
+        return;
+      }
+      db.setState(stateKey, currentYear.key);
+      const year = lastYearBounds(settings.timezone, now);
+      console.log(`[scheduler] posted yearly recap for guild ${guild.id} (year ${year.key})`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const key = `${guild.id}:${yearKeyForLog}:yearly-error:${msg}`;
+      if (!logged.has(key)) {
+        logged.add(key);
+        console.error(`[scheduler] guild ${guild.id} yearly recap failed (will retry each tick):`, err);
+      }
+    }
+  };
+
   const runTick = async (): Promise<void> => {
     for (const guild of client.guilds.cache.values()) {
       let settings: Settings;
@@ -350,6 +522,7 @@ export function startWeeklyScheduler(client: Client, db: BotDatabase): NodeJS.Ti
       const now = new Date();
       if (settings.weeklyEnabled) await weeklyStep(guild, settings, now);
       if (settings.monthlyEnabled) await monthlyStep(guild, settings, now);
+      if (settings.yearlyEnabled) await yearlyStep(guild, settings, now);
     }
   };
 

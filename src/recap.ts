@@ -337,6 +337,44 @@ function wordStats(rows: MessageActivityRow[], minMessages: number): WordStats[]
   return [...m.values()].filter((s) => s.messages >= minMessages);
 }
 
+/** Most distinct local days with at least one message. */
+export function mostActiveDays(rows: MessageActivityRow[], tz: string, limit: number): { userId: string; days: number }[] {
+  const local = localHourWeekday(tz);
+  const daysByUser = new Map<string, Set<string>>();
+  for (const r of rows) {
+    let s = daysByUser.get(r.userId);
+    if (!s) daysByUser.set(r.userId, (s = new Set()));
+    s.add(local(r.ts).dayKey);
+  }
+  const out = [...daysByUser].map(([userId, set]) => ({ userId, days: set.size }));
+  return byCountThenUser(out, (r) => r.days).slice(0, limit);
+}
+
+/**
+ * Highest share of messages sent on Saturday/Sunday (members with at least `minMessages`
+ * messages; ties by weekend count desc, then userId). Only a positive share is kept.
+ */
+export function weekendWarriors(
+  rows: MessageActivityRow[],
+  tz: string,
+  limit: number,
+  minMessages = NOVELIST_MIN_MESSAGES,
+): { userId: string; share: number; weekend: number; messages: number }[] {
+  const local = localHourWeekday(tz);
+  const m = new Map<string, { messages: number; weekend: number }>();
+  for (const r of rows) {
+    let s = m.get(r.userId);
+    if (!s) m.set(r.userId, (s = { messages: 0, weekend: 0 }));
+    s.messages++;
+    if (local(r.ts).weekday >= 5) s.weekend++;
+  }
+  return [...m]
+    .filter(([, s]) => s.messages >= minMessages && s.weekend > 0)
+    .map(([userId, s]) => ({ userId, share: s.weekend / s.messages, weekend: s.weekend, messages: s.messages }))
+    .sort((x, y) => y.share - x.share || y.weekend - x.weekend || (x.userId < y.userId ? -1 : x.userId > y.userId ? 1 : 0))
+    .slice(0, limit);
+}
+
 /** Highest average words per message (only messages with a known, positive word count). */
 export function novelists(
   rows: MessageActivityRow[],
